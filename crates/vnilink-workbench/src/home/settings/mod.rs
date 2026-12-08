@@ -20,15 +20,15 @@ mod page;
 use std::{fmt::Display, rc::Rc};
 
 use vnilink::{
-    SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport, power::PowerPolicy,
-    terminal::MAX_TERMINAL_SESSIONS,
+    CustomRelay, SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport,
+    power::PowerPolicy, terminal::MAX_TERMINAL_SESSIONS,
 };
 use vnilink_app::OsPermission;
 
 pub use self::page::SettingsPage;
 use super::pages::PageId;
 use crate::{
-    engine::Kept,
+    engine::{Kept, Relay},
     platform::Platform,
     settings::{
         UserSettings,
@@ -140,6 +140,10 @@ pub enum RowKind {
     /// The shell paired computers get, among those this computer has. The choice is a
     /// setting the engine is asked for.
     Shell,
+    /// The relays the engine keeps, each with a button that removes it.
+    Relays,
+    /// A field that adds a relay to [`RowKind::Relays`].
+    AddRelay,
 }
 
 /// What a field over what the engine keeps holds.
@@ -161,6 +165,8 @@ impl RowKind {
                 | Self::KeptSwitch { .. }
                 | Self::KeptField { .. }
                 | Self::Shell
+                | Self::Relays
+                | Self::AddRelay
         )
     }
 
@@ -370,14 +376,20 @@ pub fn page(id: PageId) -> Option<Page> {
         PageId::General => general(),
         PageId::Connection => Page {
             description: "Relays and how your computers connect.",
-            sections: vec![
-                Section::new(
-                    Some("Relay servers"),
-                    Some("Up to eight servers. Use HTTPS, or HTTP for a loopback address."),
-                    vec![Row::unavailable("Custom relays", None)],
-                )
-                .kept_by(Keeper::Engine),
-            ],
+            sections: vec![Section::new(
+                Some("Relay servers"),
+                Some(
+                    "Your computers meet through a relay when they can’t reach each other directly. With none listed, VniLink’s public relays are used.",
+                ),
+                vec![
+                    Row::other("Relays", None, RowKind::Relays),
+                    Row::other(
+                        "Add a relay",
+                        Some("Up to eight. Use HTTPS, or HTTP for a loopback address."),
+                        RowKind::AddRelay,
+                    ),
+                ],
+            )],
         },
         PageId::Access => access(),
         PageId::RemoteDesktop => remote_desktop(),
@@ -1090,3 +1102,23 @@ fn computer_name(text: &str) -> Result<Option<String>, String> {
 
 /// The longest name the engine keeps for this computer, in bytes.
 const COMPUTER_NAME_BYTES: usize = 128;
+
+/// The relay typed to add to `relays`, or why it is refused.
+pub fn relay_to_add(text: &str, relays: &[Relay]) -> Result<Relay, String> {
+    let url = text.trim();
+    if relays.len() >= RELAYS {
+        return Err("Remove a relay first: up to eight can be listed.".to_owned());
+    }
+    if relays.iter().any(|relay| relay.url == url) {
+        return Err("This relay is already listed.".to_owned());
+    }
+    CustomRelay::new(url)
+        .map_err(|_| "Enter an HTTPS address, or HTTP for a loopback address.".to_owned())?;
+    Ok(Relay {
+        url: url.to_owned(),
+        authenticated: false,
+    })
+}
+
+/// The most relays the engine keeps.
+const RELAYS: usize = 8;

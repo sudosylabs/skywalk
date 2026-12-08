@@ -46,9 +46,9 @@ use futures::{
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
 use vnilink::{
-    CoreEvent, DevicePresence, Quality, ServicePhase, SessionPhase, SessionRole, SharingPolicy,
-    SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec, power::PowerPolicy,
-    terminal::TerminalPolicy,
+    CoreEvent, CustomRelay, DevicePresence, Quality, RelaySettings, ServicePhase, SessionPhase,
+    SessionRole, SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec,
+    power::PowerPolicy, terminal::TerminalPolicy,
 };
 use vnilink_app::{Channel, FfiError, VnilinkCore};
 
@@ -131,6 +131,18 @@ pub struct Kept {
     pub system_name: Option<String>,
     pub power: PowerPolicy,
     pub terminal: TerminalPolicy,
+    /// The relays saved for the next start; empty uses VniLink's public relays.
+    pub relays: Vec<Relay>,
+    /// Whether the relays in use differ from the saved ones until VniLink restarts.
+    pub relays_wait_for_restart: bool,
+}
+
+/// A relay saved for this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relay {
+    pub url: String,
+    /// Whether the relay asks for a token, which the engine keeps and never shows.
+    pub authenticated: bool,
 }
 
 impl Kept {
@@ -145,6 +157,11 @@ impl Kept {
                 ..PowerPolicy::default()
             },
             terminal: TerminalPolicy::default(),
+            relays: vec![Relay {
+                url: "https://relay.example.net".to_owned(),
+                authenticated: false,
+            }],
+            relays_wait_for_restart: false,
         }
     }
 
@@ -159,7 +176,32 @@ impl Kept {
         if self.terminal != before.terminal {
             core.set_terminal_policy(self.terminal)?;
         }
+        if self.relays != before.relays {
+            core.set_relay(self.relay_settings(core)?)?;
+        }
         Ok(())
+    }
+
+    /// The relays to save: each saved one with its token, and each new one without.
+    fn relay_settings(&self, core: &vnilink::Core) -> Result<RelaySettings, vnilink::Error> {
+        if self.relays.is_empty() {
+            return Ok(RelaySettings::public_n0());
+        }
+        let saved = match core.relay_configuration()? {
+            RelaySettings::Custom(saved) => saved,
+            RelaySettings::Public => Vec::new(),
+        };
+        let relays = self
+            .relays
+            .iter()
+            .map(
+                |relay| match saved.iter().find(|saved| saved.url() == relay.url) {
+                    Some(saved) => Ok(saved.clone()),
+                    None => CustomRelay::new(relay.url.clone()),
+                },
+            )
+            .collect::<Result<_, _>>()?;
+        RelaySettings::custom(relays)
     }
 }
 
@@ -856,6 +898,17 @@ fn read(core: &vnilink::Core) -> Result<Reading, vnilink::Error> {
         system_name: name.system.clone(),
         power: core.power_policy()?,
         terminal: core.terminal_policy()?,
+        relays: match core.relay_configuration()? {
+            RelaySettings::Public => Vec::new(),
+            RelaySettings::Custom(relays) => relays
+                .iter()
+                .map(|relay| Relay {
+                    url: relay.url().to_owned(),
+                    authenticated: relay.has_auth_token(),
+                })
+                .collect(),
+        },
+        relays_wait_for_restart: core.relay_restart_required()?,
     };
     let access = Access {
         sharing: core.sharing_policy()?,

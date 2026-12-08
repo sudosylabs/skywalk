@@ -110,6 +110,12 @@ impl TextField {
         }
     }
 
+    /// Empties the field, even while the person is typing in it.
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     /// Shows `placeholder` while the field is empty.
     pub fn set_placeholder(
         &mut self,
