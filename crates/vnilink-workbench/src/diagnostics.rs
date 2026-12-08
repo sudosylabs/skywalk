@@ -194,7 +194,11 @@ mod tests {
             (
                 "2026-12-08T10-30-05Z".to_owned(),
                 "2000-02-29T12-00-00Z".to_owned(),
-                "~/.local/state/VniLink/logs/run.log".to_owned(),
+                // `~` is joined with the platform's separator, `\` on Windows.
+                format!(
+                    "~{}.local/state/VniLink/logs/run.log",
+                    std::path::MAIN_SEPARATOR
+                ),
                 "/var/log/run.log".to_owned(),
                 vec![json!({ "a": 1 }), Value::String("not json".to_owned())],
             )
