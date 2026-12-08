@@ -8,12 +8,11 @@ description: "Keep background work owned and cancellable: session and service ge
 ## Where it lives
 
 - **Rust core:** a session or service is addressed by id and generation, and every action looks it up again before it acts (`runtime(state, id, generation, hosted)` in `crates/vnilink/src/core/desktop_stream.rs` is the pattern). A replaced owner answers `Error::StaleSession`; one that is gone answers `Error::NoSession`.
-- **Workbench:** a view registers what it owns, and after an `await` checks `isDisposed()` and its revision before touching state (`DeviceDetails.run` in `src/workbench/contrib/devices/deviceDetails.ts`). Requests that can be abandoned take a `CancellationToken` (`src/base/common/cancellation.ts`).
-- **Build tasks:** one `AbortSignal` from `build/run.ts`, passed down to every `ProcessRunner` (`build-test-infrastructure`).
+- **Workbench:** work a view starts is a GPUI `Task` it keeps in a field (dropping it cancels it) or detaches on purpose; after an `.await` it goes back through a `WeakEntity`, whose `update` fails once the view is gone (`SettingsPage::save_after_pause` replaces the pending save on each edit). Changes to a shared value are serialised by their owner (`Settings::update` chains each change after the previous save).
 
 ## Owner and generation
 
-Every background operation has an owner and a termination path. Session/service work carries the exact identity and generation required by its core contract; role/direction also travels where IDs can overlap. Connection/service generations fence work, while UI requests may use local revisions or AbortSignals. Do not invent session generations for unrelated configuration/build tasks.
+Every background operation has an owner and a termination path. Session/service work carries the exact identity and generation required by its core contract; role/direction also travels where IDs can overlap. Connection/service generations fence work, while UI requests may use local revisions or a replaced `Task`. Do not invent session generations for unrelated configuration/build tasks.
 
 Adopt a newer epoch before acting on it. Old workers stop and their late results cannot mutate current state, enable controls or publish data. Recheck owner/revision after awaits and before observable effects. Startup cancellation, disposal during an operation and repeated calls are first-class paths.
 
@@ -31,4 +30,4 @@ Retries have bounds, a terminal condition and a reason. UI save/apply operations
 
 ## Proof
 
-Test races through controlled completion/cancellation where feasible: replacement during await, disposal before result, blocked close, duplicate release and reconnect. Assert resulting state and resource retirement, not only that a promise rejected. Use `unit-tests` for scope and native/platform evidence for cancellation relying on OS I/O.
+Test races through controlled completion/cancellation where feasible: replacement during await, disposal before result, blocked close, duplicate release and reconnect. Assert resulting state and resource retirement, not only that a call returned an error. Use `unit-tests` for scope and native/platform evidence for cancellation relying on OS I/O.

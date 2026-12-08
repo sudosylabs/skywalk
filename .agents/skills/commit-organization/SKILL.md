@@ -19,7 +19,7 @@ Map every in-scope change or hunk to a commit with a concrete purpose and a shor
 
 - Separate independently useful features, fixes, infrastructure changes and instruction changes.
 - Keep a behavior change with its regressions. Keep generated contracts, lockfile changes, vendor provenance and required notices with the change that produces or requires them.
-- Split independent changes within a shared file by hunks. Crossing Rust and TypeScript layers can belong in one commit when they implement one usable bridge capability.
+- Split independent changes within a shared file by hunks. Crossing the engine and the workbench can belong in one commit when they implement one usable capability.
 - Put prerequisites before their consumers. Keep a refactor separate when it preserves behavior and leaves a valid intermediate tree; otherwise keep the inseparable parts together.
 - Give every commit a reviewer-facing explanation of what changed and why. Follow repository message conventions; avoid vague messages such as “all changes.”
 

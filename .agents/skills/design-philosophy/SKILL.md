@@ -13,7 +13,7 @@ The interface should feel like a deliberately composed desktop application. VS C
 - Home is a permanent, unclosable tab. Its sidebar belongs to its content. Other tab content can be a desktop, terminal or another remote capability; active-tab actions stay in a reserved far-right toolbar before native right-side controls. Tabs scroll before that area. Empty tab-strip space remains draggable while controls remain interactive.
 - Favor clear typography and purposeful grouping, comfortable spacing, centered bounded content on wide windows and bottom breathing room on scrollable pages. A repeated card grid, oversized heading or extra divider needs a role; decorative density does not improve hierarchy.
 - Theme previews are stylized illustrations that resemble the app's visual geometry, not miniature working pages. Use the user's reference to choose detail and proportion.
-- Product icons use the shared Phosphor helper; consistent outlined/filled states communicate selection. Native materials and readable fallbacks follow `ux-theming`.
+- Product icons use the shared Phosphor set (`icons::Icon`); consistent outlined/filled states communicate selection. Native materials and readable fallbacks follow `ux-theming`.
 
 ## Behavior and language
 
@@ -27,4 +27,4 @@ Validation appears only in its relevant mode and preserves drafts on failure. Sa
 
 Describe the intended feeling, diagnose the hierarchy/continuity/interaction issue, then choose a concrete move grounded in the reference and shared components. Existing UI is not the design ceiling. Evaluate loading, empty, error and unavailable states as part of the design.
 
-Use `ux-css-layout`, `ux-theming` and `accessibility` for implementation; validate relevant visual and behavioral states with `smoke-tests`, including narrow/wide and supported platform presentations. Passing a code check does not establish design quality.
+Use `workbench`, `ux-theming` and `accessibility` for implementation; validate relevant visual and behavioral states with the visual check in `workbench`, including narrow/wide and supported platform presentations. Passing a code check does not establish design quality.

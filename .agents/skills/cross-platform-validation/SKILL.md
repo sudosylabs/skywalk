@@ -1,18 +1,18 @@
 ---
 name: cross-platform-validation
-description: "Choose and run the environments a change needs beyond this computer (the Linux container, a Windows machine, a Mac, real desktops, two computers) and say what each run proves. Use when a change touches native code, the bridge, the protocol, the build or platform behaviour, and before claiming it works on macOS, Windows or Linux."
+description: "Choose and run the environments a change needs beyond this computer (the Linux container, a Windows machine, a Mac, real desktops, two computers) and say what each run proves. Use when a change touches native code, the workbench's platform layer, the protocol, the build or platform behaviour, and before claiming it works on macOS, Windows or Linux."
 ---
 
 # Cross-Platform Validation
 
 ## Choose environments by affected behavior
 
-VniLink targets macOS, Windows and Linux. Inspect the changed dependency/OS branches and the OS workflows `.github/workflows/ci.yml` calls (`test-*.yml`) before selecting checks. Shared bridge, protocol, native build and session changes require evidence beyond the development OS. Platform-only work exercises that backend and relevant shared contracts, without unrelated matrix runs as a ritual.
+VniLink targets macOS, Windows and Linux. Inspect the changed dependency/OS branches and the OS jobs in `.github/workflows/ci.yml` before selecting checks. Shared protocol, native build, session and window-chrome changes require evidence beyond the development OS. Platform-only work exercises that backend and relevant shared contracts, without unrelated matrix runs as a ritual.
 
 | Environment | Establishes | Does not establish |
 |---|---|---|
 | Native run on the development OS | That OS's application/native behavior exercised | The other OSes' behavior |
-| Linux container | Linux compilation, portable/native contract tests and headless Electron behavior exercised | Real Wayland portals, GPU availability, physical input/capture/privacy |
+| Linux container (`build/containers/Dockerfile.linux`) | Linux compilation, clippy, the workspace tests and the D-Bus/Xvfb session tests | The workbench's window on a real desktop, Wayland portals, GPU availability, physical input/capture/privacy |
 | Cross-compile/link | Target compilation, ABI/link compatibility | Target runtime behavior |
 | Native Windows CI/VM/machine | Windows runtime scenarios exercised | Physical hardware/interactive desktop behavior absent from the environment |
 | Real desktop and two-device tests | OS permissions, hardware and directed interoperability exercised | Untested OS versions, architectures or backends |
@@ -21,8 +21,8 @@ VniLink targets macOS, Windows and Linux. Inspect the changed dependency/OS bran
 
 Check availability before promising a result. Record OS/version, architecture, target triple, toolchain/profile, desktop/session type and relevant permissions/devices. Read current Cargo manifests, toolchain files, build scripts and CI rather than copying stale package lists.
 
-- **Linux from macOS or Windows:** verify Docker daemon and intended image architecture. Use a maintained project image/runner when available; otherwise identify the missing infrastructure and implement it only within authorized scope. Image definitions should record/pin reproducible base/toolchain inputs. Match CI dependencies, including display libraries, native compilers, D-Bus, secret service and Xvfb for relevant Electron tests. Mount source read-only where feasible and isolate Linux output, dependency/cache and profile directories; do not reuse the host's `node_modules` or native artifacts. On a Linux workstation, run natively for desktop behavior and keep the container for the CI baseline.
-- **Windows:** use the actual target/toolchain from native build inputs (currently GNU/MSYS2). A native runner, VM or reachable Windows machine is required for Windows execution; record how it will be reached and which tests can run in its desktop session. Availability of CI configuration is not a successful run. Access/setup requiring user action is a named prerequisite, not simulated by changing `process.platform`.
+- **Linux from macOS or Windows:** verify the Docker daemon and the intended image architecture, then `docker build -f build/containers/Dockerfile.linux -t vnilink-linux .` and `docker run --rm -v "$PWD:/source:ro" vnilink-linux`, which copies the checkout and runs fmt, clippy, the tests and `build/linux-session-tests.sh` as an unprivileged user; arguments after the image name run instead (`... vnilink-linux cargo test -p vnilink-linux`). Packages come from `build/packages/debian.txt`, shared with CI. Never reuse the host's `target/`. On a Linux workstation, run natively for desktop behavior and keep the container for the CI baseline.
+- **Windows:** the native libraries build for the GNU target with MSYS2's MinGW tools (`build/packages/msys2.txt`, `.cargo/config.toml`): `CARGO_BUILD_TARGET=x86_64-pc-windows-gnu`, `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc`, `CMAKE_GENERATOR="MinGW Makefiles"` and MSYS2's `mingw64\bin` first on `PATH` (the Windows job in `ci.yml` sets the same). A native runner, VM or reachable Windows machine is required for Windows execution; record how it will be reached and which tests can run in its desktop session. Availability of CI configuration is not a successful run.
 - **macOS:** off macOS, a Mac or a macOS runner is required. Distinguish synthetic probes, headless checks and interactive permission/hardware behavior. Use temporary test profiles and avoid changing the user's real grants or configuration merely to prepare a test.
 
 Missing environments do not prevent independent implementation or available checks. Finish unaffected work and report exactly what remains unverified. Installing environments, messaging devices or pushing to trigger CI remains subject to the user's scope/authorization.

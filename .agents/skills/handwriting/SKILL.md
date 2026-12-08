@@ -1,22 +1,24 @@
 ---
 name: handwriting
-description: "How Rust and TypeScript files read: imports, declarations, method shape, comments and formatting, after VS Code's style. Use when writing or tidying a source file, or when a review asks for readability."
+description: "How a Rust file reads: module docs, imports, declarations, function shape, comments and formatting. Use when writing or tidying a source file, or when a review asks for readability."
 ---
 
 # Handwriting
 
-Architecture belongs to `workbench-architecture` and `crates/AGENTS.md`; formatting cannot compensate for unclear ownership. Application TypeScript should read like the corresponding VS Code subsystem: focused methods, explicit fields/dependencies, meaningful names and one statement per line. Avoid compressed constructor/event-handler chains that hide steps and make diffs hard to review.
+Architecture belongs to `crates/AGENTS.md` and `workbench`; formatting cannot compensate for unclear ownership. A file reads top-down: the license notice, the module doc saying what the module owns, imports, then the public types and their impls before private helpers. Functions are focused, names say what a value means, and a step that hides behind a long builder chain or a closure inside a closure is pulled out and named.
 
 ## Imports and structure
 
-TypeScript imports form a coherent top block; group external packages before project imports, order within groups consistently, and consolidate duplicate value imports. Types may be separate when the lint rules permit it. In `src/` and `test/`, relative module specifiers end in `.js` (esbuild resolves them); in `build/`, Node runs the TypeScript directly, so they name the `.ts` file and types use `import type`. Stylesheet specifiers retain `.css`. Side-effect registration imports are intentional and their order must preserve initialization dependencies. Keep license/provenance headers first.
+Group imports as standard library, external crates, then `crate::`/`super::` modules, and let rustfmt order names within a group. Locally scoped imports are fine inside a test module or a function that alone uses them. Prefer `use` of a module (`settings::model`) over long paths repeated inline when a name is used more than twice.
 
-Separate top-level declarations and methods with one blank line. Use tabs and the repository's TypeScript formatter (`tsfmt.json`/`build/lib/format.ts`, run with `npm run format`). Do not manually reformat pinned upstream copies or reorder their imports to satisfy application conventions; see `workbench-architecture`.
+Separate items with one blank line. A type with several impls keeps them beside it. Split a file when its responsibilities diverge (a view and its definitions, a model and its persistence), not at a line count, and not one file per trivial function.
 
-Rust module intent docs precede declarations. Group imports by standard library, external crates and workspace/crate modules consistently, letting rustfmt order names. Locally scoped imports remain appropriate for isolated tests or features where the owning area uses them. Use idiomatic structs/traits; class preference does not change Rust idioms.
+Docs (`//!`, `///`) say what an item is for and the non-obvious invariant it keeps, in the voice `error-doc-voice` describes. A comment inside a function explains why, not what the next line does.
 
-Split files when responsibilities diverge, preserving a readable public contract and lifecycle owner. Avoid arbitrary line-count splits or one file per trivial method. Public docs and non-obvious invariants follow `error-doc-voice`.
+## Formatting
+
+`cargo fmt --all` formats everything; do not hand-format, and do not reformat `vendor/`. `cargo clippy --all-targets -- -D warnings` is part of every change; an `#[allow]` names why beside it.
 
 ## Verification
 
-Run format/lint checks covering edited files and resolve their violations. Mechanical formatting is not architectural review. `unit-tests` defines when broader checks are required; generated/upstream artifacts follow their own source-of-truth verification.
+Run fmt and clippy over the edited crates. Mechanical formatting is not architectural review; `unit-tests` defines when broader checks are required.

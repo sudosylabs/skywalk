@@ -41,11 +41,11 @@ You pair two computers once. One makes an invitation, a small `.vnl` file you se
 
 Connections are end-to-end encrypted with [iroh](https://www.iroh.computer). They go directly between the computers whenever the networks allow it, and through a relay otherwise, with no ports to open on a router. By default VniLink uses iroh's public relays; an installation can name its own relays instead. A relay only forwards encrypted traffic.
 
-The application is Electron with a TypeScript workbench, shaped after VS Code's. Pairing, permissions, connections, the desktop stream, files and the terminal are a Rust engine, with native capture, encoding and input for each operating system. [ARCHITECTURE.md](ARCHITECTURE.md) describes the contracts between the two.
+VniLink is written in Rust. Pairing, permissions, connections, the desktop stream, files and the terminal are an engine with native capture, encoding and input for each operating system. The desktop application is a [GPUI](https://www.gpui.rs) workbench: one window whose titlebar holds the open tabs, with Home first. [ARCHITECTURE.md](ARCHITECTURE.md) describes the contracts that span the engine's modules.
 
 ## Status
 
-VniLink is in development and has no published release yet. To try it, build it from source.
+VniLink is in development and has no published release yet. The desktop application is being rebuilt on GPUI: its window, Home, devices and settings pages run on the engine: it opens this computer's installation, lists the paired computers and their presence, turns accepting connections on and off, pairs another computer, and asks before a paired computer uses this one. Access & Security shows and changes what paired computers may use, and on macOS which permissions the system gives VniLink; a Mac hosts its main display for paired computers. On a Mac a computer's tab shows its desktop and takes the keyboard, pointer and scroll; files, terminal and camera are not built in it yet, nor the desktop on Windows and Linux. To try it, build it from source.
 
 | Platform | Status |
 | --- | --- |
@@ -62,12 +62,11 @@ Supported means the project develops and tests there.
 [CONTRIBUTING.md](CONTRIBUTING.md#set-up-a-checkout) lists what each operating system needs. Then, from the repository root:
 
 ```sh
-npm ci            # installs, and prepares Rust and Electron
-npm run doctor    # what each task needs on this computer
-npm run dev       # builds and starts the development app
+cargo run -p vnilink-workbench    # builds and starts the application
+cargo test --workspace --exclude vnilink-linux --exclude vnilink-windows    # on macOS
 ```
 
-`npm test` runs the test suite, and `npm run package:installers` builds this computer's installers.
+On Linux and Windows, exclude the other two systems' backends instead (`vnilink-macos` and one of `vnilink-linux`, `vnilink-windows`). There are no installers yet.
 
 ## Contributing
 
@@ -77,4 +76,4 @@ Contributions are welcome: code, bug reports, testing on your platform, document
 
 VniLink is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Anyone who uses a modified version over a network is entitled to its source, as section 13 of the license provides.
 
-Files copied from VS Code keep Microsoft's MIT notice ([LICENSE.vscode.txt](LICENSE.vscode.txt), [ThirdPartyNotices.vscode.txt](ThirdPartyNotices.vscode.txt)), and `vendor/` holds third-party sources under their own licenses. Each source file states its license, and `npm run check:license` verifies it; [REUSE.toml](REUSE.toml) covers files that cannot carry a notice. The packaged application includes the licenses of what it bundles.
+`vendor/` holds third-party sources under their own licenses, and the line icons are Phosphor's (MIT). Each source file states its license, and `cargo test` verifies it; [REUSE.toml](REUSE.toml) covers files that cannot carry a notice.
