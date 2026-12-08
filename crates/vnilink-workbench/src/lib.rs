@@ -42,6 +42,7 @@ pub mod pairing;
 pub mod permissions;
 pub mod platform;
 pub mod settings;
+pub mod sign_in;
 pub mod theme;
 pub mod ui;
 pub mod workbench;

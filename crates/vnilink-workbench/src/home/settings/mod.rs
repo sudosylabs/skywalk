@@ -93,6 +93,8 @@ pub enum RowKind {
     /// A camera or sound source among those the engine lists; the choice is a setting the
     /// engine is asked for.
     Media(MediaKind),
+    /// Whether VniLink starts when the person signs in, as the system keeps it.
+    SignIn,
     /// Something paired computers may use here, as the engine keeps it.
     Sharing {
         get: fn(&SharingPolicy) -> bool,
@@ -479,10 +481,7 @@ fn general() -> Page {
                         |settings| settings.general.accept_connections,
                         |settings, on| settings.general.accept_connections = on,
                     ),
-                    Row::unavailable(
-                        "Start when you sign in",
-                        Some("The GPUI workbench cannot start at sign-in yet."),
-                    ),
+                    Row::other("Start when you sign in", None, RowKind::SignIn),
                     keep_running,
                 ],
             ),

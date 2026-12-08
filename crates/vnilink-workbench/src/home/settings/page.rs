@@ -35,6 +35,7 @@ use crate::{
     engine::{Engine, Kept, Shells},
     permissions::Permissions,
     settings::{Settings, UserSettings, model::PointerSpeed},
+    sign_in::{self, SignIn},
     theme::{Theme, inset_ring, size, space, text},
     ui::{
         ButtonKind, Dropdown, DropdownChanged, FieldEvent, Segmented, TextButton, TextField,
@@ -66,6 +67,9 @@ pub struct SettingsPage {
     controls: Vec<Vec<Control>>,
     /// Why a section's last change was not saved.
     refusals: Vec<Option<SharedString>>,
+    /// Whether VniLink starts at sign-in, read when a row shows it and when the window comes
+    /// back to the front, since it is changed in System Settings too.
+    sign_in: Option<SignIn>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -101,6 +105,17 @@ impl SettingsPage {
         if rows().any(|row| matches!(row.kind, RowKind::Media(_))) {
             Engine::global(cx).update(cx, |engine, cx| engine.list_media(cx));
         }
+        let sign_in = rows()
+            .any(|row| matches!(row.kind, RowKind::SignIn))
+            .then(sign_in::read);
+        if sign_in.is_some() {
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.sign_in = Some(sign_in::read());
+                    cx.notify();
+                }
+            }));
+        }
         if rows().any(|row| matches!(row.kind, RowKind::Permission(_))) {
             subscriptions.push(cx.observe(&Permissions::global(cx), |_, _, cx| cx.notify()));
         }
@@ -127,6 +142,7 @@ impl SettingsPage {
             page,
             controls,
             refusals,
+            sign_in,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -482,6 +498,22 @@ impl SettingsPage {
         );
     }
 
+    /// Turns starting at sign-in on or off, and shows what the system says it is now.
+    fn set_sign_in(&mut self, section: usize, on: bool, cx: &mut Context<Self>) {
+        match sign_in::set(on) {
+            Ok(now) => {
+                self.sign_in = Some(now);
+                self.refusals[section] = None;
+            }
+            Err(sign_in::Refused) => {
+                self.sign_in = Some(sign_in::read());
+                self.refusals[section] =
+                    Some("This computer did not let VniLink change when it starts.".into());
+            }
+        }
+        cx.notify();
+    }
+
     /// Chooses the camera or sound source at `index` of its list.
     fn choose_media(
         &mut self,
@@ -731,6 +763,7 @@ impl SettingsPage {
             .or_else(|| {
                 engine_unread(section, cx)
                     .or_else(|| relays_wait(section, cx))
+                    .or_else(|| self.sign_in_note(section))
                     .map(|status| (status.into(), colors.text_faint))
             });
         let rows: Vec<AnyElement> = section
@@ -964,6 +997,23 @@ impl SettingsPage {
                 }
             }
             (RowKind::Permission(permission), _) => permission_status(&id, *permission, cx),
+            (RowKind::SignIn, _) => {
+                let state = self.sign_in.unwrap_or(SignIn::Unsupported);
+                let page = page.clone();
+                Some(
+                    Toggle::new(
+                        SharedString::from(id.clone()),
+                        definition.title,
+                        state.is_on(),
+                    )
+                    .disabled(disabled || state == SignIn::Unsupported)
+                    .on_change(move |on, _, cx| {
+                        page.update(cx, |page, cx| page.set_sign_in(section, on, cx))
+                            .ok();
+                    })
+                    .into_any_element(),
+                )
+            }
             (RowKind::KeptSwitch { get, set }, _) => {
                 let kept = Engine::global(cx).read(cx).kept().cloned();
                 let set = set.clone();
@@ -1056,6 +1106,28 @@ fn engine_unread(section: &Section, cx: &App) -> Option<&'static str> {
         Some("Reading what this computer shares…")
     } else {
         Some("Reading this computer’s settings…")
+    }
+}
+
+impl SettingsPage {
+    /// What keeps the sign-in switch from doing what it shows, under its section.
+    fn sign_in_note(&self, section: &Section) -> Option<&'static str> {
+        if !section
+            .rows
+            .iter()
+            .any(|row| matches!(row.kind, RowKind::SignIn))
+        {
+            return None;
+        }
+        match self.sign_in? {
+            SignIn::AwaitingApproval => Some(
+                "VniLink starts at sign-in once you allow it in System Settings, under General › Login Items.",
+            ),
+            SignIn::Unsupported => {
+                Some("Only VniLink installed as an application can start when you sign in.")
+            }
+            SignIn::On | SignIn::Off => None,
+        }
     }
 }
 
