@@ -51,6 +51,16 @@ enum Target {
     Command(Command),
 }
 
+impl Target {
+    /// Whether both choose the same thing, a computer by its id whatever its presence.
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Computer(one), Self::Computer(other)) => one.id == other.id,
+            (one, other) => one == other,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     PairComputer,
@@ -105,6 +115,8 @@ pub struct QuickOpen {
     scroll: ScrollHandle,
     button: FocusHandle,
     _field: Subscription,
+    /// Finds the results again when the paired computers change while it is open.
+    _engine: Subscription,
 }
 
 impl QuickOpen {
@@ -120,6 +132,22 @@ impl QuickOpen {
                 this.search(cx);
             }
         });
+        let engine = cx.observe(&Engine::global(cx), |this, _, cx| {
+            let Some(picks) = &this.open else {
+                return;
+            };
+            // The highlight stays on what it was on, if that is still found.
+            let highlighted = picks.get(this.highlighted).map(|pick| pick.target.clone());
+            this.search(cx);
+            if let Some(index) = highlighted.and_then(|target| {
+                this.open
+                    .as_ref()?
+                    .iter()
+                    .position(|pick| pick.target.is(&target))
+            }) {
+                this.highlighted = index;
+            }
+        });
         Self {
             tabs,
             field,
@@ -128,6 +156,7 @@ impl QuickOpen {
             scroll: ScrollHandle::new(),
             button: cx.focus_handle(),
             _field: subscription,
+            _engine: engine,
         }
     }
 
