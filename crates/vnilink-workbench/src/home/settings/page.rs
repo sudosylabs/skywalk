@@ -30,9 +30,9 @@ use gpui_kit::{
 
 use vnilink_app::{OsPermission, OsPermissionStatus};
 
-use super::{ChoiceStyle, Page, Row, RowKind, Section};
+use super::{ChoiceStyle, KeptFieldKind, Page, Row, RowKind, Section};
 use crate::{
-    engine::Engine,
+    engine::{Engine, Kept, Shells},
     permissions::Permissions,
     settings::{Settings, UserSettings, model::PointerSpeed},
     theme::{Theme, inset_ring, size, space, text},
@@ -90,8 +90,12 @@ impl SettingsPage {
                 }),
             ];
         let rows = || page.sections.iter().flat_map(|section| &section.rows);
-        if rows().any(|row| row.kind.reads_access()) {
-            subscriptions.push(cx.observe(&Engine::global(cx), |_, _, cx| cx.notify()));
+        if rows().any(|row| row.kind.reads_engine()) {
+            subscriptions.push(cx.observe_in(
+                &Engine::global(cx),
+                window,
+                |this, _, window, cx| this.show_settings(window, cx),
+            ));
         }
         if rows().any(|row| matches!(row.kind, RowKind::Permission(_))) {
             subscriptions.push(cx.observe(&Permissions::global(cx), |_, _, cx| cx.notify()));
@@ -172,6 +176,45 @@ impl SettingsPage {
                     Some(subscription),
                 )
             }
+            RowKind::Shell => {
+                let list = cx.new(|cx| {
+                    Dropdown::new(
+                        format!("list-{section}-{row}"),
+                        definition.title,
+                        std::iter::empty::<SharedString>(),
+                        cx,
+                    )
+                });
+                let subscription =
+                    cx.subscribe(&list, move |this, _, DropdownChanged(index), cx| {
+                        this.choose_shell(section, *index, cx);
+                    });
+                (Control::List(list), Some(subscription))
+            }
+            RowKind::KeptField { field: kind, .. } => {
+                let field = cx.new(|cx| {
+                    let field = TextField::new(definition.title, window, cx);
+                    match kind {
+                        KeptFieldKind::Number(unit) => field.with_unit(*unit),
+                        KeptFieldKind::ComputerName => field.with_width(px(240.)),
+                    }
+                });
+                let subscription = cx.subscribe_in(
+                    &field,
+                    window,
+                    move |this, _, event: &FieldEvent, window, cx| match event {
+                        FieldEvent::Edited => this.save_after_pause(section, row, window, cx),
+                        FieldEvent::Committed => this.save_typed(section, row, true, cx),
+                    },
+                );
+                (
+                    Control::Field {
+                        field,
+                        pending: None,
+                    },
+                    Some(subscription),
+                )
+            }
             RowKind::PointerSpeed => {
                 let slider = cx.new(|_| {
                     SliderState::new()
@@ -210,6 +253,18 @@ impl SettingsPage {
         let store = Settings::global(cx);
         let settings = store.read(cx).get().clone();
         let locked = store.read(cx).error().is_some();
+        let reads_engine = self
+            .page
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .any(|row| row.kind.reads_engine());
+        let (kept, shells) = if reads_engine {
+            let engine = Engine::global(cx).read(cx);
+            (engine.kept().cloned(), engine.shells().cloned())
+        } else {
+            (None, None)
+        };
         for (section, controls) in self.page.sections.iter().zip(&self.controls) {
             for (row, control) in section.rows.iter().zip(controls) {
                 let disabled = locked || !is_enabled(row, &settings);
@@ -226,6 +281,44 @@ impl SettingsPage {
                         field.update(cx, |field, cx| {
                             field.show(value, window, cx);
                             field.set_disabled(disabled, cx);
+                        });
+                    }
+                    (Control::List(list), RowKind::Shell) => {
+                        let options = shell_options(shells.as_ref());
+                        let selected = match &settings.terminal.shell {
+                            None => Some(0),
+                            Some(id) => shells.as_ref().and_then(|shells| {
+                                shells
+                                    .shells
+                                    .iter()
+                                    .position(|shell| &shell.id == id)
+                                    .map(|index| index + 1)
+                            }),
+                        };
+                        list.update(cx, |list, cx| {
+                            list.set_options(options, cx);
+                            list.set_selected(selected, cx);
+                            list.set_disabled(locked || shells.is_none(), cx);
+                        });
+                    }
+                    (
+                        Control::Field { field, .. },
+                        RowKind::KeptField {
+                            field: kind, get, ..
+                        },
+                    ) => {
+                        let value = kept.as_ref().map(|kept| get(kept)).unwrap_or_default();
+                        let placeholder = match kind {
+                            KeptFieldKind::ComputerName => kept
+                                .as_ref()
+                                .and_then(|kept| kept.system_name.clone())
+                                .unwrap_or_default(),
+                            KeptFieldKind::Number(_) => String::new(),
+                        };
+                        field.update(cx, |field, cx| {
+                            field.show(value, window, cx);
+                            field.set_placeholder(placeholder, window, cx);
+                            field.set_disabled(kept.is_none(), cx);
                         });
                     }
                     (Control::Slider { state: slider, .. }, RowKind::PointerSpeed) => {
@@ -263,6 +356,44 @@ impl SettingsPage {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Asks the engine for `change` to what it keeps, and shows in `section` why it was not
+    /// made, if it was not.
+    fn save_kept(
+        &mut self,
+        section: usize,
+        change: impl FnOnce(&mut Kept) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let written = Engine::global(cx).update(cx, |engine, cx| engine.change_kept(change, cx));
+        self.refusals[section] = None;
+        cx.spawn(async move |this, cx| {
+            let refusal = written.await.err().map(kept_refusal);
+            this.update(cx, |this, cx| {
+                this.refusals[section] = refusal;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Chooses the shell at `index` of the list: Automatic first, then this computer's.
+    fn choose_shell(&mut self, section: usize, index: usize, cx: &mut Context<Self>) {
+        let shell = match index.checked_sub(1) {
+            None => None,
+            Some(index) => {
+                let engine = Engine::global(cx).read(cx);
+                let Some(shell) = engine.shells().and_then(|shells| shells.shells.get(index))
+                else {
+                    return;
+                };
+                Some(shell.id.clone())
+            }
+        };
+        self.save(section, move |settings| settings.terminal.shell = shell, cx);
     }
 
     fn choose(&mut self, section: usize, row: usize, index: usize, cx: &mut Context<Self>) {
@@ -306,25 +437,51 @@ impl SettingsPage {
         };
         *pending = None;
         let text = field.read(cx).text(cx).to_string();
-        let RowKind::Number { get, set, .. } = &self.page.sections[section].rows[row].kind else {
-            return;
-        };
-        let mut next = Settings::global(cx).read(cx).get().clone();
-        if get(&next) == text.trim() {
-            self.refusals[section] = None;
-            cx.notify();
-            return;
-        }
-        match set(&mut next, &text) {
-            Ok(()) => {
-                let set = set.clone();
-                self.save(section, move |settings| _ = set(settings, &text), cx);
+        let refused = match &self.page.sections[section].rows[row].kind {
+            RowKind::Number { get, set, .. } => {
+                let mut next = Settings::global(cx).read(cx).get().clone();
+                if get(&next) == text.trim() {
+                    None
+                } else {
+                    match set(&mut next, &text) {
+                        Ok(()) => {
+                            let set = set.clone();
+                            self.save(section, move |settings| _ = set(settings, &text), cx);
+                            return;
+                        }
+                        Err(refusal) => Some(refusal),
+                    }
+                }
             }
-            Err(refusal) if finished => {
+            RowKind::KeptField { get, set, .. } => {
+                let Some(mut next) = Engine::global(cx).read(cx).kept().cloned() else {
+                    return;
+                };
+                if get(&next) == text.trim() {
+                    None
+                } else {
+                    match set(&mut next, &text) {
+                        Ok(()) => {
+                            let set = set.clone();
+                            self.save_kept(section, move |kept| _ = set(kept, &text), cx);
+                            return;
+                        }
+                        Err(refusal) => Some(refusal),
+                    }
+                }
+            }
+            _ => return,
+        };
+        match refused {
+            None => {
+                self.refusals[section] = None;
+                cx.notify();
+            }
+            Some(refusal) if finished => {
                 self.refusals[section] = Some(refusal.into());
                 cx.notify();
             }
-            Err(_) => {}
+            Some(_) => {}
         }
     }
 
@@ -455,7 +612,7 @@ impl SettingsPage {
                 section
                     .keeper
                     .map(|keeper| keeper.unavailable())
-                    .or_else(|| access_unread(section, cx))
+                    .or_else(|| engine_unread(section, cx))
                     .map(|status| (status.into(), colors.text_faint))
             });
         let rows: Vec<AnyElement> = section
@@ -689,6 +846,31 @@ impl SettingsPage {
                 }
             }
             (RowKind::Permission(permission), _) => permission_status(&id, *permission, cx),
+            (RowKind::KeptSwitch { get, set }, _) => {
+                let kept = Engine::global(cx).read(cx).kept().cloned();
+                let set = set.clone();
+                let page = page.clone();
+                Some(
+                    Toggle::new(
+                        SharedString::from(id.clone()),
+                        definition.title,
+                        kept.as_ref().is_some_and(|kept| get(kept)),
+                    )
+                    .disabled(kept.is_none())
+                    .on_change(move |on, _, cx| {
+                        let set = set.clone();
+                        page.update(cx, |page, cx| {
+                            page.save_kept(section, move |kept| set(kept, on), cx)
+                        })
+                        .ok();
+                    })
+                    .into_any_element(),
+                )
+            }
+            (RowKind::KeptField { .. }, Control::Field { field, .. }) => {
+                Some(field.clone().into_any_element())
+            }
+            (RowKind::Shell, Control::List(list)) => Some(list.clone().into_any_element()),
             (RowKind::EngineChoice { get }, _) => Some(
                 div()
                     .text_size(text::BODY)
@@ -713,17 +895,48 @@ impl SettingsPage {
 
 /// Why a section of what the engine keeps shows nothing yet; `None` once it does, and for
 /// other sections.
-fn access_unread(section: &Section, cx: &App) -> Option<&'static str> {
-    if !section.rows.iter().any(|row| row.kind.reads_access()) {
+fn engine_unread(section: &Section, cx: &App) -> Option<&'static str> {
+    if !section.rows.iter().any(|row| row.kind.reads_engine()) {
         return None;
     }
     let engine = Engine::global(cx).read(cx);
-    if engine.access().is_some() {
+    let shares = section.rows.iter().any(|row| row.kind.reads_access());
+    if engine.access().is_some() && engine.kept().is_some() {
         None
     } else if engine.has_failed() {
-        Some("This computer’s installation could not be opened, so what it shares can’t be shown.")
-    } else {
+        Some(if shares {
+            "This computer’s installation could not be opened, so what it shares can’t be shown."
+        } else {
+            "This computer’s installation could not be opened, so these settings can’t be shown."
+        })
+    } else if shares {
         Some("Reading what this computer shares…")
+    } else {
+        Some("Reading this computer’s settings…")
+    }
+}
+
+/// The options of the shell list: Automatic, naming its shell, then each shell.
+fn shell_options(shells: Option<&Shells>) -> Vec<SharedString> {
+    let Some(shells) = shells else {
+        return Vec::new();
+    };
+    let automatic = match shells.automatic() {
+        Some(shell) => format!("Automatic ({})", shell.label).into(),
+        None => "Automatic".into(),
+    };
+    std::iter::once(automatic)
+        .chain(shells.shells.iter().map(|shell| shell.label.clone()))
+        .collect()
+}
+
+/// Why the engine did not keep a change, as the settings page says it.
+fn kept_refusal(error: vnilink::Error) -> SharedString {
+    match error {
+        vnilink::Error::Busy => {
+            "Terminals are open on this computer. Change this once they close.".into()
+        }
+        _ => "VniLink couldn’t save this change. The engine log says why.".into(),
     }
 }
 
@@ -1128,6 +1341,48 @@ mod tests {
             "a system that asks for nothing has no permissions section"
         );
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn terminal_limits_keep_each_computer_within_the_terminals_at_once(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            Settings::set_for_test(cx);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+        });
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let definition = settings::page(PageId::Terminal).expect("a settings page");
+            SettingsPage::new(definition, "Terminal", window, cx)
+        });
+        let limits = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let terminal = Engine::global(cx).read(cx).kept().expect("read").terminal;
+                (terminal.max_sessions, terminal.max_sessions_per_peer)
+            })
+        };
+        let refusal =
+            |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.refusals[1].clone());
+        assert_eq!(limits(cx), (16, 16));
+
+        type_in(&page, "Per computer", "20", cx);
+        assert_eq!(limits(cx), (16, 16));
+        assert_eq!(refusal(cx).as_deref(), Some("Enter a value from 1 to 16."));
+
+        type_in(&page, "Terminals at once", "4", cx);
+        assert_eq!(
+            limits(cx),
+            (4, 4),
+            "each computer is lowered with the total"
+        );
+        assert_eq!(refusal(cx), None);
+
+        type_in(&page, "Per computer", "8", cx);
+        assert_eq!(limits(cx), (4, 4));
+        assert_eq!(
+            refusal(cx).as_deref(),
+            Some("Enter at most 4, the terminals at once.")
+        );
     }
 
     #[gpui::test]

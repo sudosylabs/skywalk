@@ -16,9 +16,10 @@
 //! off the foreground, and the latest one wins.
 //!
 //! What paired computers may use here ([`Access`]: the sharing policy, and the remote actions
-//! allowed and supported) is the engine's; [`Engine::change_sharing`] and
-//! [`Engine::set_remote_actions`] show a change at once and write it off the foreground, and
-//! the next reading shows what the engine kept.
+//! allowed and supported) and this computer's own name, power and terminal limits ([`Kept`])
+//! are the engine's; [`Engine::change_sharing`], [`Engine::set_remote_actions`] and
+//! [`Engine::change_kept`] show a change at once and write it off the foreground, one after
+//! another, and the next reading shows what the engine kept.
 //!
 //! Some of what the engine does follows settings the workbench saves: whether it accepts
 //! connections, the video codec and stream limits of the sessions this computer starts, and
@@ -39,11 +40,15 @@
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use futures::{StreamExt as _, channel::mpsc};
+use futures::{
+    StreamExt as _,
+    channel::{mpsc, oneshot},
+};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
 use vnilink::{
     CoreEvent, DevicePresence, Quality, ServicePhase, SessionPhase, SessionRole, SharingPolicy,
-    SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec,
+    SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec, power::PowerPolicy,
+    terminal::TerminalPolicy,
 };
 use vnilink_app::{Channel, FfiError, VnilinkCore};
 
@@ -116,6 +121,82 @@ impl Access {
     }
 }
 
+/// What the engine keeps of this computer's own settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The name chosen for this computer; `None` uses the system's.
+    pub name: Option<String>,
+    /// The system's name for this computer, which paired computers are told when none was
+    /// chosen.
+    pub system_name: Option<String>,
+    pub power: PowerPolicy,
+    pub terminal: TerminalPolicy,
+}
+
+impl Kept {
+    fn sample(this_computer: &str) -> Self {
+        Self {
+            name: None,
+            system_name: Some(this_computer.to_owned()),
+            power: PowerPolicy {
+                incoming_system: true,
+                incoming_display: true,
+                outgoing_system: true,
+                ..PowerPolicy::default()
+            },
+            terminal: TerminalPolicy::default(),
+        }
+    }
+
+    /// Writes what differs from `before`. Blocks: run it off the foreground.
+    fn write(&self, core: &vnilink::Core, before: &Self) -> Result<(), vnilink::Error> {
+        if self.name != before.name {
+            core.set_computer_name(self.name.as_deref())?;
+        }
+        if self.power != before.power {
+            core.set_power_policy(self.power)?;
+        }
+        if self.terminal != before.terminal {
+            core.set_terminal_policy(self.terminal)?;
+        }
+        Ok(())
+    }
+}
+
+/// A shell paired computers can get.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shell {
+    pub id: String,
+    pub label: SharedString,
+}
+
+/// The shells this computer can offer, and which of them Automatic is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shells {
+    pub shells: Vec<Shell>,
+    pub automatic: String,
+}
+
+impl Shells {
+    fn sample() -> Self {
+        Self {
+            shells: [("zsh", "zsh"), ("bash", "bash"), ("fish", "fish")]
+                .into_iter()
+                .map(|(id, label)| Shell {
+                    id: id.to_owned(),
+                    label: label.into(),
+                })
+                .collect(),
+            automatic: "zsh".to_owned(),
+        }
+    }
+
+    /// Automatic's shell, as it is shown.
+    pub fn automatic(&self) -> Option<&Shell> {
+        self.shells.iter().find(|shell| shell.id == self.automatic)
+    }
+}
+
 /// Whether the installation is open.
 enum Status {
     Opening,
@@ -134,6 +215,10 @@ pub struct Engine {
     in_use_by: Option<SharedString>,
     /// Read with the rest; `None` until the first reading.
     access: Option<Access>,
+    /// Read with the rest; `None` until the first reading.
+    kept: Option<Kept>,
+    /// Read once the installation opens; `None` until then, or when it can't list them.
+    shells: Option<Shells>,
     /// Computers this one waits at to be allowed.
     awaiting_approval: HashSet<String>,
     /// What the engine was last asked to use from the settings, so a settings change that
@@ -142,13 +227,15 @@ pub struct Engine {
     _open: Option<Task<()>>,
     _events: Option<Task<()>>,
     refresh: Option<Task<()>>,
+    /// Whether the chosen shell waits for the terminals open here to close.
+    shell_waits: bool,
     /// Writes the last settings change; a later one waits its turn behind it.
     settings_change: Option<Task<()>>,
-    /// Writes the last access change; a later one waits its turn behind it.
-    access_change: Option<Task<()>>,
-    /// Access changes not yet written. A reading taken meanwhile does not show access, which
-    /// would undo a change on screen until it is written.
-    access_writes: usize,
+    /// Writes the last change to what the engine keeps; a later one waits its turn behind it.
+    write: Option<Task<()>>,
+    /// Changes not yet written. A reading taken meanwhile does not show what the engine keeps,
+    /// which would undo a change on screen until it is written.
+    writes: usize,
     _settings: Option<gpui_kit::Subscription>,
     _quit: Option<gpui_kit::Subscription>,
 }
@@ -167,6 +254,9 @@ struct Reading {
     /// The paired computers using a service here now.
     users: Vec<String>,
     access: Access,
+    kept: Kept,
+    /// Whether a terminal is open here, kept while its computer is away included.
+    terminal_open: bool,
 }
 
 impl Engine {
@@ -200,14 +290,17 @@ impl Engine {
             hosting: false,
             in_use_by: None,
             access: None,
+            kept: None,
+            shells: None,
             awaiting_approval: HashSet::new(),
             asked: None,
+            shell_waits: false,
             _open: Some(open),
             _events: None,
             refresh: None,
             settings_change: None,
-            access_change: None,
-            access_writes: 0,
+            write: None,
+            writes: 0,
             _settings: Some(settings),
             _quit: Some(quit),
         }
@@ -222,14 +315,17 @@ impl Engine {
             hosting: true,
             in_use_by: sample.in_use_by(),
             access: Some(Access::sample()),
+            kept: Some(Kept::sample(&sample.this_computer())),
+            shells: Some(Shells::sample()),
             awaiting_approval: HashSet::new(),
             asked: None,
+            shell_waits: false,
             _open: None,
             _events: None,
             refresh: None,
             settings_change: None,
-            access_change: None,
-            access_writes: 0,
+            write: None,
+            writes: 0,
             _settings: None,
             _quit: None,
         }
@@ -293,7 +389,7 @@ impl Engine {
             return;
         };
         update.apply(&mut access.sharing);
-        self.write_access(cx, move |core| core.change_sharing_policy(update));
+        drop(self.write(cx, move |core| core.change_sharing_policy(update)));
     }
 
     /// Changes which remote actions paired computers may take here.
@@ -302,39 +398,72 @@ impl Engine {
             return;
         };
         access.remote_actions = policy;
-        self.write_access(cx, move |core| core.set_system_policy(policy));
+        drop(self.write(cx, move |core| core.set_system_policy(policy)));
     }
 
-    /// Shows the change made to [`Engine::access`], writes it with `write` after the writes
-    /// before it, then reads what the engine kept.
-    fn write_access(
+    /// What the engine keeps of this computer's own settings; `None` until it is read.
+    pub fn kept(&self) -> Option<&Kept> {
+        self.kept.as_ref()
+    }
+
+    /// The shells this computer can offer; `None` until they are listed.
+    pub fn shells(&self) -> Option<&Shells> {
+        self.shells.as_ref()
+    }
+
+    /// Makes `change` to what the engine keeps, shows it at once and writes it. The task says
+    /// whether the engine took it; the next reading shows what it kept either way.
+    pub fn change_kept(
+        &mut self,
+        change: impl FnOnce(&mut Kept),
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), vnilink::Error>> {
+        let Some(kept) = &mut self.kept else {
+            return Task::ready(Ok(()));
+        };
+        let before = kept.clone();
+        change(kept);
+        if *kept == before {
+            return Task::ready(Ok(()));
+        }
+        let after = kept.clone();
+        let written = self.write(cx, move |core| after.write(core, &before));
+        cx.background_spawn(async move { written.await.unwrap_or(Ok(())) })
+    }
+
+    /// Shows a change made to what the engine keeps, writes it with `write` after the writes
+    /// before it, then reads what the engine kept. The receiver says whether it was written.
+    fn write(
         &mut self,
         cx: &mut Context<Self>,
         write: impl FnOnce(&vnilink::Core) -> Result<(), vnilink::Error> + Send + 'static,
-    ) {
+    ) -> oneshot::Receiver<Result<(), vnilink::Error>> {
         cx.notify();
+        let (done, written) = oneshot::channel();
         let Status::Open(core) = &self.status else {
-            return;
+            return written;
         };
         let core = core.clone();
-        self.access_writes += 1;
-        let before = self.access_change.take();
-        self.access_change = Some(cx.spawn(async move |this, cx| {
+        self.writes += 1;
+        let before = self.write.take();
+        self.write = Some(cx.spawn(async move |this, cx| {
             if let Some(before) = before {
                 before.await;
             }
-            let written = cx
+            let result = cx
                 .background_spawn(async move { write(core.core()) })
                 .await;
-            if let Err(error) = written {
-                tracing::warn!(target: "vnilink::workbench", %error, "what this computer shares could not be changed");
+            if let Err(error) = &result {
+                tracing::warn!(target: "vnilink::workbench", %error, "a setting the engine keeps could not be changed");
             }
             this.update(cx, |engine, cx| {
-                engine.access_writes -= 1;
+                engine.writes -= 1;
                 engine.refresh(cx);
             })
             .ok();
+            done.send(result).ok();
         }));
+        written
     }
 
     /// Answers admission request `request`. An answer to a request that already ended is
@@ -379,9 +508,44 @@ impl Engine {
                 tracing::warn!(target: "vnilink::workbench", %error, "the engine's events could not be followed");
             }
         }
+        self.list_shells(&core, cx);
         self.status = Status::Open(core);
         self.apply_settings(cx);
         self.refresh(cx);
+    }
+
+    /// Lists the shells this computer can offer. They are the system's, so they are listed
+    /// once.
+    fn list_shells(&self, core: &Arc<VnilinkCore>, cx: &mut Context<Self>) {
+        let core = core.clone();
+        cx.spawn(async move |this, cx| {
+            let listed = cx
+                .background_spawn(async move { core.terminal_shells() })
+                .await;
+            let shells = match listed {
+                Ok(listed) => Shells {
+                    shells: listed
+                        .shells
+                        .into_iter()
+                        .map(|shell| Shell {
+                            id: shell.id,
+                            label: shell.label.into(),
+                        })
+                        .collect(),
+                    automatic: listed.automatic,
+                },
+                Err(error) => {
+                    tracing::warn!(target: "vnilink::workbench", %error, "the shells could not be listed");
+                    return;
+                }
+            };
+            this.update(cx, |engine, cx| {
+                engine.shells = Some(shells);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Hands each of the engine's events to [`Engine::handle`] on the foreground, until the
@@ -561,10 +725,14 @@ impl Engine {
         });
         self.devices = Devices::Ready(devices);
         self.hosting = reading.hosting;
-        if self.access_writes == 0 {
+        if self.writes == 0 {
             self.access = Some(reading.access);
+            self.kept = Some(reading.kept);
         }
         self.this_computer = reading.this_computer.unwrap_or_default().into();
+        if self.shell_waits && !reading.terminal_open {
+            self.apply_settings(cx);
+        }
         cx.notify();
     }
 
@@ -575,17 +743,23 @@ impl Engine {
             return;
         };
         let wanted = Asked::from(Settings::global(cx).read(cx).get());
-        if self.asked.as_ref() == Some(&wanted) {
+        let retry_shell = std::mem::take(&mut self.shell_waits);
+        if self.asked.as_ref() == Some(&wanted) && !retry_shell {
             return;
         }
         let before = self.asked.replace(wanted.clone());
         let core = core.clone();
         let previous = self.settings_change.take();
-        self.settings_change = Some(cx.background_spawn(async move {
+        self.settings_change = Some(cx.spawn(async move |this, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
-            wanted.apply(&core, before.as_ref());
+            let applied = cx
+                .background_spawn(async move { wanted.apply(&core, before.as_ref(), retry_shell) })
+                .await;
+            if applied.shell_waits {
+                this.update(cx, |engine, _| engine.shell_waits = true).ok();
+            }
         }));
     }
 }
@@ -626,9 +800,10 @@ impl Asked {
         }
     }
 
-    /// Writes what differs from `before`, everything when nothing was asked before. Blocks:
-    /// run it off the foreground.
-    fn apply(&self, core: &VnilinkCore, before: Option<&Self>) {
+    /// Writes what differs from `before`, everything when nothing was asked before, and the
+    /// shell again when `retry_shell`. Blocks: run it off the foreground.
+    fn apply(&self, core: &VnilinkCore, before: Option<&Self>, retry_shell: bool) -> Applied {
+        let mut applied = Applied::default();
         let changed = |differs: &dyn Fn(&Self) -> bool| before.is_none_or(differs);
         if changed(&|before| before.hosting != self.hosting) {
             let hosting = if self.hosting {
@@ -651,18 +826,37 @@ impl Asked {
         {
             tracing::warn!(target: "vnilink::workbench", %error, "the stream limits could not be set");
         }
-        if changed(&|before| before.shell != self.shell)
-            && let Err(error) = core.set_terminal_shell(self.shell.clone())
-        {
-            tracing::warn!(target: "vnilink::workbench", %error, "the terminal shell could not be set");
+        if retry_shell || changed(&|before| before.shell != self.shell) {
+            match core.set_terminal_shell(self.shell.clone()) {
+                Ok(()) => {}
+                // A shell is open here: the change waits until none is.
+                Err(FfiError::Busy) => applied.shell_waits = true,
+                Err(error) => {
+                    tracing::warn!(target: "vnilink::workbench", %error, "the terminal shell could not be set");
+                }
+            }
         }
+        applied
     }
+}
+
+/// What asking the engine left to do.
+#[derive(Debug, Default)]
+struct Applied {
+    /// The shell was refused while a terminal is open, so it is asked for again later.
+    shell_waits: bool,
 }
 
 /// What the window shows of the engine now. Blocks: run it off the foreground.
 fn read(core: &vnilink::Core) -> Result<Reading, vnilink::Error> {
     let snapshot = core.snapshot()?;
     let name = core.computer_name()?;
+    let kept = Kept {
+        name: name.chosen.clone(),
+        system_name: name.system.clone(),
+        power: core.power_policy()?,
+        terminal: core.terminal_policy()?,
+    };
     let access = Access {
         sharing: core.sharing_policy()?,
         remote_actions: core.system_policy()?,
@@ -680,6 +874,8 @@ fn read(core: &vnilink::Core) -> Result<Reading, vnilink::Error> {
         this_computer: name.chosen.or(name.system),
         users,
         access,
+        kept,
+        terminal_open: !core.hosted_terminal_sessions()?.is_empty(),
     })
 }
 
@@ -713,7 +909,10 @@ mod tests {
     fn the_engine_is_asked_for_the_saved_codec_limits_and_shell() {
         let mut settings = UserSettings::default();
         let asked = Asked::from(&settings);
-        assert_eq!(asked.codec, None, "Automatic leaves the choice to the engine");
+        assert_eq!(
+            asked.codec, None,
+            "Automatic leaves the choice to the engine"
+        );
         assert_eq!(asked.quality, Quality::new(50000, 30, 1920, 1080).ok());
         assert_eq!(asked.shell, None);
 
@@ -751,12 +950,14 @@ mod tests {
             this_computer: None,
             users: Vec::new(),
             access: Access::sample(),
+            kept: Kept::sample("Studio Mac"),
+            terminal_open: false,
         };
         let files = |engine: &Entity<Engine>, cx: &mut TestAppContext| {
             engine.read_with(cx, |engine, _| engine.access().expect("read").sharing.files)
         };
         engine.update(cx, |engine, cx| {
-            engine.access_writes = 1;
+            engine.writes = 1;
             engine.change_sharing(
                 SharingPolicyUpdate {
                     files: Some(false),
@@ -769,7 +970,7 @@ mod tests {
         assert!(!files(&engine, cx), "the change shows until it is written");
 
         engine.update(cx, |engine, cx| {
-            engine.access_writes = 0;
+            engine.writes = 0;
             engine.publish(reading(), cx);
         });
         assert!(
@@ -796,6 +997,8 @@ mod tests {
                     this_computer: Some("Atelier".into()),
                     users: vec!["d00dd00d42".into()],
                     access: Access::sample(),
+                    kept: Kept::sample("Studio Mac"),
+                    terminal_open: false,
                 },
                 cx,
             );

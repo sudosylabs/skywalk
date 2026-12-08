@@ -9,20 +9,26 @@
 //! field of [`UserSettings`] through the accessors it is built with, so a page cannot name a
 //! setting that does not exist or give it a value of the wrong type.
 //!
-//! Access & Security shows what others keep, the same way: what paired computers may use is
-//! the engine's ([`crate::engine::Access`]), and what the system lets VniLink do is its own
-//! ([`crate::permissions`]).
+//! Some rows show what others keep, the same way: what paired computers may use and this
+//! computer's name, power and terminal limits are the engine's ([`crate::engine::Access`],
+//! [`crate::engine::Kept`]), and what the system lets VniLink do is its own
+//! ([`crate::permissions`]). A change to them is shown at once and written by the engine; a
+//! refusal shows under its section, as a settings refusal does.
 
 mod page;
 
 use std::{fmt::Display, rc::Rc};
 
-use vnilink::{SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport};
+use vnilink::{
+    SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport, power::PowerPolicy,
+    terminal::MAX_TERMINAL_SESSIONS,
+};
 use vnilink_app::OsPermission;
 
 pub use self::page::SettingsPage;
 use super::pages::PageId;
 use crate::{
+    engine::Kept,
     platform::Platform,
     settings::{
         UserSettings,
@@ -67,6 +73,10 @@ type Get<T> = Rc<dyn Fn(&UserSettings) -> T>;
 type Set<T> = Rc<dyn Fn(&mut UserSettings, T)>;
 /// Reads what was typed into the settings, or says why it is refused.
 type Parse = Rc<dyn Fn(&mut UserSettings, &str) -> Result<(), String>>;
+type KeptGet<T> = Rc<dyn Fn(&Kept) -> T>;
+type KeptSet<T> = Rc<dyn Fn(&mut Kept, T)>;
+/// Reads what was typed into what the engine keeps, or says why it is refused.
+type KeptParse = Rc<dyn Fn(&mut Kept, &str) -> Result<(), String>>;
 
 pub struct Row {
     pub title: &'static str,
@@ -115,10 +125,46 @@ pub enum RowKind {
     },
     /// A permission the system keeps.
     Permission(OsPermission),
+    /// A switch over what the engine keeps of this computer's settings.
+    KeptSwitch {
+        get: KeptGet<bool>,
+        set: KeptSet<bool>,
+    },
+    /// Text typed into what the engine keeps of this computer's settings.
+    KeptField {
+        field: KeptFieldKind,
+        get: KeptGet<String>,
+        /// Reads what was typed; refuses it with a message.
+        set: KeptParse,
+    },
+    /// The shell paired computers get, among those this computer has. The choice is a
+    /// setting the engine is asked for.
+    Shell,
+}
+
+/// What a field over what the engine keeps holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptFieldKind {
+    /// A number, in `unit` when it has one.
+    Number(Option<&'static str>),
+    /// This computer's name; empty shows the system's.
+    ComputerName,
 }
 
 impl RowKind {
     /// Whether the row shows what the engine keeps, so it waits for the engine's reading.
+    pub fn reads_engine(&self) -> bool {
+        matches!(
+            self,
+            Self::Sharing { .. }
+                | Self::RemoteAction { .. }
+                | Self::KeptSwitch { .. }
+                | Self::KeptField { .. }
+                | Self::Shell
+        )
+    }
+
+    /// Whether the row shows what paired computers may use here.
     pub fn reads_access(&self) -> bool {
         matches!(self, Self::Sharing { .. } | Self::RemoteAction { .. })
     }
@@ -250,6 +296,42 @@ impl Row {
         }
     }
 
+    fn kept_switch(
+        title: &'static str,
+        help: Option<&'static str>,
+        get: impl Fn(&Kept) -> bool + 'static,
+        set: impl Fn(&mut Kept, bool) + 'static,
+    ) -> Self {
+        Self::other(
+            title,
+            help,
+            RowKind::KeptSwitch {
+                get: Rc::new(get),
+                set: Rc::new(set),
+            },
+        )
+    }
+
+    /// A number the engine keeps, read as `T` and refused by `set` when it does not fit the
+    /// rest of what the engine keeps.
+    fn kept_number<T: Typed + 'static>(
+        title: &'static str,
+        help: Option<&'static str>,
+        unit: Option<&'static str>,
+        get: impl Fn(&Kept) -> T + 'static,
+        set: impl Fn(&mut Kept, T) -> Result<(), String> + 'static,
+    ) -> Self {
+        Self::other(
+            title,
+            help,
+            RowKind::KeptField {
+                field: KeptFieldKind::Number(unit),
+                get: Rc::new(move |kept| get(kept).to_string()),
+                set: Rc::new(move |kept, text| set(kept, T::parse(text)?)),
+            },
+        )
+    }
+
     fn other(title: &'static str, help: Option<&'static str>, kind: RowKind) -> Self {
         Self {
             title,
@@ -306,25 +388,49 @@ pub fn page(id: PageId) -> Option<Page> {
                 Section::new(
                     None,
                     None,
-                    vec![Row::engine_choice(
+                    vec![Row::other(
                         "Shell",
-                        Some("Paired computers can’t choose another."),
-                        |settings| match settings.terminal.shell {
-                            None => "Automatic",
-                            Some(_) => "Chosen shell",
-                        },
+                        Some(
+                            "Paired computers can’t choose another. A change waits until no terminal is open here.",
+                        ),
+                        RowKind::Shell,
                     )],
-                )
-                .kept_by(Keeper::Engine),
+                ),
                 Section::new(
                     Some("Limits"),
-                    None,
+                    Some("Can’t change while a terminal is open here."),
                     vec![
-                        Row::unavailable("Terminals at once", Some("Across all paired computers.")),
-                        Row::unavailable("Per computer", None),
+                        Row::kept_number(
+                            "Terminals at once",
+                            Some("Across all paired computers."),
+                            None,
+                            |kept| Sessions::new(kept.terminal.max_sessions),
+                            |kept, at_once: Sessions| {
+                                let terminal = &mut kept.terminal;
+                                terminal.max_sessions = at_once.count();
+                                terminal.max_sessions_per_peer =
+                                    terminal.max_sessions_per_peer.min(at_once.count());
+                                Ok(())
+                            },
+                        ),
+                        Row::kept_number(
+                            "Per computer",
+                            None,
+                            None,
+                            |kept| Sessions::new(kept.terminal.max_sessions_per_peer),
+                            |kept, per_computer: Sessions| {
+                                if per_computer.count() > kept.terminal.max_sessions {
+                                    return Err(format!(
+                                        "Enter at most {}, the terminals at once.",
+                                        kept.terminal.max_sessions
+                                    ));
+                                }
+                                kept.terminal.max_sessions_per_peer = per_computer.count();
+                                Ok(())
+                            },
+                        ),
                     ],
-                )
-                .kept_by(Keeper::Engine),
+                ),
             ],
         },
         PageId::Audio => Page {
@@ -384,12 +490,21 @@ fn general() -> Page {
             Section::new(
                 None,
                 None,
-                vec![Row::unavailable(
+                vec![Row::other(
                     "Computer name",
-                    Some("What your paired computers call this one. Leave it empty to use the name from your system settings."),
+                    Some(
+                        "What your paired computers call this one. Leave it empty to use the name from your system settings.",
+                    ),
+                    RowKind::KeptField {
+                        field: KeptFieldKind::ComputerName,
+                        get: Rc::new(|kept| kept.name.clone().unwrap_or_default()),
+                        set: Rc::new(|kept, text| {
+                            kept.name = computer_name(text)?;
+                            Ok(())
+                        }),
+                    },
                 )],
-            )
-            .kept_by(Keeper::Engine),
+            ),
             Section::new(
                 None,
                 None,
@@ -427,7 +542,9 @@ fn general() -> Page {
                 vec![
                     Row::choice::<LogLevel>(
                         "Engine log",
-                        Some("What VniLink records in its engine log. Higher levels help explain a problem and take more space."),
+                        Some(
+                            "What VniLink records in its engine log. Higher levels help explain a problem and take more space.",
+                        ),
                         ChoiceStyle::List,
                         |settings| settings.diagnostics.engine_log,
                         |settings, level| settings.diagnostics.engine_log = level,
@@ -817,29 +934,159 @@ fn recording() -> Page {
 }
 
 fn power() -> Page {
-    let scope = |title| {
+    let scope = |title, incoming: bool| {
+        let policy = move |kept: &Kept| {
+            let power = &kept.power;
+            if incoming {
+                (
+                    power.incoming_system,
+                    power.incoming_display,
+                    power.incoming_idle_secs,
+                )
+            } else {
+                (
+                    power.outgoing_system,
+                    power.outgoing_display,
+                    power.outgoing_idle_secs,
+                )
+            }
+        };
         Section::new(
             Some(title),
             None,
             vec![
-                Row::unavailable("Keep this computer awake", None),
-                Row::unavailable("Keep the display on", None),
-                Row::unavailable("End idle sessions after", Some("0 never ends them.")),
+                Row::kept_switch(
+                    "Keep this computer awake",
+                    None,
+                    move |kept| policy(kept).0,
+                    move |kept, on| *scope_mut(&mut kept.power, incoming).0 = on,
+                ),
+                Row::kept_switch(
+                    "Keep the display on",
+                    None,
+                    move |kept| policy(kept).1,
+                    move |kept, on| *scope_mut(&mut kept.power, incoming).1 = on,
+                ),
+                Row::kept_number(
+                    "End idle sessions after",
+                    Some("0 never ends them."),
+                    Some("min"),
+                    move |kept| IdleMinutes::from_secs(policy(kept).2),
+                    move |kept, minutes: IdleMinutes| {
+                        *scope_mut(&mut kept.power, incoming).2 = minutes.secs();
+                        Ok(())
+                    },
+                ),
             ],
         )
-        .kept_by(Keeper::Engine)
     };
     Page {
         description: "Keep computers awake during remote sessions.",
         sections: vec![
-            scope("While sharing this computer"),
-            scope("While controlling another computer"),
+            scope("While sharing this computer", true),
+            scope("While controlling another computer", false),
             Section::new(
                 Some("When remote control ends"),
                 None,
-                vec![Row::unavailable("Lock this computer", None)],
-            )
-            .kept_by(Keeper::Engine),
+                vec![Row::kept_switch(
+                    "Lock this computer",
+                    Some("Only after the other computer used control, not after viewing."),
+                    |kept| kept.power.lock_after_control,
+                    |kept, on| kept.power.lock_after_control = on,
+                )],
+            ),
         ],
     }
 }
+
+/// The awake, display and idle settings of one direction: sharing this computer when
+/// `incoming`, else controlling another.
+fn scope_mut(power: &mut PowerPolicy, incoming: bool) -> (&mut bool, &mut bool, &mut u32) {
+    if incoming {
+        (
+            &mut power.incoming_system,
+            &mut power.incoming_display,
+            &mut power.incoming_idle_secs,
+        )
+    } else {
+        (
+            &mut power.outgoing_system,
+            &mut power.outgoing_display,
+            &mut power.outgoing_idle_secs,
+        )
+    }
+}
+
+/// How many terminals may be open, as typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sessions(Bounded<1, { MAX_TERMINAL_SESSIONS as u32 }>);
+
+impl Sessions {
+    /// The engine's count, shown as it is even when out of range.
+    fn new(count: u16) -> Self {
+        Self(
+            Bounded::try_from(u32::from(count))
+                .unwrap_or(Bounded::try_from(1).expect("1 is in range")),
+        )
+    }
+
+    fn count(self) -> u16 {
+        u16::try_from(self.0.get()).unwrap_or(u16::MAX)
+    }
+}
+
+impl Display for Sessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Typed for Sessions {
+    fn parse(text: &str) -> Result<Self, String> {
+        Typed::parse(text).map(Self)
+    }
+}
+
+/// How long an idle session lasts before it ends, in whole minutes; 0 never ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IdleMinutes(Bounded<0, 1440>);
+
+impl IdleMinutes {
+    fn from_secs(secs: u32) -> Self {
+        Self(Bounded::try_from((secs / 60).min(1440)).expect("clamped to the range"))
+    }
+
+    fn secs(self) -> u32 {
+        self.0.get() * 60
+    }
+}
+
+impl Display for IdleMinutes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Typed for IdleMinutes {
+    fn parse(text: &str) -> Result<Self, String> {
+        Typed::parse(text).map(Self)
+    }
+}
+
+/// The name typed for this computer: `None` when empty, to use the system's.
+fn computer_name(text: &str) -> Result<Option<String>, String> {
+    let name = text.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.len() > COMPUTER_NAME_BYTES {
+        return Err("Use a shorter name.".to_owned());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("Use letters, numbers, spaces and punctuation.".to_owned());
+    }
+    Ok(Some(name.to_owned()))
+}
+
+/// The longest name the engine keeps for this computer, in bytes.
+const COMPUTER_NAME_BYTES: usize = 128;

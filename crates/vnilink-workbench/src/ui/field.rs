@@ -31,6 +31,7 @@ pub enum FieldEvent {
 pub struct TextField {
     input: gpui_kit::Entity<InputState>,
     unit: Option<SharedString>,
+    placeholder: SharedString,
     width: Pixels,
     disabled: bool,
     focused: bool,
@@ -70,6 +71,7 @@ impl TextField {
         Self {
             input,
             unit: None,
+            placeholder: SharedString::default(),
             width: px(88.),
             disabled: false,
             focused: false,
@@ -105,6 +107,22 @@ impl TextField {
         if self.input.read(cx).value() != text {
             self.input
                 .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+    }
+
+    /// Shows `placeholder` while the field is empty.
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = placeholder.into();
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder.clone();
+            self.input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
         }
     }
 
