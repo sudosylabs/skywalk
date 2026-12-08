@@ -1,0 +1,3 @@
+// The manifest the program needs to start, compiled by windres for the GNU toolchain: see
+// build.rs.
+1 24 "app.manifest.xml"
