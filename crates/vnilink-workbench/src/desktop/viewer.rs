@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{Size, size};
+use gpui_kit::Size;
 use vnilink_app::{DesktopService, FfiError, VnilinkCore};
 
 /// The other computer's cursor, when it sends it apart from the picture.
@@ -32,8 +32,10 @@ pub struct CursorImage {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::*;
+    use gpui_kit::size;
     use vnilink_app::{MacFrame, MacViewer};
+
+    use super::*;
 
     pub struct Viewer(MacViewer);
 

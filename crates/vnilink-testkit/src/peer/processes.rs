@@ -326,8 +326,4 @@ impl Job {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-
-    pub(crate) fn into_handle(self) -> std::os::windows::io::OwnedHandle {
-        self.0
-    }
 }
