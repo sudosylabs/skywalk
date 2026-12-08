@@ -1,0 +1,38 @@
+[package]
+name = "vnilink-workbench"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+rust-version = "1.100"
+publish = false
+description = "VniLink's GPUI workbench: the window, its tabs, Home and the views inside them."
+
+[[bin]]
+name = "vnilink-workbench"
+path = "src/main.rs"
+
+[dependencies]
+dirs = "=5.0.1"
+futures = "=0.3.34"
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+vnilink = { path = "../vnilink" }
+vnilink-app = { path = "../vnilink-app" }
+vnilink-log = { path = "../vnilink-log" }
+
+[build-dependencies]
+serde_json = "=1.0.151"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "test-support"] }
+
+[features]
+default = ["x11"]
+# Linux X11 needs libxkbcommon-x11; Wayland is always built.
+x11 = ["gpui-kit/x11"]
+
+[lints]
+workspace = true

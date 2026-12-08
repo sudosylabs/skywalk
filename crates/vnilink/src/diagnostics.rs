@@ -462,12 +462,13 @@ mod tests {
         let snapshot = build_snapshot(inputs(1, 1));
         let json = export_json(&snapshot).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let keys: Vec<&str> = parsed
+        let mut keys: Vec<&str> = parsed
             .as_object()
             .unwrap()
             .keys()
             .map(String::as_str)
             .collect();
+        keys.sort_unstable();
         assert_eq!(
             keys,
             [

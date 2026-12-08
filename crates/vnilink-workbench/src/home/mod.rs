@@ -1,0 +1,318 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! Home, the permanent first tab: a sidebar of pages beside one inset panel. Devices comes
+//! first, then the settings pages; the card at the sidebar's foot is this computer, with the
+//! switch that lets others connect to it.
+//!
+//! Pages are listed in [`pages`] and built the first time they are shown; a page keeps its
+//! state while another is shown.
+
+pub mod devices;
+pub mod pages;
+pub mod settings;
+
+use std::collections::HashMap;
+
+use gpui_kit::{
+    AnyView, App, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window,
+    base::{Tab, Tabs},
+    div,
+    prelude::FluentBuilder as _,
+    px,
+};
+
+use self::pages::{Group, PAGES, PageId};
+use crate::{
+    computers::Devices,
+    engine::Engine,
+    icons::Icon,
+    settings::Settings,
+    theme::{Theme, inset_ring, size, space, text},
+    ui::{Toggle, Tone, presence_dot},
+    workbench::tabs::{TabItem, TabService},
+};
+
+pub struct Home {
+    tabs: WeakEntity<TabService>,
+    page: PageId,
+    views: HashMap<PageId, AnyView>,
+    focus: FocusHandle,
+    _settings: Subscription,
+    _engine: Subscription,
+}
+
+impl Home {
+    pub fn new(tabs: WeakEntity<TabService>, page: PageId, cx: &mut Context<Self>) -> Self {
+        Self {
+            tabs,
+            page,
+            views: HashMap::new(),
+            focus: cx.focus_handle(),
+            _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+            _engine: cx.observe(&Engine::global(cx), |_, _, cx| cx.notify()),
+        }
+    }
+
+    pub fn show(&mut self, page: PageId, cx: &mut Context<Self>) {
+        self.page = page;
+        cx.notify();
+    }
+
+    fn view(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+        if let Some(view) = self.views.get(&page) {
+            return view.clone();
+        }
+        let view = pages::build(page, self.tabs.clone(), window, cx);
+        self.views.insert(page, view.clone());
+        view
+    }
+
+    fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let colors = theme.colors.clone();
+        let high_contrast = theme.is_high_contrast();
+        let count = match Engine::global(cx).read(cx).devices() {
+            Devices::Ready(list) if !list.is_empty() => Some(list.len()),
+            _ => None,
+        };
+        let mut rows = Vec::new();
+        for (index, page) in PAGES.iter().enumerate() {
+            if page.group == Group::Settings && PAGES[index - 1].group != Group::Settings {
+                rows.push(
+                    div()
+                        .px(space::S2H)
+                        .pt(space::S5)
+                        .pb(space::S1H)
+                        .text_size(text::LABEL)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors.text_faint)
+                        .child("Settings")
+                        .into_any_element(),
+                );
+            }
+            let selected = page.id == self.page;
+            let (background, foreground) = match (selected, high_contrast) {
+                (true, true) => (colors.selected, colors.on_ink),
+                (true, false) => (colors.selected, colors.text),
+                (false, _) => (colors.window, colors.text_muted),
+            };
+            let home = cx.entity().downgrade();
+            let id = page.id;
+            let focused = theme.focus_ring(colors.window);
+            rows.push(
+                Tab::new(("page", index))
+                    .selected(selected)
+                    .accessibility_label(page.title)
+                    .set_position(index + 1, PAGES.len())
+                    .flex()
+                    .items_center()
+                    .gap(space::S2H)
+                    .h(size::SIDEBAR_ROW)
+                    .px(space::S2H)
+                    .rounded(theme.radius.md)
+                    .bg(background)
+                    .text_color(foreground)
+                    .text_size(text::BODY)
+                    .when(selected && !high_contrast, |row| {
+                        row.shadow(vec![inset_ring(colors.line, px(1.))])
+                    })
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(colors.hover).text_color(colors.text))
+                    })
+                    .focus_visible(|style| style.shadow(focused))
+                    .on_click(move |_, _, cx| {
+                        home.update(cx, |home, cx| home.show(id, cx)).ok();
+                    })
+                    .child(page.icon.render(size::ICON_SIDEBAR, foreground))
+                    .child(div().flex_1().child(page.title))
+                    .when(page.id == PageId::Devices, |row| {
+                        row.when_some(count, |row, count| {
+                            let color = if selected && high_contrast {
+                                colors.on_ink
+                            } else {
+                                colors.text_faint
+                            };
+                            row.child(
+                                div()
+                                    .text_size(text::LABEL)
+                                    .text_color(color)
+                                    .child(count.to_string()),
+                            )
+                        })
+                    })
+                    .into_any_element(),
+            );
+        }
+        Tabs::new("home-navigation")
+            .axis(gpui_kit::Axis::Vertical)
+            .aria_label("Home navigation")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(rows)
+    }
+
+    fn this_computer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let colors = theme.colors.clone();
+        let wanted = Settings::global(cx)
+            .read(cx)
+            .get()
+            .general
+            .accept_connections;
+        let engine = Engine::global(cx).read(cx);
+        let accepting = engine.is_hosting();
+        let state = match (engine.is_opening(), engine.has_failed(), accepting, wanted) {
+            (true, ..) => "Starting…",
+            (_, true, ..) => "Unavailable",
+            (_, _, true, true) => "Accepting connections",
+            (_, _, false, true) => "Starting to accept connections…",
+            (_, _, true, false) => "Stopping…",
+            (_, _, false, false) => "Not accepting connections",
+        };
+        let name = engine.this_computer().clone();
+        let in_use = engine.in_use_by().cloned();
+        let failed = engine.has_failed();
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S2H)
+            .p(space::S2H)
+            .rounded(theme.radius.lg)
+            .shadow(vec![inset_ring(colors.line, px(1.))])
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(text::BODY)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text::SMALL)
+                                    .text_color(colors.text_muted)
+                                    .child(state),
+                            ),
+                    )
+                    .child(
+                        Toggle::new("accept-connections", "Accept connections", wanted)
+                            .disabled(failed)
+                            .on_change(|checked, _, cx| {
+                                Settings::global(cx)
+                                    .update(cx, |settings, cx| {
+                                        settings.update(
+                                            move |settings| {
+                                                settings.general.accept_connections = checked
+                                            },
+                                            cx,
+                                        )
+                                    })
+                                    .detach();
+                            }),
+                    ),
+            )
+            .when_some(in_use.filter(|_| accepting), |card, name| {
+                card.child(div().h(px(1.)).bg(colors.line)).child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(space::S2)
+                        .text_size(text::SMALL)
+                        .line_height(gpui_kit::relative(1.45))
+                        .text_color(colors.text_secondary)
+                        .child(div().pt(px(5.)).child(presence_dot(Tone::Ok, cx)))
+                        .child(
+                            div().flex_1().min_w_0().child(SharedString::from(format!(
+                                "{name} is using this computer"
+                            ))),
+                        ),
+                )
+            })
+    }
+}
+
+impl Focusable for Home {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TabItem for Home {
+    fn label(&self, _: &App) -> SharedString {
+        "Home".into()
+    }
+
+    fn icon(&self, _: &App) -> Icon {
+        Icon::Home
+    }
+
+    fn permanent(&self) -> bool {
+        true
+    }
+}
+
+impl Render for Home {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let colors = theme.colors.clone();
+        let page = self.view(self.page, window, cx);
+        div()
+            .id("home")
+            .track_focus(&self.focus)
+            .flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .id("sidebar")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .justify_between()
+                    .w(size::SIDEBAR)
+                    .h_full()
+                    .px(space::S2)
+                    .pb(space::S2)
+                    .child(
+                        div()
+                            .id("sidebar-pages")
+                            .overflow_y_scroll()
+                            .child(self.navigation(cx)),
+                    )
+                    .child(self.this_computer(cx)),
+            )
+            .child(
+                div()
+                    .id("panel")
+                    .role(gpui_kit::Role::Main)
+                    .flex_1()
+                    .min_w_0()
+                    .mr(space::S2)
+                    .mb(space::S2)
+                    .rounded(theme.radius.lg)
+                    .overflow_hidden()
+                    .bg(colors.panel)
+                    .shadow(theme.hairline())
+                    .child(page),
+            )
+    }
+}

@@ -1,0 +1,1173 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! A settings page drawn from its [`Page`]: a header, then each section's rows in a group.
+//!
+//! Switches and choices save at once. What is typed is saved after a pause, on Enter or when
+//! the field loses focus; a value the setting refuses is not saved, and its section says why.
+//! The page follows [`Settings`], so a change made elsewhere shows here too. A page with rows
+//! the engine or the system keeps follows [`Engine`] or [`Permissions`] as well; their switches
+//! change the engine at once, and a permission's button asks the system.
+
+use std::time::Duration;
+
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Axis, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
+    base::{
+        Radio, RadioGroup,
+        slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack},
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, relative,
+};
+
+use vnilink_app::{OsPermission, OsPermissionStatus};
+
+use super::{ChoiceStyle, Page, Row, RowKind, Section};
+use crate::{
+    engine::Engine,
+    permissions::Permissions,
+    settings::{Settings, UserSettings, model::PointerSpeed},
+    theme::{Theme, inset_ring, size, space, text},
+    ui::{
+        ButtonKind, Dropdown, DropdownChanged, FieldEvent, Segmented, TextButton, TextField,
+        Toggle, Tone, presence_dot,
+    },
+};
+
+/// How long typing pauses before what was typed is saved.
+const TYPING_PAUSE: Duration = Duration::from_millis(500);
+
+/// A row's control that keeps state between renders.
+enum Control {
+    None,
+    List(Entity<Dropdown>),
+    Field {
+        field: Entity<TextField>,
+        /// Saves after typing pauses; replaced by each edit.
+        pending: Option<Task<()>>,
+    },
+    Slider {
+        state: Entity<SliderState>,
+        focus: FocusHandle,
+    },
+}
+
+pub struct SettingsPage {
+    title: &'static str,
+    page: Page,
+    controls: Vec<Vec<Control>>,
+    /// Why a section's last change was not saved.
+    refusals: Vec<Option<SharedString>>,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for SettingsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl SettingsPage {
+    pub fn new(
+        page: Page,
+        title: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions =
+            vec![
+                cx.observe_in(&Settings::global(cx), window, |this, _, window, cx| {
+                    this.show_settings(window, cx)
+                }),
+            ];
+        let rows = || page.sections.iter().flat_map(|section| &section.rows);
+        if rows().any(|row| row.kind.reads_access()) {
+            subscriptions.push(cx.observe(&Engine::global(cx), |_, _, cx| cx.notify()));
+        }
+        if rows().any(|row| matches!(row.kind, RowKind::Permission(_))) {
+            subscriptions.push(cx.observe(&Permissions::global(cx), |_, _, cx| cx.notify()));
+        }
+        let controls = page
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(section, rows)| {
+                rows.rows
+                    .iter()
+                    .enumerate()
+                    .map(|(row, definition)| {
+                        let (control, subscription) =
+                            Self::control(section, row, definition, window, cx);
+                        subscriptions.extend(subscription);
+                        control
+                    })
+                    .collect()
+            })
+            .collect();
+        let refusals = vec![None; page.sections.len()];
+        let mut this = Self {
+            title,
+            page,
+            controls,
+            refusals,
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        this.show_settings(window, cx);
+        this
+    }
+
+    fn control(
+        section: usize,
+        row: usize,
+        definition: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Control, Option<Subscription>) {
+        match &definition.kind {
+            RowKind::Choice {
+                style: ChoiceStyle::List,
+                options,
+                ..
+            } => {
+                let list = cx.new(|cx| {
+                    Dropdown::new(
+                        format!("list-{section}-{row}"),
+                        definition.title,
+                        options.iter().map(|(label, _)| *label),
+                        cx,
+                    )
+                });
+                let subscription =
+                    cx.subscribe(&list, move |this, _, DropdownChanged(index), cx| {
+                        this.choose(section, row, *index, cx);
+                    });
+                (Control::List(list), Some(subscription))
+            }
+            RowKind::Number { unit, .. } => {
+                let field =
+                    cx.new(|cx| TextField::new(definition.title, window, cx).with_unit(*unit));
+                let subscription = cx.subscribe_in(
+                    &field,
+                    window,
+                    move |this, _, event: &FieldEvent, window, cx| match event {
+                        FieldEvent::Edited => this.save_after_pause(section, row, window, cx),
+                        FieldEvent::Committed => this.save_typed(section, row, true, cx),
+                    },
+                );
+                (
+                    Control::Field {
+                        field,
+                        pending: None,
+                    },
+                    Some(subscription),
+                )
+            }
+            RowKind::PointerSpeed => {
+                let slider = cx.new(|_| {
+                    SliderState::new()
+                        .min(PointerSpeed::MIN as f32)
+                        .max(PointerSpeed::MAX as f32)
+                        .step(5.)
+                });
+                let subscription =
+                    cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
+                        if let SliderEvent::Release(value) = event {
+                            let Ok(speed) = PointerSpeed::try_from(value.end().round() as u32)
+                            else {
+                                return;
+                            };
+                            this.save(
+                                section,
+                                move |settings| settings.input.pointer_speed = speed,
+                                cx,
+                            );
+                        }
+                    });
+                (
+                    Control::Slider {
+                        state: slider,
+                        focus: cx.focus_handle(),
+                    },
+                    Some(subscription),
+                )
+            }
+            _ => (Control::None, None),
+        }
+    }
+
+    /// Shows the saved settings in the controls that keep their own state.
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = Settings::global(cx);
+        let settings = store.read(cx).get().clone();
+        let locked = store.read(cx).error().is_some();
+        for (section, controls) in self.page.sections.iter().zip(&self.controls) {
+            for (row, control) in section.rows.iter().zip(controls) {
+                let disabled = locked || !is_enabled(row, &settings);
+                match (control, &row.kind) {
+                    (Control::List(list), RowKind::Choice { get, .. }) => {
+                        let selected = get(&settings);
+                        list.update(cx, |list, cx| {
+                            list.set_selected(Some(selected), cx);
+                            list.set_disabled(disabled, cx);
+                        });
+                    }
+                    (Control::Field { field, .. }, RowKind::Number { get, .. }) => {
+                        let value = get(&settings);
+                        field.update(cx, |field, cx| {
+                            field.show(value, window, cx);
+                            field.set_disabled(disabled, cx);
+                        });
+                    }
+                    (Control::Slider { state: slider, .. }, RowKind::PointerSpeed) => {
+                        let speed = settings.input.pointer_speed.get() as f32;
+                        if slider.read(cx).value().end() != speed {
+                            slider.update(cx, |slider, cx| slider.set_value(speed, window, cx));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Saves `change`, and shows in `section` why it was not saved, if it was not.
+    fn save(
+        &mut self,
+        section: usize,
+        change: impl FnOnce(&mut UserSettings) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = Settings::global(cx).update(cx, |settings, cx| settings.update(change, cx));
+        self.refusals[section] = None;
+        cx.spawn(async move |this, cx| {
+            let refusal = saved
+                .await
+                .err()
+                .map(|error| SharedString::from(error.message()));
+            this.update(cx, |this, cx| {
+                this.refusals[section] = refusal;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose(&mut self, section: usize, row: usize, index: usize, cx: &mut Context<Self>) {
+        let RowKind::Choice { set, .. } = &self.page.sections[section].rows[row].kind else {
+            return;
+        };
+        let set = set.clone();
+        self.save(section, move |settings| set(settings, index), cx);
+    }
+
+    fn switch(&mut self, section: usize, row: usize, on: bool, cx: &mut Context<Self>) {
+        let RowKind::Switch { set, .. } = &self.page.sections[section].rows[row].kind else {
+            return;
+        };
+        let set = set.clone();
+        self.save(section, move |settings| set(settings, on), cx);
+    }
+
+    fn save_after_pause(
+        &mut self,
+        section: usize,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Control::Field { pending, .. } = &mut self.controls[section][row] else {
+            return;
+        };
+        *pending = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(TYPING_PAUSE).await;
+            this.update(cx, |this, cx| this.save_typed(section, row, false, cx))
+                .ok();
+        }));
+    }
+
+    /// Saves what is typed in a field. `finished` says the person is done typing, so a value the
+    /// setting refuses is explained; after a pause it is left until they are.
+    fn save_typed(&mut self, section: usize, row: usize, finished: bool, cx: &mut Context<Self>) {
+        let Control::Field { field, pending } = &mut self.controls[section][row] else {
+            return;
+        };
+        *pending = None;
+        let text = field.read(cx).text(cx).to_string();
+        let RowKind::Number { get, set, .. } = &self.page.sections[section].rows[row].kind else {
+            return;
+        };
+        let mut next = Settings::global(cx).read(cx).get().clone();
+        if get(&next) == text.trim() {
+            self.refusals[section] = None;
+            cx.notify();
+            return;
+        }
+        match set(&mut next, &text) {
+            Ok(()) => {
+                let set = set.clone();
+                self.save(section, move |settings| _ = set(settings, &text), cx);
+            }
+            Err(refusal) if finished => {
+                self.refusals[section] = Some(refusal.into());
+                cx.notify();
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn choose_folder(&mut self, section: usize, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = chosen.await else {
+                return;
+            };
+            let Some(folder) = paths.pop() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.save(
+                    section,
+                    move |settings| settings.recording.folder = Some(folder),
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+fn is_enabled(row: &Row, settings: &UserSettings) -> bool {
+    row.enabled.is_none_or(|enabled| enabled(settings))
+}
+
+impl Render for SettingsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let colors = theme.colors.clone();
+        let radius = theme.radius.lg;
+        let store = Settings::global(cx);
+        let unreadable = store.read(cx).error().map(|error| error.message());
+        let settings = store.read(cx).get().clone();
+        let page = cx.entity().downgrade();
+        let sections: Vec<AnyElement> = (0..self.page.sections.len())
+            .map(|section| {
+                self.render_section(section, &settings, unreadable.is_some(), &page, window, cx)
+            })
+            .collect();
+        div()
+            .id("settings-page")
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .justify_center()
+                    .h(size::PANEL_HEADER)
+                    .px(space::S5)
+                    .border_b_1()
+                    .border_color(colors.line)
+                    .child(
+                        div()
+                            .text_size(text::PAGE)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.title),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::SMALL)
+                            .text_color(colors.text_faint)
+                            .truncate()
+                            .child(self.page.description),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S6)
+                            .max_w(px(800.))
+                            .pt(px(20.))
+                            .px(space::S5)
+                            .pb(space::S6)
+                            .when_some(unreadable, |content, message| {
+                                content.child(
+                                    div()
+                                        .p(space::S3)
+                                        .rounded(radius)
+                                        .shadow(vec![inset_ring(colors.danger, px(1.))])
+                                        .text_size(text::BODY)
+                                        .text_color(colors.text)
+                                        .child(message),
+                                )
+                            })
+                            .children(sections),
+                    ),
+            )
+    }
+}
+
+impl SettingsPage {
+    fn render_section(
+        &self,
+        index: usize,
+        settings: &UserSettings,
+        locked: bool,
+        page: &WeakEntity<Self>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        let section = &self.page.sections[index];
+        let status = self.refusals[index]
+            .clone()
+            .map(|refusal| (refusal, colors.danger))
+            .or_else(|| {
+                section
+                    .keeper
+                    .map(|keeper| keeper.unavailable())
+                    .or_else(|| access_unread(section, cx))
+                    .map(|status| (status.into(), colors.text_faint))
+            });
+        let rows: Vec<AnyElement> = section
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(row, definition)| {
+                let disabled = locked || !is_enabled(definition, settings);
+                self.render_row(index, row, definition, settings, disabled, page, window, cx)
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .when_some(section.title, |section, title| {
+                section.child(
+                    div()
+                        .text_size(text::SECTION)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+            })
+            .when_some(section.description, |section, description| {
+                section.child(
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(colors.text_secondary)
+                        .child(description),
+                )
+            })
+            .when(!rows.is_empty(), |section| {
+                section.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded(theme.radius.lg)
+                        .bg(colors.panel)
+                        .shadow(theme.hairline())
+                        .children(rows.into_iter().enumerate().map(|(row, element)| {
+                            div()
+                                .when(row > 0, |row| row.border_t_1().border_color(colors.line))
+                                .child(element)
+                        })),
+                )
+            })
+            .when_some(status, |section, (status, color)| {
+                section.child(div().text_size(text::SMALL).text_color(color).child(status))
+            })
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_row(
+        &self,
+        section: usize,
+        row: usize,
+        definition: &Row,
+        settings: &UserSettings,
+        disabled: bool,
+        page: &WeakEntity<Self>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let colors = &Theme::get(cx).colors;
+        let label = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(440.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(text::BODY)
+                    .text_color(if disabled {
+                        colors.text_muted
+                    } else {
+                        colors.text
+                    })
+                    .child(definition.title),
+            )
+            .when_some(definition.help, |label, help| {
+                label.child(
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(colors.text_secondary)
+                        .child(help),
+                )
+            });
+        let id = format!("row-{section}-{row}");
+        let control: Option<AnyElement> = match (&definition.kind, &self.controls[section][row]) {
+            (RowKind::Switch { get, .. }, _) => {
+                let page = page.clone();
+                Some(
+                    Toggle::new(
+                        SharedString::from(id.clone()),
+                        definition.title,
+                        get(settings),
+                    )
+                    .disabled(disabled)
+                    .on_change(move |on, _, cx| {
+                        page.update(cx, |page, cx| page.switch(section, row, on, cx))
+                            .ok();
+                    })
+                    .into_any_element(),
+                )
+            }
+            (
+                RowKind::Choice {
+                    style: ChoiceStyle::Segmented,
+                    options,
+                    get,
+                    ..
+                },
+                _,
+            ) => {
+                let page = page.clone();
+                Some(
+                    Segmented::new(
+                        id.clone(),
+                        definition.title,
+                        options.iter().map(|(label, _)| *label),
+                        get(settings),
+                    )
+                    .on_change(move |index, _, cx| {
+                        page.update(cx, |page, cx| page.choose(section, row, index, cx))
+                            .ok();
+                    })
+                    .into_any_element(),
+                )
+            }
+            (
+                RowKind::Choice {
+                    style: ChoiceStyle::Radios,
+                    options,
+                    get,
+                    ..
+                },
+                _,
+            ) => {
+                // Radios sit under their title, across the row.
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .px(px(16.))
+                    .py(space::S3)
+                    .child(label)
+                    .child(radios(
+                        &id,
+                        definition.title,
+                        options,
+                        get(settings),
+                        disabled,
+                        page.clone(),
+                        section,
+                        row,
+                        cx,
+                    ))
+                    .into_any_element();
+            }
+            (RowKind::Choice { .. }, Control::List(list)) => Some(list.clone().into_any_element()),
+            (RowKind::Number { .. }, Control::Field { field, .. }) => {
+                Some(field.clone().into_any_element())
+            }
+            (RowKind::PointerSpeed, Control::Slider { state, focus }) => Some(pointer_speed(
+                state,
+                focus,
+                focus.is_focused(window),
+                settings,
+                cx,
+            )),
+            (RowKind::RecordingFolder, _) => Some(folder(section, settings, disabled, page, cx)),
+            (RowKind::Sharing { get, set }, _) => {
+                let access = Engine::global(cx).read(cx).access().copied();
+                let set = *set;
+                Some(
+                    Toggle::new(
+                        SharedString::from(id.clone()),
+                        definition.title,
+                        access.is_some_and(|access| get(&access.sharing)),
+                    )
+                    .disabled(access.is_none())
+                    .on_change(move |on, _, cx| {
+                        Engine::global(cx)
+                            .update(cx, |engine, cx| engine.change_sharing(set(on), cx));
+                    })
+                    .into_any_element(),
+                )
+            }
+            (
+                RowKind::RemoteAction {
+                    get,
+                    set,
+                    supported,
+                },
+                _,
+            ) => {
+                let access = Engine::global(cx).read(cx).access().copied();
+                match access {
+                    Some(access) if !supported(&access.supported) => Some(
+                        div()
+                            .text_size(text::SMALL)
+                            .text_color(colors.text_muted)
+                            .child("Not available on this computer")
+                            .into_any_element(),
+                    ),
+                    _ => {
+                        let set = *set;
+                        Some(
+                            Toggle::new(
+                                SharedString::from(id.clone()),
+                                definition.title,
+                                access.is_some_and(|access| get(&access.remote_actions)),
+                            )
+                            .disabled(access.is_none())
+                            .on_change(move |on, _, cx| {
+                                Engine::global(cx).update(cx, |engine, cx| {
+                                    let Some(access) = engine.access() else {
+                                        return;
+                                    };
+                                    let mut policy = access.remote_actions;
+                                    set(&mut policy, on);
+                                    engine.set_remote_actions(policy, cx);
+                                });
+                            })
+                            .into_any_element(),
+                        )
+                    }
+                }
+            }
+            (RowKind::Permission(permission), _) => permission_status(&id, *permission, cx),
+            (RowKind::EngineChoice { get }, _) => Some(
+                div()
+                    .text_size(text::BODY)
+                    .text_color(colors.text_muted)
+                    .child(get(settings))
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::S4)
+            .px(px(16.))
+            .py(space::S3)
+            .child(label)
+            .children(control)
+            .into_any_element()
+    }
+}
+
+/// Why a section of what the engine keeps shows nothing yet; `None` once it does, and for
+/// other sections.
+fn access_unread(section: &Section, cx: &App) -> Option<&'static str> {
+    if !section.rows.iter().any(|row| row.kind.reads_access()) {
+        return None;
+    }
+    let engine = Engine::global(cx).read(cx);
+    if engine.access().is_some() {
+        None
+    } else if engine.has_failed() {
+        Some("This computer’s installation could not be opened, so what it shares can’t be shown.")
+    } else {
+        Some("Reading what this computer shares…")
+    }
+}
+
+/// What the system says of `permission`, and the button that asks for it.
+fn permission_status(id: &str, permission: OsPermission, cx: &App) -> Option<AnyElement> {
+    let colors = &Theme::get(cx).colors;
+    let status = Permissions::global(cx).read(cx).status(permission)?;
+    let (tone, label, action) = match status {
+        OsPermissionStatus::Allowed => (Tone::Ok, "Allowed", None),
+        OsPermissionStatus::NotAllowed => {
+            (Tone::Waiting, "Not allowed", Some("Open System Settings"))
+        }
+        OsPermissionStatus::NotRequested => (Tone::Idle, "Not requested", Some("Request access")),
+    };
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::S3)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(presence_dot(tone, cx))
+                    .child(
+                        div()
+                            .text_size(text::SMALL)
+                            .text_color(colors.text_secondary)
+                            .child(label),
+                    ),
+            )
+            .when_some(action, |row, action| {
+                row.child(
+                    TextButton::new(
+                        SharedString::from(id.to_owned()),
+                        action,
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(move |_, _, cx| {
+                        Permissions::global(cx)
+                            .update(cx, |permissions, cx| permissions.ask(permission, cx));
+                    }),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn radios(
+    id: &str,
+    title: &'static str,
+    options: &[(&'static str, Option<&'static str>)],
+    selected: usize,
+    disabled: bool,
+    page: WeakEntity<SettingsPage>,
+    section: usize,
+    row: usize,
+    cx: &App,
+) -> AnyElement {
+    let theme = Theme::get(cx);
+    let colors = theme.colors.clone();
+    let high_contrast = theme.is_high_contrast();
+    let radius = theme.radius.md;
+    let focused = theme.focus_ring(colors.panel);
+    let count = options.len();
+    let group = SharedString::from(id.to_owned());
+    RadioGroup::new(group.clone())
+        .axis(Axis::Vertical)
+        .aria_label(title)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .children(
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, (label, description))| {
+                    let checked = index == selected;
+                    let page = page.clone();
+                    let ring = match (checked, high_contrast) {
+                        (true, true) => vec![inset_ring(colors.focus_ring, px(2.))],
+                        (true, false) => vec![inset_ring(colors.line_strong, px(1.))],
+                        (false, _) => Vec::new(),
+                    };
+                    let mut focus_ring = ring.clone();
+                    focus_ring.extend(focused.clone());
+                    Radio::new((group.clone(), index))
+                        .checked(checked)
+                        .disabled(disabled)
+                        .accessibility_label(*label)
+                        .set_position(index + 1, count)
+                        .flex()
+                        .items_start()
+                        .gap(px(10.))
+                        .px(space::S3)
+                        .py(px(10.))
+                        .rounded(radius)
+                        .when(checked, |radio| radio.bg(colors.selected))
+                        .shadow(ring)
+                        .when(!checked && !disabled, |radio| {
+                            radio.hover(|style| style.bg(colors.hover))
+                        })
+                        .when(disabled && !high_contrast, |radio| radio.opacity(0.45))
+                        .focus_visible(move |style| style.shadow(focus_ring))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .mt(px(1.))
+                                .size(px(16.))
+                                .rounded_full()
+                                .shadow(vec![inset_ring(
+                                    if checked {
+                                        colors.ink
+                                    } else {
+                                        colors.line_strong
+                                    },
+                                    px(1.),
+                                )])
+                                .when(checked, |dot| dot.bg(colors.ink))
+                                .when(checked, |dot| {
+                                    dot.child(div().size(px(8.)).rounded_full().bg(colors.on_ink))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(text::BODY)
+                                        .text_color(colors.text)
+                                        .child(*label),
+                                )
+                                .when_some(*description, |text_column, description| {
+                                    text_column.child(
+                                        div()
+                                            .text_size(text::SMALL)
+                                            .text_color(colors.text_secondary)
+                                            .child(description),
+                                    )
+                                }),
+                        )
+                        .on_change(move |checked, _, _, cx| {
+                            if checked {
+                                page.update(cx, |page, cx| page.choose(section, row, index, cx))
+                                    .ok();
+                            }
+                        })
+                }),
+        )
+        .into_any_element()
+}
+
+fn pointer_speed(
+    slider: &Entity<SliderState>,
+    focus: &FocusHandle,
+    focused: bool,
+    settings: &UserSettings,
+    cx: &App,
+) -> AnyElement {
+    let theme = Theme::get(cx);
+    let colors = &theme.colors;
+    let state = slider.read(cx);
+    let (min, max) = (state.min_value(), state.max_value());
+    let shown = state.value().end();
+    let fraction = ((shown - min) / (max - min)).clamp(0., 1.);
+    let thumb = px(14.);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::S3)
+        .child(
+            Slider::new(slider)
+                .track_focus(focus)
+                .accessibility_label("Pointer speed")
+                .flex()
+                .items_center()
+                .w(px(200.))
+                .h(px(20.))
+                .rounded(theme.radius.sm)
+                .when(focused, |slider| {
+                    slider.shadow(theme.focus_ring(colors.panel))
+                })
+                .child(
+                    SliderTrack::new(slider)
+                        .relative()
+                        .w_full()
+                        .h(px(4.))
+                        .rounded(theme.radius.sm)
+                        .bg(colors.line_strong)
+                        .child(
+                            SliderIndicator::new(slider).absolute().size_full().child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded(theme.radius.sm)
+                                    .bg(colors.ink),
+                            ),
+                        )
+                        .child(
+                            SliderThumb::new(slider)
+                                .absolute()
+                                .top(px(-5.))
+                                .left(relative(fraction))
+                                .ml(-thumb / 2.)
+                                .size(thumb)
+                                .rounded_full()
+                                .bg(colors.ink)
+                                .shadow(vec![inset_ring(colors.panel, px(2.))]),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .w(px(40.))
+                .text_size(text::SMALL)
+                .text_color(colors.text_muted)
+                .child(format!("{}%", settings.input.pointer_speed)),
+        )
+        .into_any_element()
+}
+
+fn folder(
+    section: usize,
+    settings: &UserSettings,
+    disabled: bool,
+    page: &WeakEntity<SettingsPage>,
+    cx: &App,
+) -> AnyElement {
+    let colors = &Theme::get(cx).colors;
+    let shown = settings
+        .recording
+        .destination()
+        .map(|folder| folder.display().to_string())
+        .unwrap_or_else(|| "No folder".to_owned());
+    let choose = page.clone();
+    let reset = page.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(space::S2)
+        .min_w_0()
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(260.))
+                .truncate()
+                .text_size(text::SMALL)
+                .text_color(colors.text_muted)
+                .child(shown),
+        )
+        .when(settings.recording.folder.is_some(), |row| {
+            row.child(
+                TextButton::new("folder-default", "Use default", ButtonKind::Ghost)
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        reset
+                            .update(cx, |page, cx| {
+                                page.save(section, |settings| settings.recording.folder = None, cx)
+                            })
+                            .ok();
+                    }),
+            )
+        })
+        .child(
+            TextButton::new("folder-choose", "Choose…", ButtonKind::Secondary)
+                .disabled(disabled)
+                .on_click(move |_, _, cx| {
+                    choose
+                        .update(cx, |page, cx| page.choose_folder(section, cx))
+                        .ok();
+                }),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::{
+        computers::Sample,
+        home::{pages::PageId, settings},
+        platform::Platform,
+        theme::Scheme,
+    };
+
+    /// Types `text` in the row titled `title` and leaves the field.
+    fn type_in(page: &Entity<SettingsPage>, title: &str, text: &str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| {
+                let (section, row) = page
+                    .page
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .find_map(|(section, rows)| {
+                        rows.rows
+                            .iter()
+                            .position(|row| row.title == title)
+                            .map(|row| (section, row))
+                    })
+                    .expect("a row with that title");
+                let Control::Field { field, .. } = &page.controls[section][row] else {
+                    panic!("{title} is not typed");
+                };
+                field.update(cx, |field, cx| field.show(text.to_owned(), window, cx));
+                page.save_typed(section, row, true, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// Turns the Access & Security row titled `title` to `on`, as its switch does.
+    fn share(page: &Entity<SettingsPage>, title: &str, on: bool, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let set = page.read_with(cx, |page, _| {
+                page.page
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.rows)
+                    .find_map(|row| match row.kind {
+                        RowKind::Sharing { set, .. } if row.title == title => Some(set),
+                        _ => None,
+                    })
+                    .expect("a sharing row with that title")
+            });
+            Engine::global(cx).update(cx, |engine, cx| engine.change_sharing(set(on), cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_sharing_switch_changes_only_what_it_names(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            Settings::set_for_test(cx);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let permissions = cx.new(|_| Permissions::sample());
+            Permissions::set_global(permissions, cx);
+        });
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let definition = settings::page(PageId::Access).expect("a settings page");
+            SettingsPage::new(definition, "Access & Security", window, cx)
+        });
+        let sharing = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let policy = Engine::global(cx).read(cx).access().expect("read").sharing;
+                (policy.view, policy.control, policy.files, policy.terminal)
+            })
+        };
+        assert_eq!(sharing(cx), (true, true, true, true));
+
+        share(&page, "Files", false, cx);
+        assert_eq!(sharing(cx), (true, true, false, true));
+
+        share(&page, "Screen viewing and remote control", false, cx);
+        assert_eq!(
+            sharing(cx),
+            (false, false, false, true),
+            "viewing and control are one switch"
+        );
+    }
+
+    #[gpui::test]
+    fn access_lists_the_permissions_this_system_asks_for_except_the_microphone(
+        cx: &mut TestAppContext,
+    ) {
+        let definition = settings::page(PageId::Access).expect("a settings page");
+        let permissions: Vec<OsPermission> = definition
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .filter_map(|row| match row.kind {
+                RowKind::Permission(permission) => Some(permission),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<OsPermission> = OsPermission::asked_here()
+            .iter()
+            .copied()
+            .filter(|&permission| permission != OsPermission::Microphone)
+            .collect();
+        assert_eq!(permissions, expected);
+        let titles: Vec<_> = definition
+            .sections
+            .iter()
+            .filter_map(|section| section.title)
+            .collect();
+        assert_eq!(
+            titles.contains(&"Permissions on this computer"),
+            !expected.is_empty(),
+            "a system that asks for nothing has no permissions section"
+        );
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_typed_value_is_saved_when_the_setting_takes_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            Settings::set_for_test(cx);
+        });
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let definition = settings::page(PageId::Recording).expect("a settings page");
+            SettingsPage::new(definition, "Recording", window, cx)
+        });
+        let refusals =
+            |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.refusals.clone());
+        let minutes = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                Settings::global(cx)
+                    .read(cx)
+                    .get()
+                    .recording
+                    .file_minutes
+                    .get()
+            })
+        };
+
+        type_in(&page, "File length", "0", cx);
+        assert_eq!(minutes(cx), 60);
+        assert_eq!(
+            refusals(cx)[1].as_deref(),
+            Some("Enter a value from 1 to 1440.")
+        );
+
+        type_in(&page, "File length", " 90 ", cx);
+        assert_eq!(minutes(cx), 90);
+        assert_eq!(refusals(cx)[1], None);
+
+        type_in(&page, "File size", "1.25", cx);
+        assert_eq!(
+            refusals(cx)[1].as_deref(),
+            Some("Enter a value from 0.1 to 1024, with at most one decimal place.")
+        );
+    }
+}

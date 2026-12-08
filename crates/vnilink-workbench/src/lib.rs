@@ -1,0 +1,44 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! VniLink's GPUI workbench: one window whose titlebar holds the open tabs, with Home first.
+//!
+//! The parts, from the outside in:
+//! - [`platform`] says what differs between macOS, Windows and Linux.
+//! - [`settings`] owns every setting's value and saves changes to settings.json.
+//! - [`theme`] holds the design tokens every view draws with; [`icons`] the line icons.
+//! - [`ui`] holds the controls (buttons, switches, segmented controls) built on gpui-base's
+//!   behaviour with the tokens' look.
+//! - [`engine`] opens this computer's installation and publishes what the views show of it;
+//!   [`computers`] is how they show the paired computers, and [`pairing`] walks a person
+//!   through pairing another.
+//! - [`permissions`] follows what this computer's system lets VniLink do, and tells the
+//!   engine; on macOS, [`hosting`] keeps the main display hosted for paired computers.
+//! - [`desktop`] connects a computer's tab to its desktop and turns this computer's input
+//!   into the other's.
+//! - [`workbench`] owns the window: its titlebar, the tab service and the open tabs; a
+//!   computer's tab ([`workbench::remote`]) draws its desktop.
+//! - [`home`] is the permanent first tab: a sidebar of pages, Devices first.
+
+// GPUI's test macro names the crate `gpui`.
+#[cfg(test)]
+extern crate gpui_kit as gpui;
+
+pub mod computers;
+pub mod desktop;
+pub mod engine;
+pub mod home;
+#[cfg(target_os = "macos")]
+pub mod hosting;
+pub mod icons;
+pub mod pairing;
+pub mod permissions;
+pub mod platform;
+pub mod settings;
+pub mod theme;
+pub mod ui;
+pub mod workbench;

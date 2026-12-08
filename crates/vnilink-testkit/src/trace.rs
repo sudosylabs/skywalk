@@ -312,7 +312,11 @@ impl<'a> Story<'a> {
             .collect();
         let said = format!("{mark}{area}: {message}");
         let mut line = said.clone();
-        for (key, value) in event.as_object().into_iter().flatten() {
+        // Fields in key order: a JSON map keeps insertion order when any
+        // crate in the build enables serde_json's `preserve_order`.
+        let mut fields: Vec<_> = event.as_object().into_iter().flatten().collect();
+        fields.sort_unstable_by_key(|(key, _)| key.as_str());
+        for (key, value) in fields {
             if UNSTORIED.contains(&key.as_str()) || key.ends_with("_ms") || key.ends_with("_us") {
                 continue;
             }

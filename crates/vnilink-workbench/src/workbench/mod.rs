@@ -1,0 +1,282 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! The window: its titlebar of tabs above the active tab's view, the tab service they share,
+//! and the commands that act on them. The window also puts the engine's admission requests
+//! to its person, one at a time, with Decline as the default answer, and shows the pairing
+//! sheet over everything while pairing is on screen.
+
+pub mod remote;
+pub mod tabs;
+pub mod titlebar;
+
+use std::collections::VecDeque;
+
+use gpui_kit::{
+    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, PromptLevel,
+    Render, SharedString, Styled, Subscription, Window, actions, div,
+};
+
+use self::{
+    tabs::{TabService, TabsChanged},
+    titlebar::Titlebar,
+};
+use crate::{
+    engine::{Engine, EngineEvent},
+    home::{Home, pages::PageId},
+    pairing::{Pairing, sheet::PairingSheet},
+    theme::Theme,
+};
+
+actions!(workbench, [CloseTab, Quit]);
+
+/// The key context the workbench's bindings apply in.
+pub const KEY_CONTEXT: &str = "Workbench";
+
+/// An admission request waiting to be put to the person.
+struct Admission {
+    request: u64,
+    from: SharedString,
+}
+
+pub struct Workbench {
+    tabs: Entity<TabService>,
+    titlebar: Entity<Titlebar>,
+    pairing: Entity<PairingSheet>,
+    /// Requests not yet asked, oldest first.
+    admissions: VecDeque<Admission>,
+    /// The request the person is being asked now.
+    asking: Option<u64>,
+    _tabs_changed: Subscription,
+    _engine: Subscription,
+    _pairing: Subscription,
+}
+
+impl Workbench {
+    /// The window's tabs.
+    pub fn tabs(&self) -> &Entity<TabService> {
+        &self.tabs
+    }
+
+    /// Opens with Home on `page`.
+    pub fn new(page: PageId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tabs = cx.new(|_| TabService::new());
+        let home = cx.new(|cx| Home::new(tabs.downgrade(), page, cx));
+        tabs::open(&tabs, home, window, cx);
+        let titlebar = cx.new(|cx| Titlebar::new(tabs.clone(), cx));
+        let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
+        let engine = cx.subscribe_in(&Engine::global(cx), window, Self::engine_event);
+        let pairing = cx.new(|cx| PairingSheet::new(window, cx));
+        let shown = cx.observe(&Pairing::global(cx), |_, _, cx| cx.notify());
+        Self {
+            tabs,
+            titlebar,
+            pairing,
+            _pairing: shown,
+            admissions: VecDeque::new(),
+            asking: None,
+            _tabs_changed: subscription,
+            _engine: engine,
+        }
+    }
+
+    fn engine_event(
+        &mut self,
+        _: &Entity<Engine>,
+        event: &EngineEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EngineEvent::AdmissionRequested { request, from } => {
+                self.admissions.push_back(Admission {
+                    request: *request,
+                    from: from.clone(),
+                });
+                self.ask_next(window, cx);
+            }
+            // A request already being asked stays on screen: the engine ignores its answer.
+            EngineEvent::AdmissionEnded { request } => {
+                self.admissions
+                    .retain(|admission| admission.request != *request);
+            }
+            // Pairing follows these itself.
+            EngineEvent::ControlRequested { .. }
+            | EngineEvent::ControlRequestEnded { .. }
+            | EngineEvent::ControlCheck { .. }
+            | EngineEvent::Reached { .. }
+            | EngineEvent::ConnectFailed { .. } => {}
+        }
+    }
+
+    /// Puts the oldest waiting request to the person, unless one is being asked.
+    fn ask_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking.is_some() {
+            return;
+        }
+        let Some(Admission { request, from }) = self.admissions.pop_front() else {
+            return;
+        };
+        self.asking = Some(request);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Allow {from} to use this computer?"),
+            Some("It asks to use what this computer shares. Unless you allow it, it is declined."),
+            &["Decline", "Allow"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            // A prompt closed without an answer declines.
+            let allow = answer.await.ok() == Some(1);
+            this.update_in(cx, |workbench, window, cx| {
+                Engine::global(cx)
+                    .update(cx, |engine, cx| engine.answer_admission(request, allow, cx));
+                workbench.asking = None;
+                workbench.ask_next(window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.read(cx).active().map(|tab| tab.id()) else {
+            return;
+        };
+        self.tabs.update(cx, |tabs, cx| tabs.close(id, window, cx));
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let active = self.tabs.read(cx).active().map(|tab| tab.view());
+        let pairing = Pairing::global(cx)
+            .read(cx)
+            .is_shown()
+            .then(|| self.pairing.clone());
+        div()
+            .relative()
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(Self::close_tab))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.colors.window)
+            .text_color(theme.colors.text)
+            .font_family(theme.font_family)
+            .child(self.titlebar.clone())
+            .child(div().flex_1().min_h_0().children(active))
+            .children(pairing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{KeyBinding, TestAppContext};
+
+    use super::*;
+    use crate::{
+        computers::{Devices, Sample},
+        platform::Platform,
+        theme::Scheme,
+        workbench::remote::RemoteTab,
+    };
+
+    #[gpui::test]
+    fn close_tab_closes_the_remote_tab_and_returns_to_home(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys([KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT))]);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(crate::pairing::Pairing::new);
+            crate::pairing::Pairing::set_global(pairing, cx);
+        });
+        let (workbench, cx) =
+            cx.add_window_view(|window, cx| Workbench::new(PageId::Devices, window, cx));
+        let Devices::Ready(devices) = Sample::List.devices() else {
+            unreachable!("the list sample is ready");
+        };
+        let tabs = cx.update(|_, cx| workbench.read(cx).tabs.clone());
+        let labels = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| {
+                let service = tabs.read(cx);
+                service
+                    .tabs()
+                    .iter()
+                    .map(|tab| {
+                        let star = if service.is_active(tab.id()) { "*" } else { "" };
+                        format!("{star}{}", tab.label(cx))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        };
+        let device = devices[0].clone();
+        let name = device.name.clone();
+        cx.update(|window, cx| {
+            tabs::open_new(&tabs, window, cx, |window, cx| {
+                RemoteTab::new(device, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        let opened = labels(cx);
+        cx.simulate_keystrokes("cmd-w");
+        cx.run_until_parked();
+        assert_eq!(
+            [opened, labels(cx)],
+            [format!("Home *{name}"), "*Home".into()]
+        );
+    }
+
+    #[gpui::test]
+    fn admission_requests_are_asked_one_at_a_time_and_one_that_ended_is_not_asked(
+        cx: &mut TestAppContext,
+    ) {
+        let engine = cx.update(|cx| {
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine.clone(), cx);
+            let pairing = cx.new(crate::pairing::Pairing::new);
+            crate::pairing::Pairing::set_global(pairing, cx);
+            engine
+        });
+        let (workbench, cx) =
+            cx.add_window_view(|window, cx| Workbench::new(PageId::Devices, window, cx));
+        let emit = |event: EngineEvent, cx: &mut gpui_kit::VisualTestContext| {
+            engine.update(cx, |_, cx| cx.emit(event));
+            cx.run_until_parked();
+        };
+        let asking =
+            |cx: &mut gpui_kit::VisualTestContext| cx.update(|_, cx| workbench.read(cx).asking);
+        for request in 1..=3 {
+            emit(
+                EngineEvent::AdmissionRequested {
+                    request,
+                    from: "Studio Mac".into(),
+                },
+                cx,
+            );
+        }
+        emit(EngineEvent::AdmissionEnded { request: 3 }, cx);
+        let mut story = vec![asking(cx)];
+        for answer in ["Decline", "Allow"] {
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            story.push(asking(cx));
+        }
+        assert_eq!(
+            (story, cx.has_pending_prompt()),
+            (vec![Some(1), Some(2), None], false),
+            "the person answers the oldest request first, then the next; the third ended before \
+             it was asked"
+        );
+    }
+}

@@ -1,0 +1,448 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! The design tokens: colour roles for dark, light and high contrast, and the one table of
+//! space, radius, size and motion every view draws with.
+//!
+//! Views never write a colour or a length of their own; they read [`Theme`] from the app's
+//! globals. Colour carries meaning only (presence, warnings, errors); everything else is a
+//! grey step or a 1 px hairline. High contrast follows the system's forced colours (Canvas,
+//! CanvasText, Highlight, HighlightText, GrayText) and drops every shadow.
+
+use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, WindowAppearance, hsla, point, px, rgb};
+
+use crate::{platform::Platform, settings};
+
+/// Which palette the window draws with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    Dark,
+    Light,
+    HighContrast,
+}
+
+impl Scheme {
+    /// The scheme for the system appearance. High contrast is chosen explicitly until the
+    /// platform layer reports the system's forced-colours setting.
+    pub fn for_appearance(appearance: WindowAppearance) -> Self {
+        match appearance {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::Light,
+        }
+    }
+
+    /// The scheme the Theme setting chooses, following the system's for System.
+    pub fn for_setting(theme: settings::model::Theme, appearance: WindowAppearance) -> Self {
+        match theme {
+            settings::model::Theme::Light => Self::Light,
+            settings::model::Theme::Dark => Self::Dark,
+            settings::model::Theme::System => Self::for_appearance(appearance),
+        }
+    }
+}
+
+/// Every colour role a view may draw with. The names are the roles on the design canvas's
+/// Spec page; a role is chosen by what an element means, never by the colour wanted.
+#[derive(Clone, Debug)]
+pub struct Colors {
+    /// Titlebar, tab strip and sidebar.
+    pub window: Hsla,
+    /// The page beside the sidebar, and groups inside it.
+    pub panel: Hsla,
+    /// Menus, popovers, sheets and tooltips.
+    pub overlay: Hsla,
+    /// Over the window behind a sheet.
+    pub scrim: Hsla,
+    /// Behind a remote desktop, camera or terminal, in every scheme.
+    pub stage: Hsla,
+    pub text: Hsla,
+    /// Device and file names in lists.
+    pub text_secondary: Hsla,
+    /// Help text, status and unselected rows.
+    pub text_muted: Hsla,
+    /// Counts, headings and placeholders.
+    pub text_faint: Hsla,
+    pub disabled: Hsla,
+    /// Hairlines: the panel's edge, groups and dividers.
+    pub line: Hsla,
+    /// A secondary button's or a field's outline.
+    pub line_strong: Hsla,
+    pub field: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    /// The active tab, sidebar row, segment or file row.
+    pub selected: Hsla,
+    /// The 1 px ring of the selected device card (2 px in high contrast).
+    pub selected_ring: Hsla,
+    /// The primary button, a switch that is on, a slider's fill.
+    pub ink: Hsla,
+    /// Text and knobs drawn on `ink`.
+    pub on_ink: Hsla,
+    pub focus_ring: Hsla,
+    /// Connected, allowed, done.
+    pub ok: Hsla,
+    /// Reconnecting, waiting, needs a decision.
+    pub waiting: Hsla,
+    /// Errors and actions that cannot be undone.
+    pub danger: Hsla,
+    /// Not connected, offline.
+    pub idle: Hsla,
+}
+
+impl Colors {
+    fn dark() -> Self {
+        Self {
+            window: rgb(0x0d0d0f).into(),
+            panel: rgb(0x141416).into(),
+            overlay: rgb(0x18181b).into(),
+            scrim: black(0.5),
+            stage: rgb(0x0b0b0e).into(),
+            text: rgb(0xe6e6e9).into(),
+            text_secondary: rgb(0xb4b4bb).into(),
+            text_muted: rgb(0x8a8a93).into(),
+            text_faint: rgb(0x5b5b64).into(),
+            disabled: white(0.4),
+            line: white(0.07),
+            line_strong: white(0.14),
+            field: black(0.2),
+            hover: white(0.04),
+            pressed: white(0.08),
+            selected: white(0.06),
+            selected_ring: white(0.22),
+            ink: rgb(0xe6e6e9).into(),
+            on_ink: rgb(0x0d0d0f).into(),
+            focus_ring: white(0.6),
+            ok: rgb(0x4cc38a).into(),
+            waiting: rgb(0xe5a93a).into(),
+            danger: rgb(0xef6b6b).into(),
+            idle: rgb(0x5b5b64).into(),
+        }
+    }
+
+    fn light(platform: Platform) -> Self {
+        let window = match platform {
+            Platform::Windows => rgb(0xf1f1f0),
+            Platform::MacOs | Platform::Linux => rgb(0xf3f3f2),
+        };
+        Self {
+            window: window.into(),
+            panel: rgb(0xffffff).into(),
+            overlay: rgb(0xffffff).into(),
+            scrim: black(0.2),
+            stage: rgb(0x0b0b0e).into(),
+            text: rgb(0x1a1a1c).into(),
+            text_secondary: rgb(0x3f3f46).into(),
+            text_muted: rgb(0x6b6b72).into(),
+            text_faint: rgb(0xa3a3aa).into(),
+            disabled: black(0.35),
+            line: black(0.08),
+            line_strong: black(0.14),
+            field: rgb(0xffffff).into(),
+            hover: black(0.03),
+            pressed: black(0.06),
+            selected: black(0.045),
+            selected_ring: black(0.28),
+            ink: rgb(0x1a1a1c).into(),
+            on_ink: rgb(0xffffff).into(),
+            focus_ring: black(0.55),
+            ok: rgb(0x1f9d5c).into(),
+            waiting: rgb(0xb7791f).into(),
+            danger: rgb(0xc22f2f).into(),
+            idle: rgb(0xa3a3aa).into(),
+        }
+    }
+
+    /// Windows' black high-contrast theme. Meaning is carried by words and shapes (a hollow
+    /// presence dot for waiting), never by colour alone.
+    fn high_contrast() -> Self {
+        let canvas: Hsla = rgb(0x000000).into();
+        let canvas_text: Hsla = rgb(0xffffff).into();
+        let highlight: Hsla = rgb(0x1aebff).into();
+        let gray_text: Hsla = rgb(0xa6a6a6).into();
+        Self {
+            window: canvas,
+            panel: canvas,
+            overlay: canvas,
+            // Forced colours draw nothing translucent: the sheet's own line sets it apart.
+            scrim: hsla(0., 0., 0., 0.),
+            stage: canvas,
+            text: canvas_text,
+            text_secondary: canvas_text,
+            text_muted: canvas_text,
+            text_faint: gray_text,
+            disabled: gray_text,
+            line: canvas_text,
+            line_strong: canvas_text,
+            field: canvas,
+            hover: transparent(),
+            pressed: transparent(),
+            selected: highlight,
+            selected_ring: highlight,
+            ink: highlight,
+            on_ink: canvas,
+            focus_ring: canvas_text,
+            ok: canvas_text,
+            waiting: canvas_text,
+            danger: canvas_text,
+            idle: gray_text,
+        }
+    }
+}
+
+/// Space steps, in pixels. A view picks the step by its use, as the Spec page lists it.
+pub mod space {
+    use gpui_kit::{Pixels, px};
+
+    /// A dot to its label.
+    pub const S0: Pixels = px(2.);
+    /// Segments in a group.
+    pub const S1: Pixels = px(4.);
+    /// An icon to its label in a tab.
+    pub const S1H: Pixels = px(6.);
+    /// The panel's inset; the gap between pill tabs.
+    pub const S2: Pixels = px(8.);
+    /// A sidebar row's padding.
+    pub const S2H: Pixels = px(10.);
+    /// A button's padding.
+    pub const S3: Pixels = px(12.);
+    /// The gap in the device grid.
+    pub const S4: Pixels = px(14.);
+    /// The panel's padding.
+    pub const S5: Pixels = px(18.);
+    /// Between sections.
+    pub const S6: Pixels = px(24.);
+    /// Around an empty state's parts.
+    pub const S10: Pixels = px(40.);
+}
+
+/// Fixed sizes of the window's parts and controls.
+pub mod size {
+    use gpui_kit::{Pixels, px};
+
+    pub const TITLEBAR: Pixels = px(48.);
+    pub const SIDEBAR: Pixels = px(224.);
+    pub const PANEL_HEADER: Pixels = px(52.);
+    pub const SEARCH: Pixels = px(240.);
+    pub const TAB_WIDTH: Pixels = px(168.);
+    pub const CONTROL: Pixels = px(28.);
+    pub const ICON_BUTTON: Pixels = px(26.);
+    pub const SIDEBAR_ROW: Pixels = px(30.);
+    pub const SEGMENT: Pixels = px(26.);
+    pub const SCREENSHOT: Pixels = px(160.);
+    pub const DOT: Pixels = px(6.);
+    pub const ICON_TAB: Pixels = px(13.);
+    pub const ICON_SIDEBAR: Pixels = px(15.);
+    pub const ICON_BUTTON_GLYPH: Pixels = px(16.);
+    pub const ICON_EMPTY: Pixels = px(40.);
+    pub const SWITCH_WIDTH: Pixels = px(28.);
+    pub const SWITCH_HEIGHT: Pixels = px(16.);
+}
+
+/// Type sizes. Line height is 1.45 for body and help text and 1.2 for titles.
+pub mod text {
+    use gpui_kit::{Pixels, px};
+
+    pub const DISPLAY: Pixels = px(28.);
+    pub const PAGE: Pixels = px(14.);
+    pub const SECTION: Pixels = px(13.);
+    pub const BODY: Pixels = px(13.);
+    pub const CONTROL: Pixels = px(12.);
+    pub const SMALL: Pixels = px(12.);
+    pub const LABEL: Pixels = px(11.);
+}
+
+/// Motion, in milliseconds. Ease-out only; every duration is zero when the system asks for
+/// reduced motion.
+pub mod motion {
+    /// Hover, press, a tab's close button.
+    pub const FAST: u64 = 100;
+    /// Tooltips, menus, selection.
+    pub const BASE: u64 = 160;
+    /// Sheets, the sidebar collapsing.
+    pub const SLOW: u64 = 240;
+}
+
+/// Corner radii. Windows uses its own two radii so controls match the system's.
+#[derive(Clone, Copy, Debug)]
+pub struct Radii {
+    /// Presence dots, bar ends.
+    pub xs: Pixels,
+    /// A tab's close button, a slider's track.
+    pub sm: Pixels,
+    /// A device screenshot.
+    pub shot: Pixels,
+    /// Buttons, tabs, rows, fields.
+    pub md: Pixels,
+    /// The panel, groups, cards, menus.
+    pub lg: Pixels,
+}
+
+impl Radii {
+    fn for_platform(platform: Platform) -> Self {
+        let (md, lg) = match platform {
+            Platform::Windows => (px(5.), px(8.)),
+            Platform::MacOs | Platform::Linux => (px(7.), px(10.)),
+        };
+        Self {
+            xs: px(3.),
+            sm: px(4.),
+            shot: px(6.),
+            md,
+            lg,
+        }
+    }
+}
+
+/// The window's tokens: the scheme's colours and the platform's radii and font.
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub scheme: Scheme,
+    pub platform: Platform,
+    pub colors: Colors,
+    pub radius: Radii,
+    pub font_family: &'static str,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    pub fn new(scheme: Scheme, platform: Platform) -> Self {
+        let colors = match scheme {
+            Scheme::Dark => Colors::dark(),
+            Scheme::Light => Colors::light(platform),
+            Scheme::HighContrast => Colors::high_contrast(),
+        };
+        Self {
+            scheme,
+            platform,
+            colors,
+            radius: Radii::for_platform(platform),
+            font_family: platform.ui_font(),
+        }
+    }
+
+    pub fn get(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+
+    pub fn is_high_contrast(&self) -> bool {
+        self.scheme == Scheme::HighContrast
+    }
+
+    /// Keyboard focus: 2 px of ring, then a 1 px gap in the surface colour. Drawn for keyboard
+    /// focus only, by every focusable control through this one helper.
+    ///
+    /// The ring sits just inside the control's edge. GPUI has no outline, and a shadow outside
+    /// a transparent control would fill it.
+    pub fn focus_ring(&self, surface: Hsla) -> Vec<BoxShadow> {
+        vec![
+            inset_ring(surface, px(3.)),
+            inset_ring(self.colors.focus_ring, px(2.)),
+        ]
+    }
+
+    /// The 1 px hairline around a panel, a group or a card, drawn inside its bounds.
+    pub fn hairline(&self) -> Vec<BoxShadow> {
+        vec![inset_ring(self.colors.line, px(1.))]
+    }
+
+    /// The shadow of something floating above the page: menus, popovers, sheets. High contrast
+    /// keeps only the solid line.
+    pub fn float(&self) -> Vec<BoxShadow> {
+        let mut shadows = vec![ring(self.colors.line, px(1.))];
+        let depth = match self.scheme {
+            Scheme::Dark => Some(0.5),
+            Scheme::Light => Some(0.14),
+            Scheme::HighContrast => None,
+        };
+        if let Some(alpha) = depth {
+            shadows.push(BoxShadow {
+                color: black(alpha),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(32.),
+                spread_radius: px(0.),
+                inset: false,
+            });
+        }
+        shadows
+    }
+}
+
+/// An outline of `width` around an element, outside its bounds.
+pub fn ring(color: Hsla, width: Pixels) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: width,
+        inset: false,
+    }
+}
+
+/// An outline of `width` inside an element's bounds.
+pub fn inset_ring(color: Hsla, width: Pixels) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: width,
+        inset: true,
+    }
+}
+
+fn white(alpha: f32) -> Hsla {
+    hsla(0., 0., 1., alpha)
+}
+
+fn black(alpha: f32) -> Hsla {
+    hsla(0., 0., 0., alpha)
+}
+
+fn transparent() -> Hsla {
+    hsla(0., 0., 0., 0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_contrast_uses_only_forced_colours() {
+        let colors = Theme::new(Scheme::HighContrast, Platform::Windows).colors;
+        let forced: [Hsla; 5] = [
+            rgb(0x000000).into(),
+            rgb(0xffffff).into(),
+            rgb(0x1aebff).into(),
+            rgb(0xa6a6a6).into(),
+            transparent(),
+        ];
+        for color in [
+            colors.window,
+            colors.panel,
+            colors.text,
+            colors.text_muted,
+            colors.text_faint,
+            colors.line,
+            colors.selected,
+            colors.ink,
+            colors.on_ink,
+            colors.focus_ring,
+            colors.ok,
+            colors.waiting,
+            colors.danger,
+            colors.hover,
+        ] {
+            assert!(forced.contains(&color), "{color:?} is not a forced colour");
+        }
+    }
+
+    #[test]
+    fn windows_has_its_own_radii() {
+        assert_eq!(Radii::for_platform(Platform::Windows).md, px(5.));
+        assert_eq!(Radii::for_platform(Platform::MacOs).lg, px(10.));
+    }
+}
