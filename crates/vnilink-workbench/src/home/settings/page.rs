@@ -479,8 +479,24 @@ impl SettingsPage {
         };
         match super::relay_to_add(&text, &kept.relays) {
             Ok(relay) => {
-                field.update(cx, |field, cx| field.replace("", window, cx));
-                self.save_kept(section, move |kept| kept.relays.push(relay), cx);
+                // What was typed stays until the engine keeps it, so a refusal can be corrected.
+                let written = Engine::global(cx).update(cx, |engine, cx| {
+                    engine.change_kept(|kept| kept.relays.push(relay), cx)
+                });
+                self.refusals[section] = None;
+                cx.spawn_in(window, async move |this, cx| {
+                    let refusal = written.await.err().map(kept_refusal);
+                    this.update_in(cx, |this, window, cx| {
+                        if refusal.is_none() {
+                            field.update(cx, |field, cx| field.replace("", window, cx));
+                        }
+                        this.refusals[section] = refusal;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+                cx.notify();
             }
             Err(refusal) => {
                 self.refusals[section] = Some(refusal.into());
@@ -1241,6 +1257,9 @@ fn kept_refusal(error: vnilink::Error) -> SharedString {
         vnilink::Error::Busy => {
             "Terminals are open on this computer. Change this once they close.".into()
         }
+        // The page checks a relay's address before it is added, so the engine refuses only one
+        // that is listed already under another spelling.
+        vnilink::Error::InvalidRelayUrl { .. } => "This relay is already listed.".into(),
         _ => "VniLink couldn’t save this change. The engine log says why.".into(),
     }
 }

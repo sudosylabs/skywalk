@@ -273,7 +273,12 @@ pub fn open_invitations(urls: Vec<String>, cx: &mut App) {
 /// The invitation file `url` names: a `file:` URL or a path, ending in `.vnl`.
 pub fn invitation_path(url: &str) -> Option<PathBuf> {
     let path = match url.strip_prefix("file://") {
-        Some(path) => PathBuf::from(percent_decoded(path)?),
+        // A file URL names this computer by an empty host or `localhost`.
+        Some(path) => PathBuf::from(percent_decoded(
+            path.strip_prefix("localhost").unwrap_or(path),
+        )?),
+        // Another scheme names something that is not a file here.
+        None if url.contains("://") => return None,
         None => PathBuf::from(url),
     };
     let invitation = path
@@ -331,6 +336,11 @@ mod tests {
             invitation_path("/tmp/Build box.VNL"),
             Some(PathBuf::from("/tmp/Build box.VNL"))
         );
+        assert_eq!(
+            invitation_path("file://localhost/tmp/a.vnl"),
+            Some(PathBuf::from("/tmp/a.vnl"))
+        );
+        assert_eq!(invitation_path("https://example.com/a.vnl"), None);
         assert_eq!(invitation_path("https://example.com/a.vnl.txt"), None);
         assert_eq!(invitation_path("file:///Users/Shared/notes.txt"), None);
     }
