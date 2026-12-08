@@ -11,10 +11,12 @@
 
 mod dropdown;
 mod field;
+mod menu;
 
 pub use self::{
     dropdown::{Dropdown, DropdownChanged},
     field::{FieldEvent, TextField},
+    menu::{Menu, MenuEntry, MenuItem, Trigger},
 };
 
 use gpui_kit::{
