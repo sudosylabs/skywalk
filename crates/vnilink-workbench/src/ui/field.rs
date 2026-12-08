@@ -24,7 +24,9 @@ use crate::theme::{Theme, inset_ring, size, space, text};
 pub enum FieldEvent {
     /// The text changed; it may be incomplete.
     Edited,
-    /// Enter was pressed or the field lost focus: the text is what the person meant.
+    /// Return was pressed, for a field that acts only when asked; `Committed` follows.
+    Submitted,
+    /// Return was pressed or the field lost focus: the text is what the person meant.
     Committed,
 }
 
@@ -57,7 +59,10 @@ impl TextField {
         });
         let events = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.emit(FieldEvent::Edited),
-            InputEvent::PressEnter { .. } => cx.emit(FieldEvent::Committed),
+            InputEvent::PressEnter { .. } => {
+                cx.emit(FieldEvent::Submitted);
+                cx.emit(FieldEvent::Committed);
+            }
             InputEvent::Focus => {
                 this.focused = true;
                 cx.notify();
@@ -81,6 +86,13 @@ impl TextField {
 
     pub fn with_unit(mut self, unit: Option<&'static str>) -> Self {
         self.unit = unit.map(SharedString::from);
+        self
+    }
+
+    /// Hides what is typed, for a secret.
+    pub fn masked(self, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        self.input
+            .update(cx, |input, cx| input.set_masked(true, window, cx));
         self
     }
 

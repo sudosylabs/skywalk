@@ -146,8 +146,33 @@ pub struct Kept {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relay {
     pub url: String,
-    /// Whether the relay asks for a token, which the engine keeps and never shows.
-    pub authenticated: bool,
+    pub token: RelayToken,
+}
+
+/// The token a relay is reached with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayToken {
+    None,
+    /// The engine keeps one, and never shows it.
+    Kept,
+    /// Typed for a relay being added; given to the engine once, with it.
+    New(Secret),
+}
+
+/// A secret typed into the window, never written to the log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Secret(…)")
+    }
 }
 
 impl Kept {
@@ -164,7 +189,7 @@ impl Kept {
             terminal: TerminalPolicy::default(),
             relays: vec![Relay {
                 url: "https://relay.example.net".to_owned(),
-                authenticated: false,
+                token: RelayToken::Kept,
             }],
             relays_wait_for_restart: false,
         }
@@ -187,7 +212,8 @@ impl Kept {
         Ok(())
     }
 
-    /// The relays to save: each saved one with its token, and each new one without.
+    /// The relays to save: each saved one with the token the engine keeps, and each new one
+    /// with the token typed for it, if any.
     fn relay_settings(&self, core: &vnilink::Core) -> Result<RelaySettings, vnilink::Error> {
         if self.relays.is_empty() {
             return Ok(RelaySettings::public_n0());
@@ -199,12 +225,18 @@ impl Kept {
         let relays = self
             .relays
             .iter()
-            .map(
-                |relay| match saved.iter().find(|saved| saved.url() == relay.url) {
-                    Some(saved) => Ok(saved.clone()),
-                    None => CustomRelay::new(relay.url.clone()),
-                },
-            )
+            .map(|relay| {
+                match (
+                    &relay.token,
+                    saved.iter().find(|saved| saved.url() == relay.url),
+                ) {
+                    (RelayToken::New(Secret(token)), _) => {
+                        CustomRelay::new(relay.url.clone())?.with_auth_token(token.clone())
+                    }
+                    (_, Some(saved)) => Ok(saved.clone()),
+                    (_, None) => CustomRelay::new(relay.url.clone()),
+                }
+            })
             .collect::<Result<_, _>>()?;
         RelaySettings::custom(relays)
     }
@@ -1063,7 +1095,11 @@ fn read(core: &vnilink::Core) -> Result<Reading, vnilink::Error> {
                 .iter()
                 .map(|relay| Relay {
                     url: relay.url().to_owned(),
-                    authenticated: relay.has_auth_token(),
+                    token: if relay.has_auth_token() {
+                        RelayToken::Kept
+                    } else {
+                        RelayToken::None
+                    },
                 })
                 .collect(),
         },

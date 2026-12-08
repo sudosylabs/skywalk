@@ -32,7 +32,7 @@ use vnilink_app::{OsPermission, OsPermissionStatus};
 
 use super::{ChoiceStyle, KeptFieldKind, MediaKind, Page, Row, RowKind, Section};
 use crate::{
-    engine::{Engine, Kept, Shells},
+    engine::{Engine, Kept, RelayToken, Shells},
     permissions::Permissions,
     settings::{Settings, UserSettings, model::PointerSpeed},
     sign_in::{self, SignIn},
@@ -58,6 +58,11 @@ enum Control {
     Slider {
         state: Entity<SliderState>,
         focus: FocusHandle,
+    },
+    /// A relay's address, and the token it may need.
+    Relay {
+        address: Entity<TextField>,
+        token: Entity<TextField>,
     },
 }
 
@@ -156,7 +161,7 @@ impl SettingsPage {
         definition: &Row,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Control, Option<Subscription>) {
+    ) -> (Control, Vec<Subscription>) {
         match &definition.kind {
             RowKind::Choice {
                 style: ChoiceStyle::List,
@@ -175,7 +180,7 @@ impl SettingsPage {
                     cx.subscribe(&list, move |this, _, DropdownChanged(index), cx| {
                         this.choose(section, row, *index, cx);
                     });
-                (Control::List(list), Some(subscription))
+                (Control::List(list), vec![subscription])
             }
             RowKind::Number { unit, .. } => {
                 let field =
@@ -186,6 +191,7 @@ impl SettingsPage {
                     move |this, _, event: &FieldEvent, window, cx| match event {
                         FieldEvent::Edited => this.save_after_pause(section, row, window, cx),
                         FieldEvent::Committed => this.save_typed(section, row, true, cx),
+                        FieldEvent::Submitted => {}
                     },
                 );
                 (
@@ -193,7 +199,7 @@ impl SettingsPage {
                         field,
                         pending: None,
                     },
-                    Some(subscription),
+                    vec![subscription],
                 )
             }
             RowKind::Media(kind) => {
@@ -210,7 +216,7 @@ impl SettingsPage {
                     cx.subscribe(&list, move |this, _, DropdownChanged(index), cx| {
                         this.choose_media(section, kind, *index, cx);
                     });
-                (Control::List(list), Some(subscription))
+                (Control::List(list), vec![subscription])
             }
             RowKind::Shell => {
                 let list = cx.new(|cx| {
@@ -225,7 +231,7 @@ impl SettingsPage {
                     cx.subscribe(&list, move |this, _, DropdownChanged(index), cx| {
                         this.choose_shell(section, *index, cx);
                     });
-                (Control::List(list), Some(subscription))
+                (Control::List(list), vec![subscription])
             }
             RowKind::KeptField { field: kind, .. } => {
                 let field = cx.new(|cx| {
@@ -241,6 +247,7 @@ impl SettingsPage {
                     move |this, _, event: &FieldEvent, window, cx| match event {
                         FieldEvent::Edited => this.save_after_pause(section, row, window, cx),
                         FieldEvent::Committed => this.save_typed(section, row, true, cx),
+                        FieldEvent::Submitted => {}
                     },
                 );
                 (
@@ -248,31 +255,42 @@ impl SettingsPage {
                         field,
                         pending: None,
                     },
-                    Some(subscription),
+                    vec![subscription],
                 )
             }
             RowKind::AddRelay => {
-                let field = cx.new(|cx| {
+                let address = cx.new(|cx| {
                     let mut field =
-                        TextField::new(definition.title, window, cx).with_width(px(300.));
+                        TextField::new(definition.title, window, cx).with_width(px(260.));
                     field.set_placeholder("https://relay.example.com", window, cx);
                     field
                 });
-                let subscription = cx.subscribe_in(
-                    &field,
-                    window,
-                    move |this, _, event: &FieldEvent, window, cx| match event {
-                        FieldEvent::Edited => {}
-                        FieldEvent::Committed => this.add_relay(section, row, window, cx),
-                    },
-                );
-                (
-                    Control::Field {
-                        field,
-                        pending: None,
-                    },
-                    Some(subscription),
-                )
+                let token = cx.new(|cx| {
+                    let mut field = TextField::new("Relay token", window, cx)
+                        .with_width(px(160.))
+                        .masked(window, cx);
+                    field.set_placeholder("Token (optional)", window, cx);
+                    field
+                });
+                // Leaving the address for the token must not add the relay yet: only Return
+                // or Add does.
+                let submitted =
+                    |field: &Entity<TextField>, window: &mut Window, cx: &mut Context<Self>| {
+                        cx.subscribe_in(
+                            field,
+                            window,
+                            move |this, _, event: &FieldEvent, window, cx| {
+                                if let FieldEvent::Submitted = event {
+                                    this.add_relay(section, row, window, cx);
+                                }
+                            },
+                        )
+                    };
+                let subscriptions = [
+                    submitted(&address, window, cx),
+                    submitted(&token, window, cx),
+                ];
+                (Control::Relay { address, token }, subscriptions.into())
             }
             RowKind::PointerSpeed => {
                 let slider = cx.new(|_| {
@@ -300,10 +318,10 @@ impl SettingsPage {
                         state: slider,
                         focus: cx.focus_handle(),
                     },
-                    Some(subscription),
+                    vec![subscription],
                 )
             }
-            _ => (Control::None, None),
+            _ => (Control::None, Vec::new()),
         }
     }
 
@@ -456,7 +474,8 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Adds the relay typed in the field of `row`, or says in `section` why it can't.
+    /// Adds the relay typed in the row, with its token if one is typed. What was typed stays
+    /// until the engine keeps the relay, so a refusal can be corrected.
     fn add_relay(
         &mut self,
         section: usize,
@@ -464,11 +483,11 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Control::Field { field, .. } = &self.controls[section][row] else {
+        let Control::Relay { address, token } = &self.controls[section][row] else {
             return;
         };
-        let field = field.clone();
-        let text = field.read(cx).text(cx).to_string();
+        let (address, token) = (address.clone(), token.clone());
+        let text = address.read(cx).text(cx).to_string();
         if text.trim().is_empty() {
             self.refusals[section] = None;
             cx.notify();
@@ -477,32 +496,33 @@ impl SettingsPage {
         let Some(kept) = Engine::global(cx).read(cx).kept() else {
             return;
         };
-        match super::relay_to_add(&text, &kept.relays) {
-            Ok(relay) => {
-                // What was typed stays until the engine keeps it, so a refusal can be corrected.
-                let written = Engine::global(cx).update(cx, |engine, cx| {
-                    engine.change_kept(|kept| kept.relays.push(relay), cx)
-                });
-                self.refusals[section] = None;
-                cx.spawn_in(window, async move |this, cx| {
-                    let refusal = written.await.err().map(kept_refusal);
-                    this.update_in(cx, |this, window, cx| {
-                        if refusal.is_none() {
-                            field.update(cx, |field, cx| field.replace("", window, cx));
-                        }
-                        this.refusals[section] = refusal;
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
-                cx.notify();
-            }
+        let relay = match super::relay_to_add(&text, &token.read(cx).text(cx), &kept.relays) {
+            Ok(relay) => relay,
             Err(refusal) => {
                 self.refusals[section] = Some(refusal.into());
                 cx.notify();
+                return;
             }
-        }
+        };
+        let written = Engine::global(cx).update(cx, |engine, cx| {
+            engine.change_kept(|kept| kept.relays.push(relay), cx)
+        });
+        self.refusals[section] = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let refusal = written.await.err().map(kept_refusal);
+            this.update_in(cx, |this, window, cx| {
+                if refusal.is_none() {
+                    for field in [&address, &token] {
+                        field.update(cx, |field, cx| field.replace("", window, cx));
+                    }
+                }
+                this.refusals[section] = refusal;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Removes the relay at `url`.
@@ -1065,15 +1085,15 @@ impl SettingsPage {
             (RowKind::Shell | RowKind::Media(_), Control::List(list)) => {
                 Some(list.clone().into_any_element())
             }
-            (RowKind::AddRelay, Control::Field { field, .. }) => {
-                let field_entity = field.clone();
+            (RowKind::AddRelay, Control::Relay { address, token }) => {
                 let page = page.clone();
                 Some(
                     div()
                         .flex()
                         .items_center()
                         .gap(space::S2)
-                        .child(field_entity)
+                        .child(address.clone())
+                        .child(token.clone())
                         .child(
                             TextButton::new(
                                 SharedString::from(format!("{id}-add")),
@@ -1234,7 +1254,7 @@ fn relays(id: &str, section: usize, page: WeakEntity<SettingsPage>, cx: &App) ->
                                 .truncate()
                                 .child(relay.url),
                         )
-                        .when(relay.authenticated, |label| {
+                        .when(relay.token != RelayToken::None, |label| {
                             label.child(
                                 div()
                                     .text_size(text::SMALL)
@@ -1729,45 +1749,79 @@ mod tests {
             let definition = settings::page(PageId::Connection).expect("a settings page");
             SettingsPage::new(definition, "Connection", window, cx)
         });
+        // Each relay as the list shows it, with whether it has a token.
         let relays = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 let kept = Engine::global(cx).read(cx).kept().cloned().expect("read");
                 kept.relays
                     .into_iter()
-                    .map(|relay| relay.url)
+                    .map(|relay| match relay.token {
+                        RelayToken::None => relay.url,
+                        RelayToken::Kept | RelayToken::New(_) => format!("{} (token)", relay.url),
+                    })
                     .collect::<Vec<_>>()
             })
         };
         let refusal =
             |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.refusals[0].clone());
-        let add = |text: &str, cx: &mut VisualTestContext| {
+        let fields = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |page, _| {
+                let Control::Relay { address, token } = &page.controls[0][1] else {
+                    panic!("Add a relay has its address and token");
+                };
+                (address.clone(), token.clone())
+            })
+        };
+        let typed = |cx: &mut VisualTestContext| {
+            let (address, token) = fields(cx);
+            cx.update(|_, cx| {
+                (
+                    address.read(cx).text(cx).to_string(),
+                    token.read(cx).text(cx).to_string(),
+                )
+            })
+        };
+        let add = |address: &str, token: &str, cx: &mut VisualTestContext| {
+            let (address_field, token_field) = fields(cx);
             cx.update(|window, cx| {
-                page.update(cx, |page, cx| {
-                    let Control::Field { field, .. } = &page.controls[0][1] else {
-                        panic!("Add a relay is typed");
-                    };
-                    field.update(cx, |field, cx| field.show(text.to_owned(), window, cx));
-                    page.add_relay(0, 1, window, cx);
-                })
+                for (field, text) in [(&address_field, address), (&token_field, token)] {
+                    field.update(cx, |field, cx| field.replace(text.to_owned(), window, cx));
+                }
+                page.update(cx, |page, cx| page.add_relay(0, 1, window, cx));
             });
             cx.run_until_parked();
         };
-        assert_eq!(relays(cx), ["https://relay.example.net"]);
+        assert_eq!(relays(cx), ["https://relay.example.net (token)"]);
 
-        add("ftp://relay.example.org", cx);
+        add("ftp://relay.example.org", "", cx);
         assert_eq!(
             refusal(cx).as_deref(),
             Some("Enter an HTTPS address, or HTTP for a loopback address.")
         );
+        assert_eq!(
+            typed(cx).0,
+            "ftp://relay.example.org",
+            "a refusal keeps what was typed"
+        );
 
-        add(" https://relay.example.org ", cx);
+        add("https://relay.example.org", "two words", cx);
+        assert_eq!(
+            refusal(cx).as_deref(),
+            Some("Enter the token without spaces.")
+        );
+
+        add(" https://relay.example.org ", "s3cret", cx);
         assert_eq!(
             relays(cx),
-            ["https://relay.example.net", "https://relay.example.org"]
+            [
+                "https://relay.example.net (token)",
+                "https://relay.example.org (token)"
+            ]
         );
         assert_eq!(refusal(cx), None);
+        assert_eq!(typed(cx), (String::new(), String::new()));
 
-        add("https://relay.example.org", cx);
+        add("https://relay.example.org", "", cx);
         assert_eq!(
             refusal(cx).as_deref(),
             Some("This relay is already listed.")
@@ -1776,7 +1830,7 @@ mod tests {
         page.update(cx, |page, cx| {
             page.remove_relay(0, "https://relay.example.net".to_owned(), cx)
         });
-        assert_eq!(relays(cx), ["https://relay.example.org"]);
+        assert_eq!(relays(cx), ["https://relay.example.org (token)"]);
     }
 
     #[gpui::test]

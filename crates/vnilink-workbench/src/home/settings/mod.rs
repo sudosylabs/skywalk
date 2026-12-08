@@ -29,7 +29,7 @@ use vnilink_app::OsPermission;
 pub use self::{media::MediaKind, page::SettingsPage};
 use super::pages::PageId;
 use crate::{
-    engine::{Kept, Relay},
+    engine::{Kept, Relay, RelayToken, Secret},
     platform::Platform,
     settings::{
         UserSettings,
@@ -350,7 +350,9 @@ pub fn page(id: PageId) -> Option<Page> {
                     Row::other("Relays", None, RowKind::Relays),
                     Row::other(
                         "Add a relay",
-                        Some("Up to eight. Use HTTPS, or HTTP for a loopback address."),
+                        Some(
+                            "Up to eight. Use HTTPS, or HTTP for a loopback address. A relay you run may also need its token.",
+                        ),
                         RowKind::AddRelay,
                     ),
                 ],
@@ -1051,20 +1053,31 @@ fn computer_name(text: &str) -> Result<Option<String>, String> {
 /// The longest name the engine keeps for this computer, in bytes.
 const COMPUTER_NAME_BYTES: usize = 128;
 
-/// The relay typed to add to `relays`, or why it is refused.
-pub fn relay_to_add(text: &str, relays: &[Relay]) -> Result<Relay, String> {
+/// The relay at the address `text`, reached with `token` when one is typed, to add to `relays`;
+/// or why it can't be added.
+pub fn relay_to_add(text: &str, token: &str, relays: &[Relay]) -> Result<Relay, String> {
     let url = text.trim();
+    let token = token.trim();
     if relays.len() >= RELAYS {
         return Err("Remove a relay first: up to eight can be listed.".to_owned());
     }
     if relays.iter().any(|relay| relay.url == url) {
         return Err("This relay is already listed.".to_owned());
     }
-    CustomRelay::new(url)
+    let relay = CustomRelay::new(url)
         .map_err(|_| "Enter an HTTPS address, or HTTP for a loopback address.".to_owned())?;
+    if token.is_empty() {
+        return Ok(Relay {
+            url: url.to_owned(),
+            token: RelayToken::None,
+        });
+    }
+    relay
+        .with_auth_token(token)
+        .map_err(|_| "Enter the token without spaces.".to_owned())?;
     Ok(Relay {
         url: url.to_owned(),
-        authenticated: false,
+        token: RelayToken::New(Secret::new(token)),
     })
 }
 
