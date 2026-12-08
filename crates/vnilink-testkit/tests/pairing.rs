@@ -56,6 +56,7 @@ fn pairing_counts(events: &EventSubscription) -> (usize, usize) {
             CoreEvent::DevicePaired { .. } => paired += 1,
             CoreEvent::DeviceAuthorized { .. } => authorized += 1,
             CoreEvent::ControlRequested { .. }
+            | CoreEvent::ControlRequestEnded { .. }
             | CoreEvent::ControlCheck { .. }
             | CoreEvent::SessionChanged { .. }
             | CoreEvent::PeerRenamed { .. }
@@ -346,7 +347,7 @@ fn a_file_that_is_not_one_or_is_ones_own_is_refused() -> TestResult {
     assert!(
         matches!(
             host.core.open_pairing_file(&file.bytes),
-            Err(Error::InvalidInvitation(_))
+            Err(Error::OwnInvitation)
         ),
         "a computer cannot open its own file"
     );
@@ -357,7 +358,7 @@ fn a_file_that_is_not_one_or_is_ones_own_is_refused() -> TestResult {
           pairing: pairing file opened bytes=4 refused=invalid pairing file
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
-          pairing: pairing file opened bytes=284 reason=an installation cannot pair with itself refused=invalid invitation
+          pairing: pairing file opened bytes=284 refused=own invitation
     "#]],
         || trace.story(&["pairing"]),
     );

@@ -548,6 +548,9 @@ pub enum FfiEvent {
     ControlRequested {
         endpoint_id: String,
     },
+    ControlRequestEnded {
+        endpoint_id: String,
+    },
     ControlCheck {
         endpoint_id: String,
         check: String,
@@ -826,6 +829,9 @@ pub(crate) fn event(event: vnilink::CoreEvent) -> FfiEvent {
         }
         vnilink::CoreEvent::ControlRequested { endpoint_id } => {
             FfiEvent::ControlRequested { endpoint_id }
+        }
+        vnilink::CoreEvent::ControlRequestEnded { endpoint_id } => {
+            FfiEvent::ControlRequestEnded { endpoint_id }
         }
         vnilink::CoreEvent::ControlCheck { endpoint_id, check } => {
             FfiEvent::ControlCheck { endpoint_id, check }

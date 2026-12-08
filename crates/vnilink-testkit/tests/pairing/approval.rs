@@ -20,7 +20,8 @@ use vnilink_testkit::{holds, traced, wait_for, Engine, TestResult};
 
 use super::support::{check, exchange, Answer, Approval, Asking, ASKING, FILE_LIFETIME};
 
-/// A later export ends the earlier file's unanswered request.
+/// A later export ends the earlier file's unanswered request, and the host
+/// says so: nothing is left for its owner to confirm.
 #[test]
 fn replacing_an_invitation_cancels_its_pending_request() -> TestResult {
     let _trace = traced();
@@ -28,6 +29,7 @@ fn replacing_an_invitation_cancels_its_pending_request() -> TestResult {
     let controller = Engine::start("controller");
     host.core.start_hosting()?;
     exchange(&host.core, &controller.core, true)?;
+    let host_events = host.core.subscribe()?;
     let events = controller.core.subscribe()?;
     controller.core.begin_connect_services(&host.endpoint())?;
     wait_request(&host.core, ASKING);
@@ -44,6 +46,15 @@ fn replacing_an_invitation_cancels_its_pending_request() -> TestResult {
         host.core.snapshot()?.devices.is_empty(),
         "the replaced request remembered no peer"
     );
+    let asker = controller.endpoint();
+    wait_for("the host to say the request ended", ASKING, || {
+        drain(&host_events)
+            .iter()
+            .any(|event| {
+                matches!(event, CoreEvent::ControlRequestEnded { endpoint_id } if *endpoint_id == asker)
+            })
+            .then_some(())
+    });
     Ok(())
 }
 
@@ -396,6 +407,12 @@ fn three_wrong_answers_close_the_window() -> TestResult {
             "wrong digits are refused as a mismatch"
         );
     }
+    let tries: Vec<u8> = asked.iter().map(|asked| asked.request.tries_left).collect();
+    assert_eq!(
+        tries,
+        [3, 2, 1],
+        "each request says how many wrong answers the window still forgives"
+    );
     let denied = controller.connect_services(&host);
     assert!(
         matches!(denied, Err(Error::Unauthorized)),

@@ -65,6 +65,12 @@ pub enum CoreEvent {
     ControlRequested {
         endpoint_id: String,
     },
+    /// The request [`CoreEvent::ControlRequested`] announced was approved,
+    /// refused, timed out, or its computer stopped waiting: nothing is left
+    /// to confirm. A later attempt is a new request.
+    ControlRequestEnded {
+        endpoint_id: String,
+    },
     /// This computer, as the controller, connected to `endpoint_id` and waits
     /// for its owner to type `check` there. The digits come from this
     /// connection and both computers' ids, so no other connection shows them.

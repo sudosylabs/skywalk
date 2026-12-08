@@ -28,6 +28,8 @@ pub enum FfiError {
     InvitationExpired,
     #[error("invitation was already used")]
     InvitationReplayed,
+    #[error("invitation is this installation's own")]
+    OwnInvitation,
     #[error("too many outstanding invitations")]
     InvitationCacheFull,
     #[error("device is not paired")]
@@ -109,6 +111,7 @@ pub(crate) fn map_error(error: Error) -> FfiError {
         },
         Error::InvitationExpired => FfiError::InvitationExpired,
         Error::InvitationReplayed => FfiError::InvitationReplayed,
+        Error::OwnInvitation => FfiError::OwnInvitation,
         Error::InvitationCacheFull => FfiError::InvitationCacheFull,
         Error::NotPaired => FfiError::NotPaired,
         Error::NotHosting => FfiError::NotHosting,

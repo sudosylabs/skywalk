@@ -101,9 +101,7 @@ pub(crate) fn inspect(
     let token = token_from_file(bytes)?;
     let (opened, nonce) = invitation::open(&token, now)?;
     if opened.endpoint_id == self_id {
-        return Err(Error::InvalidInvitation(
-            "an installation cannot pair with itself",
-        ));
+        return Err(Error::OwnInvitation);
     }
     let endpoint_id = PublicKey::from_bytes(&opened.endpoint_id)
         .map(|key| key.to_string())

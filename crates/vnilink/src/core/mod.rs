@@ -484,6 +484,8 @@ struct PendingControl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlRequest {
     pub endpoint_id: String,
+    /// Wrong answers this invitation still forgives; the last one closes it.
+    pub tries_left: u8,
 }
 
 /// What this computer is called: the name it chose, if any, and the

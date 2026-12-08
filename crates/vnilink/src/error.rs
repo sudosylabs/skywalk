@@ -24,6 +24,8 @@ pub enum Error {
     InvitationExpired,
     #[error("invitation was already used")]
     InvitationReplayed,
+    #[error("invitation is this installation's own")]
+    OwnInvitation,
     #[error("too many outstanding invitations")]
     InvitationCacheFull,
     #[error("device is not paired")]
@@ -132,6 +134,7 @@ impl Error {
             Self::InvalidInvitation(_) => "invalid invitation",
             Self::InvitationExpired => "invitation expired",
             Self::InvitationReplayed => "invitation replayed",
+            Self::OwnInvitation => "own invitation",
             Self::InvitationCacheFull => "too many invitations",
             Self::NotPaired => "not paired",
             Self::NotHosting => "not hosting",

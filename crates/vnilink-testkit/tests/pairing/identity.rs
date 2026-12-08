@@ -206,9 +206,7 @@ fn an_installation_cannot_pair_with_itself() -> TestResult {
     assert!(
         matches!(
             engine.core.accept_invitation(&token),
-            Err(Error::InvalidInvitation(
-                "an installation cannot pair with itself"
-            ))
+            Err(Error::OwnInvitation)
         ),
         "its own invitation is refused"
     );
@@ -220,7 +218,7 @@ fn an_installation_cannot_pair_with_itself() -> TestResult {
         expect![[r#"
         host:
           pairing: invitation issued direct=1 relays=0 ttl_s=60
-          pairing: invitation accepted reason=an installation cannot pair with itself refused=invalid invitation
+          pairing: invitation accepted refused=own invitation
     "#]],
         || trace.story(&["pairing"]),
     );

@@ -196,6 +196,9 @@ impl Core {
             .as_ref()
             .map(|pending| ControlRequest {
                 endpoint_id: pending.display_id.clone(),
+                tries_left: state.pairing_window.as_ref().map_or(0, |window| {
+                    MAX_CONTROL_FAILURES.saturating_sub(window.failures)
+                }),
             }))
     }
 
@@ -252,9 +255,7 @@ impl Core {
     fn accept(&self, token: &str, now: SystemTime) -> Result<DeviceInfo, Error> {
         let (opened, nonce) = invitation::open(token, now)?;
         if opened.endpoint_id == *self.shared.secret.public().as_bytes() {
-            return Err(Error::InvalidInvitation(
-                "an installation cannot pair with itself",
-            ));
+            return Err(Error::OwnInvitation);
         }
         let now_ms = invitation::unix_ms(now)?;
         let display = PublicKey::from_bytes(&opened.endpoint_id)
@@ -513,9 +514,20 @@ pub(super) async fn wait_for_control_approval(
         (id, receiver)
     };
     // The controller shows its digits once it hears the request is parked.
-    if super::wire::write_frame(send, &crate::protocol::ControlMessage::AwaitingApproval)
-        .await
-        .is_err()
+    let approved =
+        if super::wire::write_frame(send, &crate::protocol::ControlMessage::AwaitingApproval)
+            .await
+            .is_err()
+        {
+            false
+        } else {
+            tokio::select! {
+                decision = receiver => decision.unwrap_or(false),
+                _ = tokio::time::sleep(CONTROL_APPROVAL_WAIT) => false,
+                _ = stop_rx.changed() => false,
+                _ = connection.closed() => false,
+            }
+        };
     {
         let mut state = lock(&shared.state);
         if state
@@ -525,26 +537,15 @@ pub(super) async fn wait_for_control_approval(
         {
             state.control_request = None;
         }
-        return ControlAnswer::Rejected(Error::Unauthorized);
     }
-    let approved = tokio::select! {
-        decision = receiver => decision.unwrap_or(false),
-        _ = tokio::time::sleep(CONTROL_APPROVAL_WAIT) => false,
-        _ = stop_rx.changed() => false,
-        _ = connection.closed() => false,
-    };
+    shared.events.publish(CoreEvent::ControlRequestEnded {
+        endpoint_id: peer.to_string(),
+    });
     if approved {
-        return ControlAnswer::Approved;
+        ControlAnswer::Approved
+    } else {
+        ControlAnswer::Rejected(Error::Unauthorized)
     }
-    let mut state = lock(&shared.state);
-    if state
-        .control_request
-        .as_ref()
-        .is_some_and(|pending| pending.id == id)
-    {
-        state.control_request = None;
-    }
-    ControlAnswer::Rejected(Error::Unauthorized)
 }
 
 #[cfg(test)]
