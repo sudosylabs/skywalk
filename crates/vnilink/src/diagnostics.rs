@@ -296,7 +296,7 @@ pub fn build_snapshot(mut inputs: SnapshotInputs) -> DiagnosticSnapshot {
     if inputs.ignored.len() > MAX_SNAPSHOT_LISTED {
         inputs
             .ignored
-            .sort_by(|left, right| right.count.cmp(&left.count));
+            .sort_by_key(|input| std::cmp::Reverse(input.count));
         inputs.ignored.truncate(MAX_SNAPSHOT_LISTED);
         truncated = true;
     }

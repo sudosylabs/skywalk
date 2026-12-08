@@ -31,8 +31,7 @@ fn last_received(trace: &Traced, engine: &str) -> serde_json::Value {
     trace
         .named("file received")
         .into_iter()
-        .filter(|event| event["engine"] == engine && event["outcome"] == "received")
-        .next_back()
+        .rfind(|event| event["engine"] == engine && event["outcome"] == "received")
         .expect("a file received whole")
 }
 

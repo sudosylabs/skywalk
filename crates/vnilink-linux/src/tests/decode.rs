@@ -580,7 +580,7 @@ fn channel_mean(picture: &vnilink_media::RawFrame, channel: usize) -> f64 {
     let mut sum = 0u64;
     let mut count = 0u64;
     for row in 0..picture.height() {
-        for pixel in picture.row(row).chunks_exact(4) {
+        for pixel in picture.row(row).as_chunks::<4>().0 {
             sum += u64::from(pixel[channel]);
             count += 1;
         }
@@ -739,8 +739,10 @@ fn vaapi_decodes_mac_high_keyframe_and_predictions_like_ffmpeg() {
         let mut error = 0u64;
         for (pixel, expected) in picture
             .pixels()
-            .chunks_exact(4)
-            .zip(reference.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<4>().0.iter())
         {
             for channel in 0..3 {
                 let delta = i32::from(pixel[channel]) - i32::from(expected[channel]);

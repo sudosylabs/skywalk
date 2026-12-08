@@ -57,8 +57,9 @@ fn scale_image(image: &CursorImage, sx: f64, sy: f64) -> Result<CursorImage, Err
             let right = ((x + 1) * width).div_ceil(w).max(left + 1);
             let mut sum = [0u32; 4];
             for row in top..bottom {
-                for pixel in
-                    source[(row * width + left) * 4..(row * width + right) * 4].chunks_exact(4)
+                for pixel in source[(row * width + left) * 4..(row * width + right) * 4]
+                    .as_chunks::<4>()
+                    .0
                 {
                     for (total, value) in sum.iter_mut().zip(pixel) {
                         *total += u32::from(*value);

@@ -361,21 +361,27 @@ mod tests {
         let (width, height, pixels) = decoded(&image.jpeg);
         assert_eq!((width, height), (8, 8));
         assert!(pixels
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .all(|pixel| near(pixel[0], 255) && near(pixel[1], 0) && near(pixel[2], 0)));
 
         let green = solid(0, 255, 0, 8, 8, 32);
         let image = encode_bgra(8, 8, 32, &green, 5, "g").unwrap();
         let (_, _, pixels) = decoded(&image.jpeg);
         assert!(pixels
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .all(|pixel| near(pixel[0], 0) && near(pixel[1], 255) && near(pixel[2], 0)));
 
         let blue = solid(255, 0, 0, 8, 8, 32);
         let image = encode_bgra(8, 8, 32, &blue, 5, "b").unwrap();
         let (_, _, pixels) = decoded(&image.jpeg);
         assert!(pixels
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .all(|pixel| near(pixel[0], 0) && near(pixel[1], 0) && near(pixel[2], 255)));
 
         let wide = solid(0, 0, 255, 1920, 1080, 1920 * 4);

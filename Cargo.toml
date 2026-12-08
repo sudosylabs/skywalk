@@ -18,7 +18,7 @@ resolver = "2"
 edition = "2021"
 license = "AGPL-3.0-only"
 version = "0.0.1"
-rust-version = "1.91"
+rust-version = "1.100"
 
 [workspace.lints.rust]
 # `vnilink`'s loom models build with `--cfg vnilink_loom`:

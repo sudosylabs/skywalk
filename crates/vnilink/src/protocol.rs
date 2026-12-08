@@ -578,7 +578,7 @@ fn decode_availability(bytes: &[u8]) -> Result<ControlMessage, Error> {
         return Err(Error::Malformed);
     }
     let mut entries = Vec::with_capacity(count);
-    for pair in bytes[2..].chunks_exact(2) {
+    for pair in bytes[2..].as_chunks::<2>().0 {
         let capability = crate::Capability::from_wire_id(pair[0]).ok_or(Error::Malformed)?;
         let status = crate::RemoteStatus::from_wire_id(pair[1]).ok_or(Error::Malformed)?;
         if entries.iter().any(|(seen, _)| *seen == capability) {

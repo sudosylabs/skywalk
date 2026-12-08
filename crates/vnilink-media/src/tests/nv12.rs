@@ -69,7 +69,7 @@ fn nv12_returns_within_rounding_of_the_original_picture() {
         .unwrap();
         assert_eq!((back.width(), back.height()), (4, 4));
         for y in 0..4 {
-            for chunk in back.row(y).chunks_exact(4) {
+            for chunk in back.row(y).as_chunks::<4>().0 {
                 for channel in 0..3 {
                     let drift = (i16::from(chunk[channel]) - i16::from(pixel[channel])).abs();
                     assert!(drift <= 2, "{matrix:?} channel drifted by {drift}");

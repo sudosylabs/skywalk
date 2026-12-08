@@ -66,7 +66,7 @@ pub fn find(frame: &RawFrame, min_rows: u32) -> Vec<Timecode> {
     let mut dark = Vec::with_capacity(usize::from(frame.width()));
     for y in (0..frame.height()).step_by(2) {
         dark.clear();
-        dark.extend(frame.row(y).chunks_exact(4).map(|pixel| {
+        dark.extend(frame.row(y).as_chunks::<4>().0.iter().map(|pixel| {
             // BGRA; Rec. 601 luma is enough to split black from white.
             let luma =
                 114 * u32::from(pixel[0]) + 587 * u32::from(pixel[1]) + 299 * u32::from(pixel[2]);

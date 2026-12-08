@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("budget must be finite and positive".into());
     }
     let mut pixels = vec![0; usize::from(width) * usize::from(height) * 4];
-    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = i % usize::from(width.max(1));
         let y = i / usize::from(width.max(1));
         pixel.copy_from_slice(&[x as u8, y as u8, (x ^ y) as u8, 255]);

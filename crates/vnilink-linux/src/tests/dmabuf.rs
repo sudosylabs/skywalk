@@ -52,7 +52,7 @@ fn a_linear_dma_buf_imports_as_opaque_red() {
                 mapped.cast::<u8>().add(y * stride as usize),
                 64 * 4,
             );
-            for pixel in row.chunks_exact_mut(4) {
+            for pixel in row.as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&[0, 0, 255, 255]);
             }
         }

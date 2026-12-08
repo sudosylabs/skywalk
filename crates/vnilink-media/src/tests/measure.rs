@@ -13,7 +13,7 @@ use crate::{bgra_to_nv12, nv12_to_bgra, RawFrame, VideoSignal, YuvMatrix};
 fn changed(frame: &RawFrame, at: impl Fn(u16, u16) -> bool, edit: impl Fn(&mut [u8])) -> RawFrame {
     let mut pixels = Vec::new();
     for y in 0..frame.height() {
-        for (x, pixel) in frame.row(y).chunks_exact(4).enumerate() {
+        for (x, pixel) in frame.row(y).as_chunks::<4>().0.iter().enumerate() {
             let mut pixel = [pixel[0], pixel[1], pixel[2], pixel[3]];
             if at(x as u16, y) {
                 edit(&mut pixel);

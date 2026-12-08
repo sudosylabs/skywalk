@@ -677,7 +677,7 @@ fn decode_frame(bytes: &[u8], format: &Format, time: u64) -> Result<RawFrame, Er
         if rgb.len() != usize::from(w) * usize::from(h) * 3 {
             return Err(Error::Malformed);
         }
-        for p in rgb.chunks_exact(3) {
+        for p in rgb.as_chunks::<3>().0 {
             bgra.extend([p[2], p[1], p[0], 255]);
         }
     } else {
@@ -694,17 +694,17 @@ fn decode_frame(bytes: &[u8], format: &Format, time: u64) -> Result<RawFrame, Er
         for y in 0..usize::from(h) {
             let bytes = &bytes[y * stride..y * stride + row];
             if yuyv {
-                for p in bytes.chunks_exact(4) {
+                for p in bytes.as_chunks::<4>().0 {
                     for luminance in [p[0], p[2]] {
                         bgra.extend(yuv_pixel(luminance, p[1], p[3], format)?);
                     }
                 }
             } else if format.fourcc == FourCC::new(b"RGB3") {
-                for p in bytes.chunks_exact(3) {
+                for p in bytes.as_chunks::<3>().0 {
                     bgra.extend([p[2], p[1], p[0], 255]);
                 }
             } else if format.fourcc == FourCC::new(b"BGR3") {
-                for p in bytes.chunks_exact(3) {
+                for p in bytes.as_chunks::<3>().0 {
                     bgra.extend([p[0], p[1], p[2], 255]);
                 }
             } else {
@@ -791,7 +791,7 @@ mod tests {
         let frame = decode_frame(bytes, &format, 91).unwrap();
         assert_eq!(frame.timestamp_us(), 91);
         assert_eq!(frame.pixels().len(), 16);
-        for pixel in frame.pixels().chunks_exact(4) {
+        for pixel in frame.pixels().as_chunks::<4>().0 {
             for (actual, expected) in pixel.iter().zip([10u8, 20, 240, 255]) {
                 assert!(actual.abs_diff(expected) <= 2);
             }

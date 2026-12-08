@@ -368,7 +368,12 @@ impl X11Capture {
             *cache = Some((reply.cursor_serial, Arc::clone(&image)));
             image
         };
-        let visible = image.pixels().chunks_exact(4).any(|pixel| pixel[3] != 0);
+        let visible = image
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] != 0);
         Some(vnilink::CursorState {
             position: offset_cursor(
                 (i32::from(reply.x), i32::from(reply.y)),

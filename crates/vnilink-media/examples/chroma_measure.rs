@@ -160,14 +160,16 @@ fn planes(frame: &RawFrame, chroma: Chroma) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let nv12 = bgra_to_nv12(frame, YuvMatrix::Bt709).expect("an even page");
         let (u, v) = nv12
             .uv_plane()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| (pair[0], pair[1]))
             .unzip();
         return (nv12.y_plane().to_vec(), u, v);
     }
     let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
     for row in 0..frame.height() {
-        for pixel in frame.row(row).chunks_exact(4) {
+        for pixel in frame.row(row).as_chunks::<4>().0 {
             let (b, g, r) = (
                 i32::from(pixel[0]),
                 i32::from(pixel[1]),
@@ -239,7 +241,7 @@ fn crop(frame: &RawFrame, path: &std::path::Path) -> std::io::Result<()> {
     );
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for y in 0..h {
-        for pixel in frame.row(y)[..w * 4].chunks_exact(4) {
+        for pixel in frame.row(y)[..w * 4].as_chunks::<4>().0 {
             out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
         }
     }

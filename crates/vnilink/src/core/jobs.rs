@@ -762,7 +762,7 @@ fn retention_now() -> u64 {
 fn allocate_job_id(shared: &Shared) -> Result<u64, Error> {
     shared
         .job_next
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .map_err(|_| Error::Busy)
 }
 

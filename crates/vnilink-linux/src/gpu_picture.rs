@@ -351,7 +351,7 @@ impl NativePicture for GpuPicture {
             bytes.extend_from_slice(source.get(start..start + width * 4).ok_or(REJECTED)?);
         }
         // The compositor's X in BGRX is unspecified.
-        for pixel in bytes.chunks_exact_mut(4) {
+        for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel[3] = 0xff;
         }
         Ok(bytes)

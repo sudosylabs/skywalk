@@ -48,7 +48,7 @@ pub fn raw_frame_from_bgrx(
         let src = &bytes[y * stride..y * stride + row];
         let dst = &mut packed[y * row..(y + 1) * row];
         dst.copy_from_slice(src);
-        for pixel in dst.chunks_exact_mut(4) {
+        for pixel in dst.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
     }
@@ -94,8 +94,14 @@ pub fn raw_frame_from_order(
     }
     let mut packed = vec![0u8; row * usize::from(height)];
     for y in 0..usize::from(height) {
-        let src = bytes[y * stride..y * stride + row].chunks_exact(4);
-        let dst = packed[y * row..(y + 1) * row].chunks_exact_mut(4);
+        let src = bytes[y * stride..y * stride + row]
+            .as_chunks::<4>()
+            .0
+            .iter();
+        let dst = packed[y * row..(y + 1) * row]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut();
         for (src, dst) in src.zip(dst) {
             let (b, g, r, a) = match order {
                 ByteOrder::Rgba => (src[2], src[1], src[0], src[3]),

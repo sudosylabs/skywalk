@@ -561,7 +561,7 @@ mod tests {
             )
         };
         for row in data.chunks_exact_mut(stride) {
-            for pixel in row[..256].chunks_exact_mut(4) {
+            for pixel in row[..256].as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&[20, 80, 180, 255]);
             }
         }

@@ -28,7 +28,7 @@ pub fn text_page(width: u16, height: u16, index: u64) -> RawFrame {
     };
     let alphabet: Vec<u32> = (0..40).map(|_| next()).collect();
     for row in pixels.chunks_exact_mut(w * 4) {
-        for pixel in row[..(w / 8) * 4].chunks_exact_mut(4) {
+        for pixel in row[..(w / 8) * 4].as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&[80, 60, 40, 255]);
         }
     }
@@ -88,7 +88,10 @@ pub fn colour_text_page(width: u16, height: u16, index: u64) -> RawFrame {
         }
     };
     let fill = |pixels: &mut Vec<u8>, top: usize, bottom: usize, bgr: [u8; 3]| {
-        for row in pixels[top * w * 4..bottom.min(h) * w * 4].chunks_exact_mut(4) {
+        for row in pixels[top * w * 4..bottom.min(h) * w * 4]
+            .as_chunks_mut::<4>()
+            .0
+        {
             row[..3].copy_from_slice(&bgr);
         }
     };

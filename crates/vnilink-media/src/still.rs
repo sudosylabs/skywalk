@@ -360,7 +360,7 @@ pub(crate) fn area_scale(frame: &RawFrame, (width, height): (u16, u16)) -> Resul
         for row in top..bottom {
             let source = frame.row(row as u16);
             for (sum, &(left, right)) in sums.iter_mut().zip(&columns) {
-                for pixel in source[left * 4..right * 4].chunks_exact(4) {
+                for pixel in source[left * 4..right * 4].as_chunks::<4>().0 {
                     for channel in 0..4 {
                         sum[channel] += u32::from(pixel[channel]);
                     }
@@ -384,7 +384,7 @@ fn bgra_to_i444(frame: &RawFrame) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         Vec::with_capacity(pixels),
     );
     for row in 0..frame.height() {
-        for pixel in frame.row(row).chunks_exact(4) {
+        for pixel in frame.row(row).as_chunks::<4>().0 {
             let (luma, blue, red) =
                 crate::nv12::yuv(STILL_SIGNAL.yuv_matrix(), pixel[2], pixel[1], pixel[0]);
             y.push(luma);

@@ -87,7 +87,9 @@ pub fn nv12_to_bgra(
         |row| &y[row * width_usize..(row + 1) * width_usize],
         |row| {
             uv[row * width_usize..(row + 1) * width_usize]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| (pair[0], pair[1]))
         },
         signal,
@@ -145,10 +147,12 @@ where
         let (top, bottom) = (luma(pair * 2), luma(pair * 2 + 1));
         let (out_top, out_bottom) = output.split_at_mut(width * 4);
         for ((((top, bottom), out_top), out_bottom), (cb, cr)) in top
-            .chunks_exact(2)
-            .zip(bottom.chunks_exact(2))
-            .zip(out_top.chunks_exact_mut(8))
-            .zip(out_bottom.chunks_exact_mut(8))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<2>().0)
+            .zip(out_top.as_chunks_mut::<8>().0)
+            .zip(out_bottom.as_chunks_mut::<8>().0)
             .zip(chroma(pair))
         {
             let d = i32::from(cb) - 128;
@@ -237,8 +241,12 @@ fn bgra_to_yuv420(
         let top = frame.row((pair * 2) as u16);
         let bottom = frame.row((pair * 2 + 1) as u16);
         let (y_top, y_bottom) = luma.split_at_mut(width);
-        let sources = top.chunks_exact(8).zip(bottom.chunks_exact(8));
-        let rows = y_top.chunks_exact_mut(2).zip(y_bottom.chunks_exact_mut(2));
+        let sources = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        let rows = y_top
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(y_bottom.as_chunks_mut::<2>().0);
         for (column, ((top, bottom), (y_top, y_bottom))) in sources.zip(rows).enumerate() {
             let a = to_yuv.convert(top[2], top[1], top[0]);
             let b = to_yuv.convert(top[6], top[5], top[4]);

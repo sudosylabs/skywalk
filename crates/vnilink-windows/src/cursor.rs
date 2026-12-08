@@ -64,7 +64,9 @@ impl Shape {
         if matches!(kind, Kind::MaskedColor)
             && bytes.chunks(pitch).any(|row| {
                 row[..width * 4]
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .any(|p| p[3] != 0 && p[3] != 255)
             })
         {
