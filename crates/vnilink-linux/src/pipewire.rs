@@ -1605,10 +1605,13 @@ mod cursor_buffer_tests {
             size: bytes.len() as u32,
             data: bytes.as_mut_ptr().cast(),
         };
+        // The test changes the metadata through the pointer the buffer holds, so the
+        // buffer always reads what was written.
+        let meta = &raw mut meta;
         let mut buffer = pw::spa::sys::spa_buffer {
             n_metas: 1,
             n_datas: 0,
-            metas: &mut meta,
+            metas: meta,
             datas: std::ptr::null_mut(),
         };
         // Each advertised valid size is within `bytes`; rejected sizes must
@@ -1616,17 +1619,22 @@ mod cursor_buffer_tests {
         // SAFETY: `meta.data` is the live 64-byte `bytes` array and `meta.size` is
         // within it.
         assert_eq!(unsafe { cursor_metadata(&buffer) }.unwrap().len(), 64);
-        meta.size = 28;
+        // SAFETY: `meta` points to the live local metadata; no reference to it is held.
+        unsafe { (*meta).size = 28 };
         // SAFETY: `meta.size` of 28 is within the 64-byte `bytes` array.
         assert_eq!(unsafe { cursor_metadata(&buffer) }.unwrap().len(), 28);
         for size in [0, 27, crate::cursor::META_SIZE as u32 + 1, u32::MAX] {
-            meta.size = size;
+            // SAFETY: `meta` points to the live local metadata.
+            unsafe { (*meta).size = size };
             // SAFETY: a rejected size returns before any slice is built, so `bytes` is
             // never read out of bounds.
             assert!(unsafe { cursor_metadata(&buffer) }.is_none());
         }
-        meta.size = 64;
-        meta.data = std::ptr::null_mut();
+        // SAFETY: `meta` points to the live local metadata.
+        unsafe {
+            (*meta).size = 64;
+            (*meta).data = std::ptr::null_mut();
+        }
         // SAFETY: a null `meta.data` is rejected before any slice is built.
         assert!(unsafe { cursor_metadata(&buffer) }.is_none());
         buffer.metas = std::ptr::null_mut();
@@ -1643,15 +1651,19 @@ mod cursor_buffer_tests {
             dts_offset: 0,
             seq: 0,
         };
+        // The test changes the header and its metadata through the pointers the buffer
+        // holds, so the buffer always reads what was written.
+        let header = &raw mut header;
         let mut meta = pw::spa::sys::spa_meta {
             type_: pw::spa::sys::SPA_META_Header,
-            size: std::mem::size_of_val(&header) as u32,
-            data: (&raw mut header).cast(),
+            size: std::mem::size_of::<pw::spa::sys::spa_meta_header>() as u32,
+            data: header.cast(),
         };
+        let meta = &raw mut meta;
         let mut buffer = pw::spa::sys::spa_buffer {
             n_metas: 1,
             n_datas: 0,
-            metas: &mut meta,
+            metas: meta,
             datas: std::ptr::null_mut(),
         };
         // SAFETY: `meta.data` is the live `header`, `meta.size` its size.
@@ -1660,14 +1672,16 @@ mod cursor_buffer_tests {
             !corrupted,
             "a header with no flag leaves the buffer to its chunks"
         );
-        header.flags = pw::spa::sys::SPA_META_HEADER_FLAG_CORRUPTED;
+        // SAFETY: `header` points to the live local header.
+        unsafe { (*header).flags = pw::spa::sys::SPA_META_HEADER_FLAG_CORRUPTED };
         // SAFETY: `meta.data` is the live `header`, `meta.size` its size.
         let corrupted = unsafe { header_corrupted(&buffer) };
         assert!(
             corrupted,
             "a header marked corrupted makes the whole buffer untrusted"
         );
-        meta.size = 4;
+        // SAFETY: `meta` points to the live local metadata.
+        unsafe { (*meta).size = 4 };
         // SAFETY: a size short of a header is rejected before the header is read.
         let corrupted = unsafe { header_corrupted(&buffer) };
         assert!(

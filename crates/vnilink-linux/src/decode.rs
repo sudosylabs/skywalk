@@ -580,7 +580,7 @@ impl OpenDecoder {
         });
         // Default reference list: short-term pictures by descending order count.
         let mut ordered: Vec<&Reference> = self.refs.iter().collect();
-        ordered.sort_by(|left, right| right.poc.cmp(&left.poc));
+        ordered.sort_by_key(|reference| std::cmp::Reverse(reference.poc));
         let invalid = || {
             PictureH264::new(
                 libva::VA_INVALID_ID,

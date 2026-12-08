@@ -507,7 +507,7 @@ impl Encoder {
             }
         }
         self.config = config;
-        self.init = Box::new(NV_ENC_INITIALIZE_PARAMS {
+        *self.init = NV_ENC_INITIALIZE_PARAMS {
             version: struct_version(6, true),
             encodeGUID: encode_guid,
             presetGUID: guid::PRESET_P3,
@@ -523,7 +523,7 @@ impl Encoder {
             maxEncodeHeight: u32::from(self.height),
             tuningInfo: NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
             ..Default::default()
-        });
+        };
         check(
             // SAFETY: `init` and the `config` it points to outlive the call.
             unsafe { call!(api, nvEncInitializeEncoder)(self.session, &mut *self.init) },
