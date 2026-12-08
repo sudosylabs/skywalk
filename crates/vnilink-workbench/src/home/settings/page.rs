@@ -514,19 +514,27 @@ impl SettingsPage {
         );
     }
 
-    /// Turns starting at sign-in on or off, and shows what the system says it is now.
+    /// Turns starting at sign-in on or off off the foreground, since the system can take a
+    /// moment, and shows what it says it is now.
     fn set_sign_in(&mut self, section: usize, on: bool, cx: &mut Context<Self>) {
-        match sign_in::set(on) {
-            Ok(now) => {
-                self.sign_in = Some(now);
-                self.refusals[section] = None;
-            }
-            Err(sign_in::Refused) => {
-                self.sign_in = Some(sign_in::read());
-                self.refusals[section] =
-                    Some("This computer did not let VniLink change when it starts.".into());
-            }
-        }
+        self.refusals[section] = None;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let result = sign_in::set(on);
+                    (result.is_ok(), sign_in::read())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let (changed, now) = result;
+                this.sign_in = Some(now);
+                this.refusals[section] = (!changed)
+                    .then(|| "This computer did not let VniLink change when it starts.".into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
