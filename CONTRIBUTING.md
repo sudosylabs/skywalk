@@ -88,6 +88,7 @@ cargo run -p vnilink-workbench -- --page general  # opened on one Home page
 cargo run -p vnilink-workbench -- --devices cards # on sample computers, without the engine
 cargo run -p vnilink-workbench -- --devices empty --pairing approve  # one pairing step
 cargo run -p vnilink-workbench -- --devices list --remote waiting    # a computer's tab in one state
+cargo run -p vnilink-workbench -- --devices list --remote live:more  # with its More menu open
 cargo test -p vnilink-workbench                   # its view tests
 ```
 

@@ -20,6 +20,7 @@
 //!   engine; on macOS, [`hosting`] keeps the main display hosted for paired computers.
 //! - [`desktop`] connects a computer's tab to its desktop and turns this computer's input
 //!   into the other's.
+//! - [`diagnostics`] exports what explains a session, and shows where the logs are.
 //! - [`workbench`] owns the window: its titlebar, the tab service and the open tabs; a
 //!   computer's tab ([`workbench::remote`]) draws its desktop.
 //! - [`home`] is the permanent first tab: a sidebar of pages, Devices first.
@@ -30,6 +31,7 @@ extern crate gpui_kit as gpui;
 
 pub mod computers;
 pub mod desktop;
+pub mod diagnostics;
 pub mod engine;
 pub mod home;
 #[cfg(target_os = "macos")]

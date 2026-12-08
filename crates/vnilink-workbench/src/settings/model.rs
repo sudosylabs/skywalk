@@ -329,7 +329,7 @@ choices! {
         #[default]
         Fit => "Fit", "Each pixel of the other screen on one pixel of this one, made smaller when the tab can’t hold it.";
         Stretch => "Stretch", "Made larger or smaller to fill the tab.";
-        Original => "Original size", "Each pixel of the other screen on one pixel of this one; scroll to see what the tab can’t hold.";
+        Original => "Original size", "Each pixel of the other screen on one pixel of this one; move the pointer toward an edge to see what the tab can’t hold.";
     }
 }
 

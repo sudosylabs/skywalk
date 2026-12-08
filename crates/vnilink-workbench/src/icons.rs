@@ -42,6 +42,11 @@ pub enum Icon {
     Check,
     More,
     OpenInvitation,
+    SoundOff,
+    Privacy,
+    FullScreen,
+    ExitFullScreen,
+    Display,
 }
 
 macro_rules! icon_files {
@@ -89,6 +94,11 @@ icon_files! {
     Check => "check.svg",
     More => "dots-three.svg",
     OpenInvitation => "file-arrow-down.svg",
+    SoundOff => "speaker-slash.svg",
+    Privacy => "eye-slash.svg",
+    FullScreen => "corners-out.svg",
+    ExitFullScreen => "corners-in.svg",
+    Display => "monitor.svg",
 }
 
 const PREFIX: &str = "icons/";

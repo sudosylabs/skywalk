@@ -19,22 +19,26 @@
 
 mod keys;
 mod picture;
+mod status;
+mod system;
 mod viewer;
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use futures::channel::oneshot;
-use gpui_kit::{App, AppContext, Context, Subscription, Task, WeakEntity};
+use gpui_kit::{App, AppContext, Context, SharedString, Subscription, Task, WeakEntity};
 use vnilink_app::{
-    DesktopAudio, DesktopService, FfiDesktopControlState, FfiDesktopEnd, FfiError, FfiKeyboardMode,
-    FfiServiceInfo, FfiServiceKind, FfiSessionPhase, VnilinkCore,
+    DesktopAudio, DesktopService, FfiDesktopControlState, FfiDesktopEnd, FfiDisplay, FfiError,
+    FfiKeyboardMode, FfiServiceInfo, FfiServiceKind, FfiSessionPhase, VnilinkCore,
 };
 
 pub use keys::{HeldModifiers, KeyChange, usage_for_key_name};
 pub use picture::{Wheel, local_point, placement, remote_point};
+pub use status::PictureStatus;
+pub use system::{SystemAnswer, SystemRequest};
 pub use viewer::{CursorImage, CursorUpdate, Frame, Viewer};
 
 use crate::{
@@ -52,6 +56,8 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 const WAITING_SHOWN_AFTER: Duration = Duration::from_millis(800);
 const CONNECT_CHECK: Duration = Duration::from_millis(100);
 const LIVE_CHECK: Duration = Duration::from_millis(250);
+/// How long a notice about a command stays.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
 
 /// Where the connection to a desktop is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,6 +280,10 @@ pub struct Desktop {
     pub service: Arc<DesktopService>,
     pub viewer: Viewer,
     pub audio: Arc<DesktopAudio>,
+    /// The codec's wire id.
+    codec: u8,
+    /// The system service, once something asked for it.
+    system: Mutex<Option<system::System>>,
 }
 
 impl Desktop {
@@ -299,6 +309,7 @@ impl Desktop {
             }
         };
         let audio = DesktopAudio::start(core.clone(), &service);
+        let codec = service.desktop_info().map_or(0, |info| info.codec);
         Ok(Self {
             core,
             connection,
@@ -306,15 +317,43 @@ impl Desktop {
             service,
             viewer,
             audio,
+            codec,
+            system: Mutex::default(),
         })
     }
 
     /// Stops the picture and the sound and gives the service back. Blocks.
     fn close(&self) {
+        if let Some(system) = self.lock_system().take() {
+            system.close(&self.core);
+        }
         self.viewer.stop();
         self.audio.close();
         self.service.close();
         retire(&self.core, &self.owner);
+    }
+
+    fn lock_system(&self) -> std::sync::MutexGuard<'_, Option<system::System>> {
+        self.system
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Asks the other computer's system service, opening it the first time. Blocks, for as
+    /// long as someone there takes to admit it.
+    fn system(&self, request: SystemRequest) -> Result<SystemAnswer, FfiError> {
+        let mut system = self.lock_system();
+        if !system.as_ref().is_some_and(system::System::is_open) {
+            if let Some(closed) = system.take() {
+                closed.close(&self.core);
+            }
+            *system = Some(system::System::open(&self.core, self.connection)?);
+        }
+        let system = system.as_ref().expect("the system service was just opened");
+        match request {
+            SystemRequest::Privacy(on) => system.set_privacy(on).map(SystemAnswer::Privacy),
+            SystemRequest::Action(action) => system.execute(action).map(SystemAnswer::Operation),
+        }
     }
 
     /// Tells the other computer how keys are typed. Blocks.
@@ -357,10 +396,17 @@ impl Desktop {
             self.service.control_state(),
             Ok(FfiDesktopControlState::Controlling)
         );
+        let displays = self.service.topology().unwrap_or_default();
+        let picture = self.service.media_status().ok().map(|media| PictureStatus {
+            media,
+            codec: self.codec,
+        });
         Check {
             ended,
             reconnecting,
             controlling,
+            picture,
+            displays,
         }
     }
 }
@@ -369,6 +415,8 @@ struct Check {
     ended: Option<Ending>,
     reconnecting: bool,
     controlling: bool,
+    picture: Option<PictureStatus>,
+    displays: Vec<FfiDisplay>,
 }
 
 /// How keys reach the other computer, from the Input settings.
@@ -379,17 +427,17 @@ struct Typed {
 }
 
 impl Typed {
-    fn new(input: &Input, other_is_mac: bool) -> Self {
+    fn new(input: &Input, other_is_mac: bool, swap: Option<bool>) -> Self {
         let mode = match input.typing {
             Typing::Characters => FfiKeyboardMode::Character,
             Typing::PhysicalKeys => FfiKeyboardMode::Map,
             Typing::TranslateShortcuts => FfiKeyboardMode::Translate,
         };
-        let swap = match input.swap_modifiers {
+        let swap = swap.unwrap_or(match input.swap_modifiers {
             SwapModifiers::BetweenMacAndPc => cfg!(target_os = "macos") != other_is_mac,
             SwapModifiers::Always => true,
             SwapModifiers::Never => false,
-        };
+        });
         Self { mode, swap }
     }
 }
@@ -413,6 +461,15 @@ pub struct DesktopSession {
     desktop: Option<Arc<Desktop>>,
     controlling: bool,
     typed: Option<Typed>,
+    /// Swap Control and Command as chosen for this connection, over the setting.
+    swap: Option<bool>,
+    picture: Option<PictureStatus>,
+    displays: Vec<FfiDisplay>,
+    privacy: bool,
+    /// A request to the other computer's system is on its way.
+    asking: bool,
+    notice: Option<SharedString>,
+    notice_shown: Option<Task<()>>,
     connecting: Option<Task<()>>,
     watching: Option<Task<()>>,
     _settings: Option<Subscription>,
@@ -430,6 +487,13 @@ impl DesktopSession {
             desktop: None,
             controlling: false,
             typed: None,
+            swap: None,
+            picture: None,
+            displays: Vec::new(),
+            privacy: false,
+            asking: false,
+            notice: None,
+            notice_shown: None,
             connecting: None,
             watching: None,
             _settings: None,
@@ -441,6 +505,17 @@ impl DesktopSession {
 
     /// A session shown in a phase without connecting, for a sample.
     pub fn sample(device: Device, phase: Phase) -> Self {
+        let display = |id, origin_x, width, height| FfiDisplay {
+            id,
+            origin_x,
+            origin_y: 0,
+            width,
+            height,
+            rotation_deg: 0,
+            scale_percent: 200,
+            revision: 1,
+        };
+        let live = phase == Phase::Live;
         Self {
             device,
             phase,
@@ -449,6 +524,13 @@ impl DesktopSession {
             desktop: None,
             controlling: true,
             typed: None,
+            swap: None,
+            picture: live.then(status::sample),
+            displays: vec![display(1, 0, 2560, 1440), display(2, 2560, 1920, 1080)],
+            privacy: false,
+            asking: false,
+            notice: None,
+            notice_shown: None,
             connecting: None,
             watching: None,
             _settings: None,
@@ -472,6 +554,115 @@ impl DesktopSession {
     /// Whether this computer's keys and pointer act on the other one.
     pub fn controlling(&self) -> bool {
         self.controlling
+    }
+
+    /// How the picture is arriving, while the desktop is live.
+    pub fn picture(&self) -> Option<&PictureStatus> {
+        self.picture.as_ref()
+    }
+
+    /// The other computer's displays.
+    pub fn displays(&self) -> &[FfiDisplay] {
+        &self.displays
+    }
+
+    /// Whether privacy mode is on at the other computer.
+    pub fn privacy(&self) -> bool {
+        self.privacy
+    }
+
+    /// Whether a request to the other computer's system is still on its way.
+    pub fn asking(&self) -> bool {
+        self.asking
+    }
+
+    /// What became of the last request, for a few seconds.
+    pub fn notice(&self) -> Option<&SharedString> {
+        self.notice.as_ref()
+    }
+
+    /// Whether Control and Command change places on the way.
+    pub fn swapped(&self) -> bool {
+        self.typed.is_some_and(|typed| typed.swap)
+    }
+
+    /// Whether one of the two keyboards has Command and the other doesn't.
+    pub fn keyboards_differ(&self) -> bool {
+        cfg!(target_os = "macos") != self.other_is_mac()
+    }
+
+    /// Whether the other computer can translate shortcuts: a Linux computer, running X11.
+    pub fn translates_shortcuts(&self) -> bool {
+        self.device.os == "Linux"
+    }
+
+    fn other_is_mac(&self) -> bool {
+        self.device.os == "macOS"
+    }
+
+    /// Swaps Control and Command for this connection, whatever the setting says.
+    pub fn set_swapped(&mut self, swap: bool, cx: &mut Context<Self>) {
+        self.swap = Some(swap);
+        self.apply_settings(cx);
+        cx.notify();
+    }
+
+    /// Shows the other computer's display `id`.
+    pub fn show_display(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(desktop) = self.desktop.clone() else {
+            return;
+        };
+        cx.background_spawn(async move {
+            if let Err(error) = desktop.service.select_displays(vec![id]) {
+                tracing::info!(%error, "the other display was not shown");
+            }
+        })
+        .detach();
+    }
+
+    /// Asks the other computer's system for `request`, and says what came of it.
+    pub fn ask(&mut self, request: SystemRequest, cx: &mut Context<Self>) {
+        let Some(desktop) = self.desktop.clone() else {
+            return;
+        };
+        if self.asking {
+            return;
+        }
+        self.asking = true;
+        cx.notify();
+        let name = self.device.name.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move { desktop.system(request) })
+                .await;
+            if let Err(error) = &answer {
+                tracing::info!(%error, ?request, "the other computer's system did not do it");
+            }
+            let notice = system::outcome(request, &answer, &name);
+            this.update(cx, |this, cx| {
+                this.asking = false;
+                if let Ok(SystemAnswer::Privacy(on)) = answer {
+                    this.privacy = on;
+                }
+                this.say(notice, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows `notice` for a few seconds.
+    pub fn say(&mut self, notice: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(notice.into());
+        self.notice_shown = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE_TIME).await;
+            this.update(cx, |this, cx| {
+                this.notice = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// Connects again after an ending.
@@ -559,9 +750,15 @@ impl DesktopSession {
             true => Phase::Reconnecting,
             false => Phase::Live,
         };
-        if self.phase != phase || self.controlling != check.controlling {
+        if self.phase != phase
+            || self.controlling != check.controlling
+            || self.picture != check.picture
+            || self.displays != check.displays
+        {
             self.phase = phase;
             self.controlling = check.controlling;
+            self.picture = check.picture;
+            self.displays = check.displays;
             cx.notify();
         }
         true
@@ -571,8 +768,11 @@ impl DesktopSession {
         let Some(desktop) = self.desktop.clone() else {
             return;
         };
-        let other_is_mac = self.device.os == "macOS";
-        let typed = Typed::new(&Settings::global(cx).read(cx).get().input, other_is_mac);
+        let typed = Typed::new(
+            &Settings::global(cx).read(cx).get().input,
+            self.other_is_mac(),
+            self.swap,
+        );
         if self.typed == Some(typed) {
             return;
         }
@@ -590,6 +790,9 @@ impl DesktopSession {
         self.watching = None;
         self._settings = None;
         self.controlling = false;
+        self.picture = None;
+        self.privacy = false;
+        self.asking = false;
         self.close(cx);
         cx.notify();
     }
@@ -752,10 +955,10 @@ mod tests {
             ..Input::default()
         };
         let swaps = [
-            Typed::new(&input(SwapModifiers::BetweenMacAndPc), true).swap,
-            Typed::new(&input(SwapModifiers::BetweenMacAndPc), false).swap,
-            Typed::new(&input(SwapModifiers::Always), true).swap,
-            Typed::new(&input(SwapModifiers::Never), false).swap,
+            Typed::new(&input(SwapModifiers::BetweenMacAndPc), true, None).swap,
+            Typed::new(&input(SwapModifiers::BetweenMacAndPc), false, None).swap,
+            Typed::new(&input(SwapModifiers::Always), true, None).swap,
+            Typed::new(&input(SwapModifiers::Never), false, None).swap,
         ];
         let here_is_mac = cfg!(target_os = "macos");
         assert_eq!(swaps, [!here_is_mac, here_is_mac, true, false]);

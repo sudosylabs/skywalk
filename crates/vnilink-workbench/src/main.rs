@@ -21,7 +21,8 @@
 //! - `--remote <state>`: a tab on the first sample computer in that state, without connecting:
 //!   `connecting`, `waiting`, `live`, `reconnecting`, or an ending such as `declined`,
 //!   `host-ended`, `host-permission` or `lost` (see `desktop::Phase::sample`). Give a
-//!   `--devices` sample with it.
+//!   `--devices` sample with it. A live tab can show a part that waits for a person after a
+//!   colon: `live:details`, `live:more`, `live:confirm` or `live:notice`.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.
 //! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
@@ -54,7 +55,7 @@ use vnilink_workbench::{
 struct Options {
     sample: Option<Sample>,
     pairing: Option<pairing::Sample>,
-    remote: Option<Phase>,
+    remote: Option<(Phase, Option<String>)>,
     page: PageId,
     scheme: Option<Scheme>,
     user_data: Option<PathBuf>,
@@ -95,11 +96,14 @@ impl Options {
                     );
                 }
                 "--remote" => {
-                    let name = value()?;
-                    options.remote = Some(
-                        Phase::sample(&name)
-                            .ok_or_else(|| format!("No remote state is called {name}"))?,
-                    );
+                    let value = value()?;
+                    let (name, part) = match value.split_once(':') {
+                        Some((name, part)) => (name, Some(part.to_owned())),
+                        None => (value.as_str(), None),
+                    };
+                    let phase = Phase::sample(name)
+                        .ok_or_else(|| format!("No remote state is called {name}"))?;
+                    options.remote = Some((phase, part));
                 }
                 "--page" => {
                     let name = value()?;
@@ -142,6 +146,7 @@ impl Options {
 fn open_remote_sample(
     workbench: &Entity<Workbench>,
     phase: Phase,
+    part: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -154,9 +159,15 @@ fn open_remote_sample(
         return;
     };
     let tabs = workbench.read(cx).tabs().clone();
-    tabs::open_new(&tabs, window, cx, |window, cx| {
+    let tab = tabs::open_new(&tabs, window, cx, |window, cx| {
         RemoteTab::sample(device, phase, window, cx)
     });
+    if let Some(part) = part {
+        // After the first frame, so a menu opens under its laid-out button.
+        window.defer(cx, move |window, cx| {
+            tab.update(cx, |tab, cx| tab.sample_show(&part, window, cx))
+        });
+    }
 }
 
 /// Draws with the scheme the Theme setting chooses for the window's appearance.
@@ -252,8 +263,8 @@ fn main() {
                         true
                     });
                     let workbench = cx.new(|cx| Workbench::new(page, window, cx));
-                    if let Some(phase) = remote {
-                        open_remote_sample(&workbench, phase, window, cx);
+                    if let Some((phase, part)) = remote {
+                        open_remote_sample(&workbench, phase, part, window, cx);
                     }
                     workbench
                 },

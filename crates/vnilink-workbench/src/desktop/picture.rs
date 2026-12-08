@@ -19,12 +19,18 @@ use vnilink_app::FfiDisplay;
 use crate::settings::model::PictureSize;
 
 /// Where a picture of `picture` pixels is drawn in `area`, on a screen of `scale_factor`
-/// pixels to the point. Original size isn't scrollable yet, so it is shown as Fit.
+/// pixels to the point.
+///
+/// At its original size a picture larger than the area follows `pointer`: the pointer a
+/// fraction of the way across the area is over the picture that same fraction of the way
+/// across it, so moving toward an edge brings that edge in. The wheel stays with the other
+/// computer, which is why the picture doesn't scroll.
 pub fn placement(
     picture: Size<u32>,
     area: Bounds<Pixels>,
     scale_factor: f32,
     choice: PictureSize,
+    pointer: Option<Point<Pixels>>,
 ) -> Bounds<Pixels> {
     if picture.width == 0 || picture.height == 0 || scale_factor <= 0. {
         return Bounds::new(area.center(), Size::default());
@@ -38,13 +44,31 @@ pub fn placement(
         f32::from(area.size.height) / natural.height,
     );
     let scale = match choice {
-        PictureSize::Fit | PictureSize::Original => fill.min(1.),
+        PictureSize::Fit => fill.min(1.),
         PictureSize::Stretch => fill,
+        PictureSize::Original => 1.,
     };
     let shown = size(px(natural.width * scale), px(natural.height * scale));
+    let along = |start: Pixels, length: Pixels, picture: Pixels, at: Option<Pixels>| {
+        let fraction = match (picture > length, at) {
+            (true, Some(at)) => (f32::from(at - start) / f32::from(length)).clamp(0., 1.),
+            _ => 0.5,
+        };
+        start + (length - picture) * fraction
+    };
     let origin = point(
-        area.origin.x + (area.size.width - shown.width) / 2.,
-        area.origin.y + (area.size.height - shown.height) / 2.,
+        along(
+            area.origin.x,
+            area.size.width,
+            shown.width,
+            pointer.map(|at| at.x),
+        ),
+        along(
+            area.origin.y,
+            area.size.height,
+            shown.height,
+            pointer.map(|at| at.y),
+        ),
     );
     Bounds::new(origin, shown)
 }
@@ -150,9 +174,9 @@ mod tests {
     #[test]
     fn fit_shows_a_pixel_on_a_pixel_and_shrinks_only_a_picture_too_big_for_the_tab() {
         let picture = size(1920, 1080);
-        let roomy = placement(picture, area(1200., 800.), 2., PictureSize::Fit);
-        let cramped = placement(picture, area(480., 800.), 2., PictureSize::Fit);
-        let stretched = placement(picture, area(1200., 800.), 2., PictureSize::Stretch);
+        let roomy = placement(picture, area(1200., 800.), 2., PictureSize::Fit, None);
+        let cramped = placement(picture, area(480., 800.), 2., PictureSize::Fit, None);
+        let stretched = placement(picture, area(1200., 800.), 2., PictureSize::Stretch, None);
         assert_eq!(
             [roomy, cramped, stretched].map(|shown| (
                 f32::from(shown.origin.x),
@@ -164,6 +188,40 @@ mod tests {
                 (130., 150., 960., 540.),
                 (10., 285., 480., 270.),
                 (10., 82.5, 1200., 675.),
+            ]
+        );
+    }
+
+    #[test]
+    fn original_size_brings_in_the_edge_the_pointer_moves_toward() {
+        let picture = size(1920, 1080);
+        let at = |pointer: Option<(f32, f32)>| {
+            let pointer = pointer.map(|(x, y)| point(px(x), px(y)));
+            let shown = placement(
+                picture,
+                area(480., 800.),
+                1.,
+                PictureSize::Original,
+                pointer,
+            );
+            (
+                f32::from(shown.origin.x),
+                f32::from(shown.origin.y),
+                f32::from(shown.size.width),
+            )
+        };
+        assert_eq!(
+            [
+                at(None),
+                at(Some((10., 20.))),
+                at(Some((490., 20.))),
+                at(Some((250., 500.)))
+            ],
+            [
+                (-710., -120., 1920.),
+                (10., 20., 1920.),
+                (-1430., 20., 1920.),
+                (-710., -148., 1920.),
             ]
         );
     }

@@ -10,22 +10,34 @@
 //! The tab owns a [`DesktopSession`] and draws it. While the desktop is live it polls the
 //! decoder for the newest picture and draws it from one GPU texture that each picture
 //! refreshes in place, with the other computer's cursor over it when that comes apart from
-//! the picture. Pointer, scroll and keys on the picture go to the other computer; the
-//! window's own shortcuts, such as closing the tab, still act here first. A floating
-//! toolbar names the computer and ends the connection; any other state is a card over the
-//! dimmed last picture, saying what happened and what can be done.
+//! the picture. A tab that isn't painted, because another tab is in front or the window is
+//! hidden, keeps taking pictures from the decoder but uploads none.
+//!
+//! Pointer, scroll and keys on the picture go to the other computer while this one controls
+//! it; the window's own shortcuts, such as closing the tab, still act here first. In
+//! Characters typing the tab takes text from input methods too: a composition stays here
+//! until it is committed, and then goes as text. With Accessibility allowed, system
+//! shortcuts such as ⌘Tab go to the other computer while the picture has the keyboard.
+//!
+//! The session bar ([`bar`]) runs the connection; any state but a live desktop is a card
+//! ([`card`]) over the dimmed last picture, saying what happened and what can be done.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+mod bar;
+mod card;
+mod ime;
+
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    App, AppContext, Bounds, Context, DevicePixels, DynamicTexture, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, ParentElement, Pixels,
-    Point, Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, canvas, div, prelude::FluentBuilder, px, size,
+    App, AppContext, Bounds, Context, DevicePixels, DynamicTexture, ElementInputHandler, Entity,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Size,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, px, size,
 };
 use vnilink_app::{FfiDisplay, FfiPointerButton};
 
+use self::bar::Bar;
 use crate::{
     computers::Device,
     desktop::{
@@ -33,15 +45,17 @@ use crate::{
         placement, remote_point, usage_for_key_name,
     },
     icons::Icon,
-    settings::Settings,
-    theme::{Theme, space, text},
-    ui::{ButtonKind, TextButton, Tone, presence_dot},
-    workbench::{CloseTab, tabs::TabItem},
+    settings::{
+        Settings,
+        model::{PictureSize, Typing},
+    },
+    theme::Theme,
+    ui::Tone,
+    workbench::tabs::TabItem,
 };
 
 /// How often the decoder is asked for a newer picture.
 const FRAME_CHECK: Duration = Duration::from_millis(4);
-const CARD_WIDTH: Pixels = px(400.);
 
 const BUTTONS: [MouseButton; 5] = [
     MouseButton::Left,
@@ -59,17 +73,31 @@ pub struct RemoteTab {
     cursor: Cursor,
     /// The display the picture shows, and the layout version the picture came with.
     display: Option<(FfiDisplay, u64)>,
-    /// Where the picture was last drawn, written while it is laid out.
+    /// How big this tab draws the picture; it starts as the setting says.
+    picture_size: PictureSize,
+    /// The tab's area and where the picture was last drawn in it, written while it is laid out.
+    area: Rc<Cell<Bounds<Pixels>>>,
     shown: Rc<Cell<Bounds<Pixels>>>,
+    /// The pointer over the tab, which a picture at its original size follows.
+    pointer: Rc<Cell<Option<Point<Pixels>>>>,
+    /// Whether the picture was painted since the last upload; a hidden tab uploads none.
+    painted: Rc<Cell<bool>>,
     wheel: Wheel,
     modifiers: HeldModifiers,
-    /// The buttons the other computer was told are down.
+    /// The buttons and keys the other computer was told are down, so each comes up once.
     pressed: Vec<FfiPointerButton>,
+    keys: Vec<u16>,
+    /// An input method's text that isn't committed yet.
+    composing: Option<String>,
+    /// Whether system shortcuts are taken for the other computer.
+    capturing: bool,
     hovered: bool,
     muted: bool,
+    bar: Bar,
+    /// Restart or shut down is being asked.
+    confirming: bool,
     frames: Option<Task<()>>,
-    _session: Subscription,
-    _blur: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// A GPU texture holding a picture, released with it.
@@ -117,7 +145,41 @@ impl RemoteTab {
                 texture,
                 size: picture,
             });
+        tab.display = Some((
+            FfiDisplay {
+                id: 1,
+                origin_x: 0,
+                origin_y: 0,
+                width: 2560,
+                height: 1440,
+                rotation_deg: 0,
+                scale_percent: 200,
+                revision: 1,
+            },
+            1,
+        ));
         tab
+    }
+
+    /// Shows a part of the sample tab that otherwise waits for a person: `details`, `confirm`
+    /// or `more`.
+    pub fn sample_show(&mut self, part: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match part {
+            "details" => self.bar.details = true,
+            "confirm" => self.confirming = true,
+            "more" => self.bar.open_more(window, cx),
+            "notice" => {
+                let name = self.device.name.clone();
+                self.session.update(cx, |session, cx| {
+                    session.say(
+                        format!("{name} will restart in 30 seconds. Someone there can cancel it."),
+                        cx,
+                    )
+                });
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     fn with_session(
@@ -127,15 +189,31 @@ impl RemoteTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        let observed = cx.observe_in(&session, window, |this, _, window, cx| {
-            this.session_changed(window, cx)
-        });
-        let blur = cx.on_blur(&focus, window, |this, _, cx| {
-            this.let_go(cx);
+        let picture_size = Settings::global(cx)
+            .read(cx)
+            .get()
+            .remote_desktop
+            .picture_size;
+        let (bar, bar_subscriptions) = Bar::new(window, cx);
+        let mut subscriptions = vec![
+            cx.observe_in(&session, window, |this, _, window, cx| {
+                this.session_changed(window, cx)
+            }),
+            cx.on_focus(&focus, window, |this, _, cx| this.capture_keys(true, cx)),
+            cx.on_blur(&focus, window, |this, _, cx| {
+                this.let_go(cx);
+                this.capture_keys(false, cx);
+                vnilink_app::hide_pointer(false);
+            }),
+        ];
+        subscriptions.extend(bar_subscriptions);
+        cx.on_release(|this, cx| {
             vnilink_app::hide_pointer(false);
-        });
-        cx.on_release(|_, _| vnilink_app::hide_pointer(false))
-            .detach();
+            if let Some(desktop) = this.session.read(cx).desktop() {
+                desktop.service.capture_system_keys(false).ok();
+            }
+        })
+        .detach();
         Self {
             device,
             session,
@@ -143,15 +221,23 @@ impl RemoteTab {
             picture: None,
             cursor: Cursor::default(),
             display: None,
+            picture_size,
+            area: Rc::default(),
             shown: Rc::default(),
+            pointer: Rc::default(),
+            painted: Rc::new(Cell::new(true)),
             wheel: Wheel::default(),
             modifiers: HeldModifiers::default(),
             pressed: Vec::new(),
+            keys: Vec::new(),
+            composing: None,
+            capturing: false,
             hovered: false,
             muted: false,
+            bar,
+            confirming: false,
             frames: None,
-            _session: observed,
-            _blur: blur,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -164,6 +250,7 @@ impl RemoteTab {
         let live = self.session.read(cx).desktop().is_some();
         match (live, self.frames.is_some()) {
             (true, false) => {
+                self.bar.reveal(cx);
                 self.frames = Some(cx.spawn_in(window, async move |this, cx| {
                     loop {
                         cx.background_executor().timer(FRAME_CHECK).await;
@@ -177,11 +264,16 @@ impl RemoteTab {
             (false, true) => {
                 self.frames = None;
                 self.pressed.clear();
+                self.keys.clear();
                 self.modifiers.release();
+                self.composing = None;
                 self.cursor = Cursor::default();
+                self.confirming = false;
+                self.capturing = false;
             }
             _ => {}
         }
+        self.capture_keys(self.focus.is_focused(window), cx);
         cx.notify();
     }
 
@@ -191,7 +283,9 @@ impl RemoteTab {
             self.frames = None;
             return false;
         };
-        if let Some(frame) = desktop.viewer.poll() {
+        if let Some(frame) = desktop.viewer.poll()
+            && self.painted.replace(false)
+        {
             self.show(&frame, &desktop, window, cx);
         }
         if let Some(update) = desktop.viewer.poll_cursor() {
@@ -241,6 +335,7 @@ impl RemoteTab {
                 .ok()
                 .and_then(|displays| displays.into_iter().find(|display| display.id == id));
             self.display = display.map(|display| (display, revision));
+            cx.notify();
         }
     }
 
@@ -263,12 +358,43 @@ impl RemoteTab {
         }
     }
 
-    fn desktop(&self, cx: &App) -> Option<std::sync::Arc<Desktop>> {
+    fn desktop(&self, cx: &App) -> Option<Arc<Desktop>> {
         self.session.read(cx).desktop().cloned()
     }
 
+    /// The desktop, while this computer's input acts on it.
+    fn controlled(&self, cx: &App) -> Option<Arc<Desktop>> {
+        let session = self.session.read(cx);
+        match session.controlling() && session.phase() == &Phase::Live {
+            true => session.desktop().cloned(),
+            false => None,
+        }
+    }
+
+    fn typing(cx: &App) -> Typing {
+        Settings::global(cx).read(cx).get().input.typing
+    }
+
+    /// Takes system shortcuts for the other computer while the picture has the keyboard and
+    /// this computer controls it, and gives them back otherwise.
+    fn capture_keys(&mut self, focused: bool, cx: &mut Context<Self>) {
+        let Some(desktop) = self.desktop(cx) else {
+            return;
+        };
+        let wanted = self.session.read(cx).controlling() && focused;
+        if wanted == self.capturing {
+            return;
+        }
+        self.capturing = wanted;
+        if let Err(error) = desktop.service.capture_system_keys(wanted) {
+            // Without Accessibility, system shortcuts stay with this computer.
+            tracing::debug!(%error, "system shortcuts stay here");
+        }
+    }
+
     fn point(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let (Some(desktop), Some((display, revision))) = (self.desktop(cx), &self.display) else {
+        let (Some(desktop), Some((display, revision))) = (self.controlled(cx), &self.display)
+        else {
             return;
         };
         let Some((x, y)) = remote_point(position, self.shown.get(), display) else {
@@ -280,7 +406,7 @@ impl RemoteTab {
     }
 
     fn button(&mut self, button: MouseButton, down: bool, cx: &mut Context<Self>) {
-        let Some(desktop) = self.desktop(cx) else {
+        let Some(desktop) = self.controlled(cx) else {
             return;
         };
         let swap = Settings::global(cx).read(cx).get().input.swap_mouse_buttons;
@@ -304,6 +430,16 @@ impl RemoteTab {
         }
     }
 
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pointer.set(Some(event.position));
+        if self.picture_size == PictureSize::Original {
+            cx.notify();
+        }
+        self.bar
+            .pointer_at(event.position.y - self.area.get().origin.y, cx);
+        self.point(event.position, cx);
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.point(event.position, cx);
@@ -316,7 +452,7 @@ impl RemoteTab {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(desktop) = self.desktop(cx) else {
+        let Some(desktop) = self.controlled(cx) else {
             return;
         };
         let reverse = Settings::global(cx).read(cx).get().input.reverse_scrolling;
@@ -336,12 +472,22 @@ impl RemoteTab {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(desktop) = self.desktop(cx) else {
+        let Some(desktop) = self.controlled(cx) else {
             return;
         };
         let Some(usage) = usage.or_else(|| usage_for_key_name(key)) else {
             return;
         };
+        let held = self.keys.iter().position(|key| *key == usage);
+        match (down, held) {
+            (true, None) => self.keys.push(usage),
+            (true, Some(_)) => {}
+            (false, Some(index)) => {
+                self.keys.remove(index);
+            }
+            // The other computer never heard this key go down: an input method took it.
+            (false, None) => return,
+        }
         if let Err(error) = desktop.service.submit_local_key(usage, down, text, false) {
             tracing::debug!(%error, "a key was not sent");
         }
@@ -349,6 +495,9 @@ impl RemoteTab {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.composing.is_some() {
+            return;
+        }
         let text = event
             .keystroke
             .key_char
@@ -370,7 +519,7 @@ impl RemoteTab {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(desktop) = self.desktop(cx) else {
+        let Some(desktop) = self.controlled(cx) else {
             return;
         };
         let changes = self
@@ -390,6 +539,8 @@ impl RemoteTab {
     fn let_go(&mut self, cx: &mut Context<Self>) {
         self.modifiers.release();
         self.pressed.clear();
+        self.keys.clear();
+        self.composing = None;
         if let Some(desktop) = self.desktop(cx)
             && let Err(error) = desktop.service.release_input()
         {
@@ -397,13 +548,26 @@ impl RemoteTab {
         }
     }
 
-    fn picture(&self, cx: &App) -> impl IntoElement {
-        let choice = Settings::global(cx)
-            .read(cx)
-            .get()
-            .remote_desktop
-            .picture_size;
-        let shown = self.shown.clone();
+    /// Sends text an input method committed.
+    fn commit(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.composing = None;
+        cx.notify();
+        let Some(desktop) = self.controlled(cx) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        if let Err(error) = desktop.service.submit_text(text.to_owned()) {
+            tracing::debug!(%error, "typed text was not sent");
+        }
+    }
+
+    fn picture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let choice = self.picture_size;
+        let (area_cell, shown_cell) = (self.area.clone(), self.shown.clone());
+        let pointer = self.pointer.clone();
+        let painted = self.painted.clone();
         let picture = self
             .picture
             .as_ref()
@@ -414,193 +578,54 @@ impl RemoteTab {
             .as_ref()
             .filter(|_| self.cursor.separate && self.cursor.visible)
             .map(|(image, hotspot)| (image.texture, image.size, *hotspot, self.cursor.at));
+        // Input methods talk to the picture only while what is typed goes as characters.
+        let takes_text = self.controlled(cx).is_some() && Self::typing(cx) == Typing::Characters;
+        let input = takes_text.then(|| (self.focus.clone(), cx.entity()));
         canvas(
             move |area, window, _| {
+                area_cell.set(area);
                 let (_, picture_size) = picture?;
-                let at = placement(picture_size, area, window.scale_factor(), choice);
-                shown.set(at);
+                let at = placement(
+                    picture_size,
+                    area,
+                    window.scale_factor(),
+                    choice,
+                    pointer.get(),
+                );
+                shown_cell.set(at);
                 Some(at)
             },
-            move |_, at, window, _| {
+            move |area, at, window, cx| {
+                painted.set(true);
+                if let Some((focus, tab)) = input {
+                    window.handle_input(&focus, ElementInputHandler::new(area, tab), cx);
+                }
                 let (Some((texture, picture_size)), Some(at)) = (picture, at) else {
                     return;
                 };
-                if let Err(error) = window.paint_dynamic_texture(at, texture) {
-                    tracing::debug!(%error, "the picture was not painted");
-                }
-                let Some((image, image_size, (hot_x, hot_y), (x, y))) = cursor else {
-                    return;
-                };
-                let corner = (x - i32::from(hot_x), y - i32::from(hot_y));
-                let (origin, scale) = local_point(corner, picture_size, at);
-                let drawn = size(
-                    px(image_size.width as f32 * scale),
-                    px(image_size.height as f32 * scale),
-                );
-                if let Err(error) = window.paint_dynamic_texture(Bounds::new(origin, drawn), image)
-                {
-                    tracing::debug!(%error, "the cursor was not painted");
-                }
+                window.with_content_mask(Some(gpui_kit::ContentMask { bounds: area }), |window| {
+                    if let Err(error) = window.paint_dynamic_texture(at, texture) {
+                        tracing::debug!(%error, "the picture was not painted");
+                    }
+                    let Some((image, image_size, (hot_x, hot_y), (x, y))) = cursor else {
+                        return;
+                    };
+                    let corner = (x - i32::from(hot_x), y - i32::from(hot_y));
+                    let (origin, scale) = local_point(corner, picture_size, at);
+                    let drawn = size(
+                        px(image_size.width as f32 * scale),
+                        px(image_size.height as f32 * scale),
+                    );
+                    if let Err(error) =
+                        window.paint_dynamic_texture(Bounds::new(origin, drawn), image)
+                    {
+                        tracing::debug!(%error, "the cursor was not painted");
+                    }
+                });
             },
         )
         .absolute()
         .size_full()
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
-        let colors = &theme.colors;
-        let session = self.session.read(cx);
-        let controlling = session.controlling();
-        let name = &self.device.name;
-        let label = match controlling {
-            true => format!("Controlling {name}"),
-            false => format!("Viewing {name}"),
-        };
-        let tone = if controlling { Tone::Ok } else { Tone::Waiting };
-        div()
-            .absolute()
-            .top(space::S3)
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("remote-toolbar")
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .pl(space::S3)
-                    .pr(space::S1)
-                    .py(space::S1)
-                    .rounded(theme.radius.lg)
-                    .bg(colors.overlay)
-                    .shadow(theme.float())
-                    .text_size(text::CONTROL)
-                    .text_color(colors.text)
-                    .child(presence_dot(tone, cx))
-                    .child(label)
-                    .child(
-                        TextButton::new(
-                            "remote-mute",
-                            if self.muted { "Unmute" } else { "Mute" },
-                            ButtonKind::Ghost,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.muted = !this.muted;
-                            if let Some(desktop) = this.desktop(cx) {
-                                desktop.audio.set_muted(this.muted);
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        TextButton::new("remote-disconnect", "Disconnect", ButtonKind::Danger)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.session
-                                    .update(cx, |session, cx| session.disconnect(cx));
-                            })),
-                    ),
-            )
-    }
-
-    fn card(&self, phase: &Phase, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
-        let colors = &theme.colors;
-        let name = self.device.name.as_ref();
-        let close = || {
-            TextButton::new("remote-close", "Close tab", ButtonKind::Secondary)
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseTab), cx))
-        };
-        let cancel = |label: &'static str| {
-            TextButton::new("remote-cancel", label, ButtonKind::Secondary)
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseTab), cx))
-        };
-        let (title, body, buttons): (String, String, Vec<TextButton>) = match phase {
-            Phase::Connecting => (
-                format!("Connecting to {name}…"),
-                "This can take a few seconds.".to_owned(),
-                vec![cancel("Cancel")],
-            ),
-            Phase::Waiting => (
-                format!("Waiting for {name}"),
-                format!(
-                    "Someone at {name} needs to accept this computer. Unanswered requests are \
-                     declined after 2 minutes."
-                ),
-                vec![cancel("Cancel")],
-            ),
-            Phase::Reconnecting => (
-                format!("Reconnecting to {name}…"),
-                "The connection dropped. Keys and the pointer stay here until it’s back."
-                    .to_owned(),
-                vec![
-                    TextButton::new("remote-disconnect", "Disconnect", ButtonKind::Secondary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |session, cx| session.disconnect(cx));
-                        })),
-                ],
-            ),
-            Phase::Ended(ending) => {
-                let wording = ending.wording(name);
-                let mut buttons = vec![close()];
-                if let Some(retry) = wording.retry {
-                    buttons.push(
-                        TextButton::new("remote-retry", retry, ButtonKind::Primary).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                window.focus(&this.focus, cx);
-                                this.session.update(cx, |session, cx| session.retry(cx));
-                            }),
-                        ),
-                    );
-                }
-                (wording.title, wording.body, buttons)
-            }
-            Phase::Live => unreachable!("a live desktop shows no card"),
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(self.picture.is_some(), |scrim| scrim.bg(colors.scrim))
-            .child(
-                div()
-                    .id("remote-card")
-                    .occlude()
-                    .w(CARD_WIDTH)
-                    .flex()
-                    .flex_col()
-                    .gap(space::S2)
-                    .p(space::S6)
-                    .rounded(theme.radius.lg)
-                    .bg(colors.panel)
-                    .shadow(theme.float())
-                    .child(
-                        div()
-                            .text_size(text::PAGE)
-                            .text_color(colors.text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(text::BODY)
-                            .text_color(colors.text_secondary)
-                            .child(body),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(space::S2)
-                            .pt(space::S3)
-                            .children(buttons),
-                    ),
-            )
     }
 }
 
@@ -654,9 +679,9 @@ impl Render for RemoteTab {
         let phase = self.session.read(cx).phase().clone();
         let live = phase == Phase::Live;
         let controlling = live && self.session.read(cx).controlling();
-        let hide =
-            controlling && self.hovered && self.cursor.separate && self.focus.is_focused(window);
-        vnilink_app::hide_pointer(hide);
+        let focused = self.focus.is_focused(window);
+        let hide = controlling && self.hovered && self.cursor.separate && focused;
+        vnilink_app::hide_pointer(hide && !self.confirming);
         let mut stage = div()
             .id("remote")
             .track_focus(&self.focus)
@@ -665,29 +690,35 @@ impl Render for RemoteTab {
             .overflow_hidden()
             .bg(theme.colors.stage)
             .child(self.picture(cx));
-        if live {
-            stage =
-                stage
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.hovered = *hovered;
-                        cx.notify();
-                    }))
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        this.point(event.position, cx)
-                    }))
-                    .on_any_mouse_down(cx.listener(Self::mouse_down))
-                    .on_scroll(cx.listener(Self::scroll))
-                    .on_key_down(cx.listener(Self::key_down))
-                    .on_key_up(cx.listener(Self::key_up))
-                    .on_modifiers_changed(cx.listener(Self::modifiers_changed));
+        if live && !self.confirming {
+            stage = stage
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.hovered = *hovered;
+                    if !*hovered {
+                        this.bar.pointer_at(px(f32::MAX), cx);
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_move(cx.listener(Self::mouse_move))
+                .on_any_mouse_down(cx.listener(Self::mouse_down))
+                .on_scroll(cx.listener(Self::scroll))
+                .on_key_down(cx.listener(Self::key_down))
+                .on_key_up(cx.listener(Self::key_up))
+                .on_modifiers_changed(cx.listener(Self::modifiers_changed));
             for button in BUTTONS {
                 stage = stage
                     .on_mouse_up(button, cx.listener(Self::mouse_up))
                     .on_mouse_up_out(button, cx.listener(Self::mouse_up));
             }
-            stage = stage.child(self.toolbar(cx));
-        } else {
-            stage = stage.child(self.card(&phase, cx));
+        }
+        match &phase {
+            Phase::Live => {
+                stage = stage.children(self.overlays(focused, window, cx));
+                if self.confirming {
+                    stage = stage.child(self.confirm_card(cx));
+                }
+            }
+            phase => stage = stage.child(self.card(phase, cx)),
         }
         stage
     }
