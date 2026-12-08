@@ -1052,16 +1052,15 @@ fn schedule_endpoint_close(shared: &Shared) {
 }
 
 fn claim_endpoint_close(shared: &Shared) -> bool {
-    if shared
+    let claimed = shared
         .teardown_phase
         .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return false;
-    }
+        .is_ok();
     #[cfg(any(test, feature = "test-probes"))]
-    shared.close_count.fetch_add(1, Ordering::Relaxed);
-    true
+    if claimed {
+        shared.close_count.fetch_add(1, Ordering::Relaxed);
+    }
+    claimed
 }
 
 /// The future that closes an endpoint and how long shutdown waits for it.
