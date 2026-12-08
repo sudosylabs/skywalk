@@ -20,9 +20,10 @@
 //! [`Engine::set_remote_actions`] show a change at once and write it off the foreground, and
 //! the next reading shows what the engine kept.
 //!
-//! The person's choice to accept connections is a setting the workbench saves; the engine
-//! keeps hosting only while it runs, so [`Engine`] applies the setting when the installation
-//! opens and whenever it changes.
+//! Some of what the engine does follows settings the workbench saves: whether it accepts
+//! connections, the video codec and stream limits of the sessions this computer starts, and
+//! the shell paired computers get. The engine keeps them only while it runs, so [`Engine`]
+//! asks for them when the installation opens and whenever they change.
 //!
 //! A paired computer that asks to use what this one shares is announced as
 //! [`EngineEvent::AdmissionRequested`]; the window puts the question to its person and
@@ -41,14 +42,14 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
 use vnilink::{
-    CoreEvent, DevicePresence, ServicePhase, SessionPhase, SessionRole, SharingPolicy,
-    SharingPolicyUpdate, SystemPolicy, SystemSupport,
+    CoreEvent, DevicePresence, Quality, ServicePhase, SessionPhase, SessionRole, SharingPolicy,
+    SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec,
 };
 use vnilink_app::{Channel, FfiError, VnilinkCore};
 
 use crate::{
     computers::{Device, Devices, Presence, Sample, Screen, Unavailable, system_name},
-    settings::Settings,
+    settings::{Settings, UserSettings, model::Codec},
 };
 
 /// How long the event thread waits for an event before it checks whether the window still
@@ -135,13 +136,14 @@ pub struct Engine {
     access: Option<Access>,
     /// Computers this one waits at to be allowed.
     awaiting_approval: HashSet<String>,
-    /// The hosting the engine was last asked for, so a settings change that leaves it as it
-    /// is asks for nothing.
-    hosting_asked: Option<bool>,
+    /// What the engine was last asked to use from the settings, so a settings change that
+    /// leaves it as it is asks for nothing.
+    asked: Option<Asked>,
     _open: Option<Task<()>>,
     _events: Option<Task<()>>,
     refresh: Option<Task<()>>,
-    hosting_change: Option<Task<()>>,
+    /// Writes the last settings change; a later one waits its turn behind it.
+    settings_change: Option<Task<()>>,
     /// Writes the last access change; a later one waits its turn behind it.
     access_change: Option<Task<()>>,
     /// Access changes not yet written. A reading taken meanwhile does not show access, which
@@ -177,7 +179,7 @@ impl Engine {
             this.update(cx, |engine, cx| engine.opened(opened, cx)).ok();
         });
         let settings = cx.observe(&Settings::global(cx), |engine, _, cx| {
-            engine.apply_hosting(cx)
+            engine.apply_settings(cx)
         });
         let quit = cx.on_app_quit(|engine, cx| {
             let status = std::mem::replace(&mut engine.status, Status::Failed);
@@ -199,11 +201,11 @@ impl Engine {
             in_use_by: None,
             access: None,
             awaiting_approval: HashSet::new(),
-            hosting_asked: None,
+            asked: None,
             _open: Some(open),
             _events: None,
             refresh: None,
-            hosting_change: None,
+            settings_change: None,
             access_change: None,
             access_writes: 0,
             _settings: Some(settings),
@@ -221,11 +223,11 @@ impl Engine {
             in_use_by: sample.in_use_by(),
             access: Some(Access::sample()),
             awaiting_approval: HashSet::new(),
-            hosting_asked: None,
+            asked: None,
             _open: None,
             _events: None,
             refresh: None,
-            hosting_change: None,
+            settings_change: None,
             access_change: None,
             access_writes: 0,
             _settings: None,
@@ -378,7 +380,7 @@ impl Engine {
             }
         }
         self.status = Status::Open(core);
-        self.apply_hosting(cx);
+        self.apply_settings(cx);
         self.refresh(cx);
     }
 
@@ -566,31 +568,94 @@ impl Engine {
         cx.notify();
     }
 
-    /// Asks the engine to host, or to stop, as the setting says.
-    fn apply_hosting(&mut self, cx: &mut Context<Self>) {
+    /// Asks the engine for what the settings say: to host or not, and the defaults it keeps
+    /// only while it runs.
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let Status::Open(core) = &self.status else {
             return;
         };
-        let wanted = Settings::global(cx)
-            .read(cx)
-            .get()
-            .general
-            .accept_connections;
-        if self.hosting_asked == Some(wanted) {
+        let wanted = Asked::from(Settings::global(cx).read(cx).get());
+        if self.asked.as_ref() == Some(&wanted) {
             return;
         }
-        self.hosting_asked = Some(wanted);
+        let before = self.asked.replace(wanted.clone());
         let core = core.clone();
-        self.hosting_change = Some(cx.background_spawn(async move {
-            let changed = if wanted {
+        let previous = self.settings_change.take();
+        self.settings_change = Some(cx.background_spawn(async move {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            wanted.apply(&core, before.as_ref());
+        }));
+    }
+}
+
+/// What the engine is asked to use from the person's settings. The engine keeps all but
+/// hosting only while it runs, so they are asked for each time the installation opens.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    hosting: bool,
+    codec: Option<VideoCodec>,
+    quality: Option<Quality>,
+    shell: Option<String>,
+}
+
+impl Asked {
+    fn from(settings: &UserSettings) -> Self {
+        let limits = settings.remote_desktop.limits;
+        Self {
+            hosting: settings.general.accept_connections,
+            codec: match settings.remote_desktop.codec {
+                Codec::Automatic => None,
+                Codec::H264 => Some(VideoCodec::H264),
+                Codec::H265 => Some(VideoCodec::H265),
+                Codec::Vp8 => Some(VideoCodec::Vp8),
+                Codec::Vp9 => Some(VideoCodec::Vp9),
+                Codec::Av1 => Some(VideoCodec::Av1),
+            },
+            // The settings bound each limit as the engine does, so this only fails if the
+            // two disagree; the engine then keeps its own defaults.
+            quality: Quality::new(
+                limits.bandwidth_kbps.get(),
+                u8::try_from(limits.frame_rate.get()).unwrap_or(u8::MAX),
+                u16::try_from(limits.width.get()).unwrap_or(u16::MAX),
+                u16::try_from(limits.height.get()).unwrap_or(u16::MAX),
+            )
+            .ok(),
+            shell: settings.terminal.shell.clone(),
+        }
+    }
+
+    /// Writes what differs from `before`, everything when nothing was asked before. Blocks:
+    /// run it off the foreground.
+    fn apply(&self, core: &VnilinkCore, before: Option<&Self>) {
+        let changed = |differs: &dyn Fn(&Self) -> bool| before.is_none_or(differs);
+        if changed(&|before| before.hosting != self.hosting) {
+            let hosting = if self.hosting {
                 core.start_hosting()
             } else {
                 core.stop_hosting()
             };
-            if let Err(error) = changed {
-                tracing::warn!(target: "vnilink::workbench", %error, wanted, "hosting could not be changed");
+            if let Err(error) = hosting {
+                tracing::warn!(target: "vnilink::workbench", %error, wanted = self.hosting, "hosting could not be changed");
             }
-        }));
+        }
+        if changed(&|before| before.codec != self.codec)
+            && let Err(error) = core.core().set_desktop_codec_default(self.codec)
+        {
+            tracing::warn!(target: "vnilink::workbench", %error, "the video codec could not be set");
+        }
+        if let Some(quality) = self.quality
+            && changed(&|before| before.quality != self.quality)
+            && let Err(error) = core.core().set_desktop_quality_defaults(quality)
+        {
+            tracing::warn!(target: "vnilink::workbench", %error, "the stream limits could not be set");
+        }
+        if changed(&|before| before.shell != self.shell)
+            && let Err(error) = core.set_terminal_shell(self.shell.clone())
+        {
+            tracing::warn!(target: "vnilink::workbench", %error, "the terminal shell could not be set");
+        }
     }
 }
 
@@ -642,6 +707,21 @@ mod tests {
             direct: Vec::new(),
             grants: Grants::default(),
         }
+    }
+
+    #[test]
+    fn the_engine_is_asked_for_the_saved_codec_limits_and_shell() {
+        let mut settings = UserSettings::default();
+        let asked = Asked::from(&settings);
+        assert_eq!(asked.codec, None, "Automatic leaves the choice to the engine");
+        assert_eq!(asked.quality, Quality::new(50000, 30, 1920, 1080).ok());
+        assert_eq!(asked.shell, None);
+
+        settings.remote_desktop.codec = Codec::Av1;
+        settings.terminal.shell = Some("zsh".into());
+        let asked = Asked::from(&settings);
+        assert_eq!(asked.codec, Some(VideoCodec::Av1));
+        assert_eq!(asked.shell.as_deref(), Some("zsh"));
     }
 
     /// The cards as a person reads them: name, system and status.

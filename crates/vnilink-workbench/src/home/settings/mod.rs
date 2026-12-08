@@ -27,8 +27,8 @@ use crate::{
     settings::{
         UserSettings,
         model::{
-            AudioSource, Bandwidth, Bounded, Camera, Choice, Gibibytes, LogLevel, OutOfRange,
-            PictureSize, SwapModifiers, Theme, Typing,
+            AudioSource, Bandwidth, Bounded, Camera, Choice, Codec, Gibibytes, LogLevel,
+            OutOfRange, PictureSize, SwapModifiers, Theme, Typing,
         },
     },
 };
@@ -700,13 +700,16 @@ fn remote_desktop() -> Page {
             Section::new(
                 Some("Video codec"),
                 None,
-                vec![Row::engine_choice(
+                vec![Row::choice::<Codec>(
                     "Codec",
-                    Some("Automatic picks one both computers support."),
-                    |settings| settings.remote_desktop.codec.label(),
+                    Some(
+                        "Automatic picks one both computers support. Another choice connects only to computers that can send it.",
+                    ),
+                    ChoiceStyle::List,
+                    |settings| settings.remote_desktop.codec,
+                    |settings, codec| settings.remote_desktop.codec = codec,
                 )],
-            )
-            .kept_by(Keeper::Engine),
+            ),
         ],
     }
 }
