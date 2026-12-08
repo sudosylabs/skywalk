@@ -12,6 +12,7 @@ members = [
     "crates/vnilink-log",
     "crates/vnilink-testkit",
     "crates/vnilink-workbench",
+    "crates/vnilink-xtask",
 ]
 resolver = "2"
 

@@ -46,6 +46,25 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude vnilink-linux --exclude vnilink-windows --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-linux --exclude vnilink-windows
 
+  # The application as a Mac installs it: built in release, bundled with an ad-hoc signature
+  # and put in a disk image, which the run keeps for a week.
+  macos-bundle:
+    name: macOS bundle
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: brew install cmake nasm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos-bundle
+      - run: cargo xtask bundle --dmg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vnilink-macos
+          path: target/bundle/macos/*.dmg
+          retention-days: 7
+
   ubuntu:
     name: Ubuntu
     runs-on: ubuntu-24.04

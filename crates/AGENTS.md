@@ -14,6 +14,7 @@ The engine is a library the workbench calls through the facade. Rust uses struct
 | `vnilink-rename` | Isolated filesystem-native operations used by callers needing their guarantees. |
 | `vnilink-log` | The engine's log: the only `tracing` subscriber, its filter (`VNILINK_LOG`, the setting, at runtime), log files and the flight recorder. Other crates record with `tracing` under a `vnilink::trace` target and never install a subscriber. |
 | `vnilink-testkit` | Engines on one computer and each service's functional (`tests/<service>.rs`) and performance (`benches/<service>.rs`) suites, with the fakes they share. Never a dependency of a shipped crate. |
+| `vnilink-xtask` | The project's build tasks, run as `cargo xtask`: `bundle` makes the macOS application from `product.json` and the release program, with its notices and relink source. Never a dependency of another crate. |
 
 The facade composes the core and platform backends; the workbench calls the facade. Core contracts depend on neither the workbench nor a platform adapter crate. Specialized media dependencies follow their Cargo manifests; avoid cycles or folding unrelated native concerns into them. The workbench never reaches into core internals.
 
