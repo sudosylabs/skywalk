@@ -33,6 +33,10 @@
 //! A `.vnl` invitation named without an option is opened for pairing, as the system does when
 //! one is opened from a file manager.
 
+// A release is a windowed program on Windows, without a console beside it; a debug build keeps
+// its console for the log.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::{path::PathBuf, time::Duration};
 
 use futures::{StreamExt as _, channel::mpsc};
