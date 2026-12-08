@@ -34,7 +34,9 @@ Options:
   --dmg                  Also make a disk image beside the application.
   --notarize <profile>   Send the disk image to Apple's notary service with this notarytool
                          keychain profile and staple the ticket. Needs --sign and --dmg.
-  --no-build             Bundle the program the last release build left.";
+  --dev                  Make \"VniLink Dev\", which keeps a development build's installation,
+                         keychain item and permissions, to try a bundle without the release's.
+  --no-build             Bundle the program the last build for this bundle left.";
 
 #[derive(Debug)]
 pub enum Error {

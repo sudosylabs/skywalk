@@ -58,6 +58,30 @@ pub struct Options {
     dmg: bool,
     notarize: Option<String>,
     no_build: bool,
+    dev: bool,
+}
+
+/// The application a bundle is: the release, or a development build that keeps its own
+/// installation, keychain item and permissions apart from the release's.
+struct Identity {
+    name: String,
+    identifier: String,
+}
+
+impl Identity {
+    fn of(product: &Product, options: &Options) -> Self {
+        if options.dev {
+            Self {
+                name: format!("{} Dev", product.name_long),
+                identifier: format!("{}.dev", product.bundle_identifier()),
+            }
+        } else {
+            Self {
+                name: product.name_long.clone(),
+                identifier: product.bundle_identifier(),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -83,6 +107,7 @@ impl Options {
                 "--dmg" => options.dmg = true,
                 "--notarize" => options.notarize = Some(value("--notarize")?),
                 "--no-build" => options.no_build = true,
+                "--dev" => options.dev = true,
                 other => return Err(Error::Usage(format!("{other} is not an option."))),
             }
         }
@@ -107,7 +132,8 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     let output = root.join("target/bundle/macos");
     let program = release_program(root, product, options, &output)?;
 
-    let app = output.join(format!("{}.app", product.name_long));
+    let identity = Identity::of(product, options);
+    let app = output.join(format!("{}.app", identity.name));
     remove(&app)?;
     let contents = app.join("Contents");
     let resources = contents.join("Resources");
@@ -120,7 +146,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     )?;
     write(
         &contents.join("Info.plist"),
-        &plist::document(&info(product)),
+        &plist::document(&info(product, &identity)),
     )?;
     write(&contents.join("PkgInfo"), "APPL????")?;
     compile_icon(root, product, &resources, &output)?;
@@ -136,7 +162,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
 
     let mut made = vec![app.clone()];
     if options.dmg {
-        let image = disk_image(product, options, &app, &output)?;
+        let image = disk_image(&identity, options, &app, &output)?;
         if let Some(profile) = &options.notarize {
             notarize(&image, profile)?;
         }
@@ -164,6 +190,12 @@ fn release_program(
     } else {
         vec![None]
     };
+    // A development bundle's program is built apart, so it never takes the release's place.
+    let profile = if options.dev {
+        "release-dev-channel"
+    } else {
+        "release"
+    };
     let mut programs = Vec::new();
     for target in &targets {
         if !options.no_build {
@@ -172,18 +204,22 @@ fn release_program(
             cargo.current_dir(root).args([
                 "build",
                 "--locked",
-                "--release",
+                "--profile",
+                profile,
                 "-p",
                 "vnilink-workbench",
             ]);
             if let Some(target) = target {
                 cargo.args(["--target", target]);
             }
+            if options.dev {
+                cargo.args(["--features", "dev-channel"]);
+            }
             run(&mut cargo)?;
         }
         let directory = match target {
-            Some(target) => root.join("target").join(target).join("release"),
-            None => root.join("target/release"),
+            Some(target) => root.join("target").join(target).join(profile),
+            None => root.join("target").join(profile),
         };
         programs.push(directory.join("vnilink-workbench"));
     }
@@ -200,19 +236,19 @@ fn release_program(
     Ok(universal)
 }
 
-fn info(product: &Product) -> Value {
+fn info(product: &Product, identity: &Identity) -> Value {
     let darwin = &product.platforms.darwin;
     let invitation = &product.invitation;
     let version = env!("CARGO_PKG_VERSION");
     let mut entries = vec![
         ("CFBundleDevelopmentRegion", "en".into()),
-        ("CFBundleDisplayName", product.name_long.as_str().into()),
+        ("CFBundleDisplayName", identity.name.as_str().into()),
         ("CFBundleExecutable", darwin.executable_name.as_str().into()),
         ("CFBundleIconFile", "AppIcon".into()),
         ("CFBundleIconName", "AppIcon".into()),
-        ("CFBundleIdentifier", product.bundle_identifier().into()),
+        ("CFBundleIdentifier", identity.identifier.as_str().into()),
         ("CFBundleInfoDictionaryVersion", "6.0".into()),
-        ("CFBundleName", product.name_long.as_str().into()),
+        ("CFBundleName", identity.name.as_str().into()),
         ("CFBundlePackageType", "APPL".into()),
         ("CFBundleShortVersionString", version.into()),
         ("CFBundleVersion", version.into()),
@@ -380,7 +416,7 @@ fn sign(path: &Path, entitlements: Option<&Path>, signature: &Signature) -> Resu
 }
 
 fn disk_image(
-    product: &Product,
+    identity: &Identity,
     options: &Options,
     app: &Path,
     output: &Path,
@@ -400,12 +436,12 @@ fn disk_image(
     };
     let image = output.join(format!(
         "{}-{}-{architecture}.dmg",
-        product.name_long,
+        identity.name.replace(' ', "-"),
         env!("CARGO_PKG_VERSION")
     ));
     run(Command::new("hdiutil")
         .args(["create", "-quiet", "-ov", "-format", "UDZO", "-volname"])
-        .arg(&product.name_long)
+        .arg(&identity.name)
         .arg("-srcfolder")
         .arg(&staging)
         .arg(&image))?;
@@ -477,7 +513,8 @@ mod tests {
 
     #[test]
     fn the_application_claims_invitation_files_by_their_exported_type() {
-        let info = info(&product());
+        let product = product();
+        let info = info(&product, &Identity::of(&product, &Options::default()));
         let Value::Array(documents) = entry(&info, "CFBundleDocumentTypes") else {
             panic!("no document types");
         };
@@ -501,7 +538,8 @@ mod tests {
 
     #[test]
     fn every_entitlement_has_its_usage_description() {
-        let info = info(&product());
+        let product = product();
+        let info = info(&product, &Identity::of(&product, &Options::default()));
         let Value::Dictionary(entitlements) = entitlements() else {
             panic!("not a dictionary");
         };
@@ -537,6 +575,21 @@ mod tests {
         let header = std::fs::read(&icns).unwrap();
         remove(&output).unwrap();
         assert_eq!(&header[..4], b"icns");
+    }
+
+    #[test]
+    fn a_development_bundle_is_another_application() {
+        let product = product();
+        let dev = Options {
+            dev: true,
+            ..Options::default()
+        };
+        let info = info(&product, &Identity::of(&product, &dev));
+        assert_eq!(
+            entry(&info, "CFBundleIdentifier"),
+            &Value::from("fr.sudosy.vnilink.workbench.dev")
+        );
+        assert_eq!(entry(&info, "CFBundleName"), &Value::from("VniLink Dev"));
     }
 
     #[test]

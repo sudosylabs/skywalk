@@ -68,7 +68,7 @@ cargo test --workspace --exclude vnilink-linux --exclude vnilink-windows    # on
 
 On Linux and Windows, exclude the other two systems' backends instead (`vnilink-macos` and one of `vnilink-linux`, `vnilink-windows`).
 
-On a Mac, `cargo xtask bundle` builds `target/bundle/macos/VniLink.app`, signed ad-hoc for this computer; `--dmg` adds a disk image, and `cargo xtask help` lists signing and notarization options. There are no installers for Windows and Linux yet.
+On a Mac, `cargo xtask bundle` builds `target/bundle/macos/VniLink.app`, signed ad-hoc for this computer; `--dmg` adds a disk image, `--dev` makes a "VniLink Dev" that keeps a development build's installation instead of the release's, and `cargo xtask help` lists signing and notarization options. There are no installers for Windows and Linux yet.
 
 ## Contributing
 

@@ -39,6 +39,9 @@ gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fa
 default = ["x11"]
 # Linux X11 needs libxkbcommon-x11; Wayland is always built.
 x11 = ["gpui-kit/x11"]
+# Uses a development build's installation and settings even in release, so a bundled build can
+# be tried without opening the release's installation.
+dev-channel = []
 
 [lints]
 workspace = true

@@ -183,7 +183,13 @@ fn open_remote_sample(
 
 fn main() {
     vnilink_log::install();
-    let channel = Channel::of_this_build();
+    // A release built with `dev-channel` (`cargo xtask bundle --dev`) keeps a development
+    // build's installation, apart from the release's.
+    let channel = if cfg!(feature = "dev-channel") {
+        Channel::Dev
+    } else {
+        Channel::of_this_build()
+    };
     let (options, settings_path) = match Options::parse()
         .and_then(|options| options.settings_path(channel).map(|path| (options, path)))
     {
