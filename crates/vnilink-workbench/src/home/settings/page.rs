@@ -30,7 +30,7 @@ use gpui_kit::{
 
 use vnilink_app::{OsPermission, OsPermissionStatus};
 
-use super::{ChoiceStyle, KeptFieldKind, Page, Row, RowKind, Section};
+use super::{ChoiceStyle, KeptFieldKind, MediaKind, Page, Row, RowKind, Section};
 use crate::{
     engine::{Engine, Kept, Shells},
     permissions::Permissions,
@@ -96,6 +96,10 @@ impl SettingsPage {
                 window,
                 |this, _, window, cx| this.show_settings(window, cx),
             ));
+        }
+        // Devices come and go, so the page lists them each time it opens.
+        if rows().any(|row| matches!(row.kind, RowKind::Media(_))) {
+            Engine::global(cx).update(cx, |engine, cx| engine.list_media(cx));
         }
         if rows().any(|row| matches!(row.kind, RowKind::Permission(_))) {
             subscriptions.push(cx.observe(&Permissions::global(cx), |_, _, cx| cx.notify()));
@@ -175,6 +179,22 @@ impl SettingsPage {
                     },
                     Some(subscription),
                 )
+            }
+            RowKind::Media(kind) => {
+                let kind = *kind;
+                let list = cx.new(|cx| {
+                    Dropdown::new(
+                        format!("list-{section}-{row}"),
+                        definition.title,
+                        std::iter::empty::<SharedString>(),
+                        cx,
+                    )
+                });
+                let subscription =
+                    cx.subscribe(&list, move |this, _, DropdownChanged(index), cx| {
+                        this.choose_media(section, kind, *index, cx);
+                    });
+                (Control::List(list), Some(subscription))
             }
             RowKind::Shell => {
                 let list = cx.new(|cx| {
@@ -282,11 +302,15 @@ impl SettingsPage {
             .iter()
             .flat_map(|section| &section.rows)
             .any(|row| row.kind.reads_engine());
-        let (kept, shells) = if reads_engine {
+        let (kept, shells, media) = if reads_engine {
             let engine = Engine::global(cx).read(cx);
-            (engine.kept().cloned(), engine.shells().cloned())
+            (
+                engine.kept().cloned(),
+                engine.shells().cloned(),
+                engine.media().cloned(),
+            )
         } else {
-            (None, None)
+            (None, None, None)
         };
         for (section, controls) in self.page.sections.iter().zip(&self.controls) {
             for (row, control) in section.rows.iter().zip(controls) {
@@ -304,6 +328,19 @@ impl SettingsPage {
                         field.update(cx, |field, cx| {
                             field.show(value, window, cx);
                             field.set_disabled(disabled, cx);
+                        });
+                    }
+                    (Control::List(list), RowKind::Media(kind)) => {
+                        let shown = media.as_ref().map(|media| kind.list(media, &settings));
+                        list.update(cx, |list, cx| {
+                            match shown {
+                                Some(shown) => {
+                                    list.set_options(shown.options, cx);
+                                    list.set_selected(shown.selected, cx);
+                                }
+                                None => list.set_options(Vec::<SharedString>::new(), cx),
+                            }
+                            list.set_disabled(locked || media.is_none(), cx);
                         });
                     }
                     (Control::List(list), RowKind::Shell) => {
@@ -441,6 +478,24 @@ impl SettingsPage {
         self.save_kept(
             section,
             move |kept| kept.relays.retain(|relay| relay.url != url),
+            cx,
+        );
+    }
+
+    /// Chooses the camera or sound source at `index` of its list.
+    fn choose_media(
+        &mut self,
+        section: usize,
+        kind: MediaKind,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(media) = Engine::global(cx).read(cx).media().cloned() else {
+            return;
+        };
+        self.save(
+            section,
+            move |settings| kind.choose(&media, index, settings),
             cx,
         );
     }
@@ -674,10 +729,7 @@ impl SettingsPage {
             .clone()
             .map(|refusal| (refusal, colors.danger))
             .or_else(|| {
-                section
-                    .keeper
-                    .map(|keeper| keeper.unavailable())
-                    .or_else(|| engine_unread(section, cx))
+                engine_unread(section, cx)
                     .or_else(|| relays_wait(section, cx))
                     .map(|status| (status.into(), colors.text_faint))
             });
@@ -936,7 +988,9 @@ impl SettingsPage {
             (RowKind::KeptField { .. }, Control::Field { field, .. }) => {
                 Some(field.clone().into_any_element())
             }
-            (RowKind::Shell, Control::List(list)) => Some(list.clone().into_any_element()),
+            (RowKind::Shell | RowKind::Media(_), Control::List(list)) => {
+                Some(list.clone().into_any_element())
+            }
             (RowKind::AddRelay, Control::Field { field, .. }) => {
                 let field_entity = field.clone();
                 let page = page.clone();
@@ -967,13 +1021,6 @@ impl SettingsPage {
                 // The relays sit one under another, across the row.
                 return relays(&id, section, page.clone(), cx);
             }
-            (RowKind::EngineChoice { get }, _) => Some(
-                div()
-                    .text_size(text::BODY)
-                    .text_color(colors.text_muted)
-                    .child(get(settings))
-                    .into_any_element(),
-            ),
             _ => None,
         };
         div()

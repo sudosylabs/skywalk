@@ -127,8 +127,10 @@ fn physical_sources() -> Result<Vec<AudioDevice>, vnilink::Error> {
     sources.shrink_to_fit();
     Ok(sources)
 }
-const DEFAULT_MICROPHONE: &str = "vnilink:default-microphone";
-const DEFAULT_SYSTEM: &str = "vnilink:default-system-audio";
+/// The source id that approves whichever microphone is the system default when capture opens.
+pub const DEFAULT_MICROPHONE: &str = "vnilink:default-microphone";
+/// The source id that approves the system sound of the default output when capture opens.
+pub const DEFAULT_SYSTEM: &str = "vnilink:default-system-audio";
 
 fn default_source(
     kind: AudioKind,

@@ -50,11 +50,16 @@ use vnilink::{
     SessionRole, SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec,
     power::PowerPolicy, terminal::TerminalPolicy,
 };
-use vnilink_app::{Channel, FfiError, VnilinkCore};
+use vnilink_app::{
+    ALL_CAMERAS, Channel, DEFAULT_MICROPHONE, DEFAULT_SYSTEM, FfiAudioKind, FfiError, VnilinkCore,
+};
 
 use crate::{
     computers::{Device, Devices, Presence, Sample, Screen, Unavailable, system_name},
-    settings::{Settings, UserSettings, model::Codec},
+    settings::{
+        Settings, UserSettings,
+        model::{AudioSource, Camera, Codec, Media},
+    },
 };
 
 /// How long the event thread waits for an event before it checks whether the window still
@@ -239,6 +244,93 @@ impl Shells {
     }
 }
 
+/// A camera or sound source this computer can share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaDevice {
+    pub id: String,
+    pub label: SharedString,
+}
+
+/// The cameras and sound sources this computer has now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaDevices {
+    pub cameras: Vec<MediaDevice>,
+    pub microphones: Vec<MediaDevice>,
+    pub system_audio: Vec<MediaDevice>,
+    /// System default among the microphones, naming the one it is now.
+    pub default_microphone: Option<SharedString>,
+    /// System default among the system sound sources, naming the one it is now.
+    pub default_system_audio: Option<SharedString>,
+}
+
+impl MediaDevices {
+    fn sample() -> Self {
+        let devices = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| MediaDevice {
+                    id: name.to_lowercase(),
+                    label: (*name).into(),
+                })
+                .collect()
+        };
+        Self {
+            cameras: devices(&["FaceTime HD Camera", "Studio Display Camera"]),
+            microphones: devices(&["MacBook Pro Microphone", "Studio Display Microphone"]),
+            system_audio: devices(&["System sound (display 1)"]),
+            default_microphone: Some("System default (MacBook Pro Microphone)".into()),
+            default_system_audio: Some("System default (System sound (display 1))".into()),
+        }
+    }
+
+    /// Lists what this computer has. Reads devices without asking the system for consent.
+    /// Blocks: run it off the foreground.
+    fn list(core: &VnilinkCore) -> Self {
+        let mut media = Self::default();
+        match core.native_camera_devices() {
+            Ok(cameras) => {
+                media.cameras = cameras
+                    .into_iter()
+                    .map(|camera| MediaDevice {
+                        id: camera.id,
+                        label: camera.name.into(),
+                    })
+                    .collect();
+            }
+            Err(error) => {
+                tracing::warn!(target: "vnilink::workbench", %error, "the cameras could not be listed");
+            }
+        }
+        match core.native_audio_devices() {
+            Ok(sources) => {
+                for source in sources {
+                    let label = SharedString::from(source.name);
+                    match (source.kind, source.id.as_str()) {
+                        (FfiAudioKind::Microphone, DEFAULT_MICROPHONE) => {
+                            media.default_microphone = Some(label);
+                        }
+                        (FfiAudioKind::System, DEFAULT_SYSTEM) => {
+                            media.default_system_audio = Some(label);
+                        }
+                        (FfiAudioKind::Microphone, _) => media.microphones.push(MediaDevice {
+                            id: source.id,
+                            label,
+                        }),
+                        (FfiAudioKind::System, _) => media.system_audio.push(MediaDevice {
+                            id: source.id,
+                            label,
+                        }),
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(target: "vnilink::workbench", %error, "the sound sources could not be listed");
+            }
+        }
+        media
+    }
+}
+
 /// Whether the installation is open.
 enum Status {
     Opening,
@@ -261,6 +353,9 @@ pub struct Engine {
     kept: Option<Kept>,
     /// Read once the installation opens; `None` until then, or when it can't list them.
     shells: Option<Shells>,
+    /// Listed when the installation opens and again when asked; `None` until first listed.
+    media: Option<MediaDevices>,
+    listing_media: Option<Task<()>>,
     /// Computers this one waits at to be allowed.
     awaiting_approval: HashSet<String>,
     /// What the engine was last asked to use from the settings, so a settings change that
@@ -334,6 +429,8 @@ impl Engine {
             access: None,
             kept: None,
             shells: None,
+            media: None,
+            listing_media: None,
             awaiting_approval: HashSet::new(),
             asked: None,
             shell_waits: false,
@@ -359,6 +456,8 @@ impl Engine {
             access: Some(Access::sample()),
             kept: Some(Kept::sample(&sample.this_computer())),
             shells: Some(Shells::sample()),
+            media: Some(MediaDevices::sample()),
+            listing_media: None,
             awaiting_approval: HashSet::new(),
             asked: None,
             shell_waits: false,
@@ -451,6 +550,31 @@ impl Engine {
     /// The shells this computer can offer; `None` until they are listed.
     pub fn shells(&self) -> Option<&Shells> {
         self.shells.as_ref()
+    }
+
+    /// The cameras and sound sources this computer has; `None` until they are listed.
+    pub fn media(&self) -> Option<&MediaDevices> {
+        self.media.as_ref()
+    }
+
+    /// Lists the cameras and sound sources again, which come and go as they are plugged in.
+    pub fn list_media(&mut self, cx: &mut Context<Self>) {
+        let Status::Open(core) = &self.status else {
+            return;
+        };
+        let core = core.clone();
+        self.listing_media = Some(cx.spawn(async move |this, cx| {
+            let media = cx
+                .background_spawn(async move { MediaDevices::list(&core) })
+                .await;
+            this.update(cx, |engine, cx| {
+                if engine.media.as_ref() != Some(&media) {
+                    engine.media = Some(media);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Makes `change` to what the engine keeps, shows it at once and writes it. The task says
@@ -552,6 +676,7 @@ impl Engine {
         }
         self.list_shells(&core, cx);
         self.status = Status::Open(core);
+        self.list_media(cx);
         self.apply_settings(cx);
         self.refresh(cx);
     }
@@ -814,6 +939,7 @@ struct Asked {
     codec: Option<VideoCodec>,
     quality: Option<Quality>,
     shell: Option<String>,
+    media: Media,
 }
 
 impl Asked {
@@ -839,6 +965,7 @@ impl Asked {
             )
             .ok(),
             shell: settings.terminal.shell.clone(),
+            media: settings.media.clone(),
         }
     }
 
@@ -875,6 +1002,38 @@ impl Asked {
                 Err(FfiError::Busy) => applied.shell_waits = true,
                 Err(error) => {
                     tracing::warn!(target: "vnilink::workbench", %error, "the terminal shell could not be set");
+                }
+            }
+        }
+        if changed(&|before| before.media.camera != self.media.camera) {
+            let offered = match &self.media.camera {
+                Camera::Off => core.disable_camera(),
+                Camera::All => core.enable_native_camera(vec![ALL_CAMERAS.to_owned()]),
+                Camera::Only(id) => core.enable_native_camera(vec![id.clone()]),
+            };
+            if let Err(error) = offered {
+                tracing::warn!(target: "vnilink::workbench", %error, "the cameras could not be offered");
+            }
+        }
+        if changed(&|before| {
+            before.media.microphone != self.media.microphone
+                || before.media.system_audio != self.media.system_audio
+        }) {
+            let ids = |source: &AudioSource, default: &str| match source {
+                AudioSource::SystemDefault => vec![default.to_owned()],
+                AudioSource::Off => Vec::new(),
+                AudioSource::Device(id) => vec![id.clone()],
+            };
+            let offered = core.enable_native_audio(
+                ids(&self.media.microphone, DEFAULT_MICROPHONE),
+                ids(&self.media.system_audio, DEFAULT_SYSTEM),
+            );
+            // A chosen device that is not connected offers no sound rather than the last
+            // choice's.
+            if let Err(error) = offered {
+                tracing::warn!(target: "vnilink::workbench", %error, "the sound sources could not be offered");
+                if let Err(error) = core.enable_native_audio(Vec::new(), Vec::new()) {
+                    tracing::warn!(target: "vnilink::workbench", %error, "sound could not be turned off");
                 }
             }
         }

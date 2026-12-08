@@ -38,7 +38,7 @@ mod native;
 mod native_clipboard;
 pub use native::FfiNativeBackend;
 mod availability;
-pub use audio_native::NativeAudioPlayback;
+pub use audio_native::{NativeAudioPlayback, DEFAULT_MICROPHONE, DEFAULT_SYSTEM};
 mod camera;
 pub use audio::{
     AudioProvider, AudioService, AudioSource, FfiAudioBlock, FfiAudioConfig, FfiAudioDevice,

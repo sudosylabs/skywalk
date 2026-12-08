@@ -15,6 +15,7 @@
 //! ([`crate::permissions`]). A change to them is shown at once and written by the engine; a
 //! refusal shows under its section, as a settings refusal does.
 
+mod media;
 mod page;
 
 use std::{fmt::Display, rc::Rc};
@@ -25,7 +26,7 @@ use vnilink::{
 };
 use vnilink_app::OsPermission;
 
-pub use self::page::SettingsPage;
+pub use self::{media::MediaKind, page::SettingsPage};
 use super::pages::PageId;
 use crate::{
     engine::{Kept, Relay},
@@ -33,8 +34,8 @@ use crate::{
     settings::{
         UserSettings,
         model::{
-            AudioSource, Bandwidth, Bounded, Camera, Choice, Codec, Gibibytes, LogLevel,
-            OutOfRange, PictureSize, SwapModifiers, Theme, Typing,
+            Bandwidth, Bounded, Choice, Codec, Gibibytes, LogLevel, OutOfRange, PictureSize,
+            SwapModifiers, Theme, Typing,
         },
     },
 };
@@ -48,25 +49,6 @@ pub struct Section {
     pub title: Option<&'static str>,
     pub description: Option<&'static str>,
     pub rows: Vec<Row>,
-    /// Who keeps the section's settings, when it is not this app.
-    pub keeper: Option<Keeper>,
-}
-
-/// Where settings this app does not keep live, when it cannot show them yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Keeper {
-    /// The connection engine, which owns power, terminal limits, relays and this computer's
-    /// name.
-    Engine,
-}
-
-impl Keeper {
-    /// Why the section's values are not shown.
-    pub fn unavailable(self) -> &'static str {
-        match self {
-            Self::Engine => "Kept by the connection engine. The GPUI workbench can’t show it yet.",
-        }
-    }
 }
 
 type Get<T> = Rc<dyn Fn(&UserSettings) -> T>;
@@ -108,10 +90,9 @@ pub enum RowKind {
     RecordingFolder,
     /// A setting someone else keeps, or this app cannot change yet; the help says why.
     Unavailable,
-    /// A choice among sources the engine lists, shown as saved.
-    EngineChoice {
-        get: Get<&'static str>,
-    },
+    /// A camera or sound source among those the engine lists; the choice is a setting the
+    /// engine is asked for.
+    Media(MediaKind),
     /// Something paired computers may use here, as the engine keeps it.
     Sharing {
         get: fn(&SharingPolicy) -> bool,
@@ -165,6 +146,7 @@ impl RowKind {
                 | Self::KeptSwitch { .. }
                 | Self::KeptField { .. }
                 | Self::Shell
+                | Self::Media(_)
                 | Self::Relays
                 | Self::AddRelay
         )
@@ -289,19 +271,6 @@ impl Row {
         }
     }
 
-    fn engine_choice(
-        title: &'static str,
-        help: Option<&'static str>,
-        get: fn(&UserSettings) -> &'static str,
-    ) -> Self {
-        Self {
-            title,
-            help,
-            enabled: None,
-            kind: RowKind::EngineChoice { get: Rc::new(get) },
-        }
-    }
-
     fn kept_switch(
         title: &'static str,
         help: Option<&'static str>,
@@ -359,13 +328,7 @@ impl Section {
             title,
             description,
             rows,
-            keeper: None,
         }
-    }
-
-    fn kept_by(mut self, keeper: Keeper) -> Self {
-        self.keeper = Some(keeper);
-        self
     }
 }
 
@@ -447,44 +410,27 @@ pub fn page(id: PageId) -> Option<Page> {
         },
         PageId::Audio => Page {
             description: "The camera and sound this computer shares. Paired computers also need them turned on in Access & Security.",
-            sections: vec![
-                Section::new(
-                    None,
-                    None,
-                    vec![
-                        Row::engine_choice(
-                            "Camera",
-                            Some("The cameras paired computers can view."),
-                            |settings| match settings.media.camera {
-                                Camera::All => "All cameras",
-                                Camera::Off => "Off",
-                                Camera::Only(_) => "One camera",
-                            },
-                        ),
-                        Row::engine_choice("Microphone", None, |settings| {
-                            audio(&settings.media.microphone)
-                        }),
-                        Row::engine_choice(
-                            "System audio",
-                            Some("Your own speakers keep playing."),
-                            |settings| audio(&settings.media.system_audio),
-                        ),
-                    ],
-                )
-                .kept_by(Keeper::Engine),
-            ],
+            sections: vec![Section::new(
+                None,
+                None,
+                vec![
+                    Row::other(
+                        "Camera",
+                        Some("The cameras paired computers can view."),
+                        RowKind::Media(MediaKind::Camera),
+                    ),
+                    Row::other("Microphone", None, RowKind::Media(MediaKind::Microphone)),
+                    Row::other(
+                        "System audio",
+                        Some("Your own speakers keep playing."),
+                        RowKind::Media(MediaKind::SystemAudio),
+                    ),
+                ],
+            )],
         },
         PageId::Recording => recording(),
         PageId::Power => power(),
     })
-}
-
-fn audio(source: &AudioSource) -> &'static str {
-    match source {
-        AudioSource::SystemDefault => "System default",
-        AudioSource::Off => "Off",
-        AudioSource::Device(_) => "Chosen device",
-    }
 }
 
 fn general() -> Page {
