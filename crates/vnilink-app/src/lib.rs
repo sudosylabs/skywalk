@@ -15,13 +15,15 @@
 //!
 //! Call blocking methods from background threads. The core owns a Tokio runtime;
 //! calling its blocking control methods from an async executor is unsupported.
-//! Persistent installations require a [`CredentialStore`] before opening the
-//! core. That adapter supplies the installation record; it is not itself the
+//! [`VnilinkCore::open_installation`] opens this computer's encrypted
+//! installation ([`installation`]) for a [`Channel`]; a persistent installation
+//! otherwise requires a [`CredentialStore`] before opening the core. That adapter supplies the installation record; it is not itself the
 //! platform credential store. Store records contain secrets and must never be
 //! logged or exposed to the UI.
 //!
-//! Media adapters remain available to Rust callers. Electron media transport and
-//! presentation are deliberately outside the current control-bridge work.
+//! Media adapters remain available to Rust callers. The workbench shows a
+//! remote desktop with `MacViewer` on macOS, and reads the key and hides the
+//! pointer through [`pressed_key_usage`] and [`hide_pointer`].
 
 mod audio;
 mod audio_native;
@@ -59,7 +61,13 @@ mod files;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod permissions;
+pub use permissions::{
+    os_permission_status, request_os_permission, OsPermission, OsPermissionStatus,
+};
 mod power;
+mod viewer_input;
+pub use viewer_input::{hide_pointer, pressed_key_usage};
 mod recording;
 #[cfg(windows)]
 mod windows;
@@ -90,12 +98,14 @@ pub use terminal::{
     FfiShell, FfiTerminalEvent, FfiTerminalPolicy, FfiTerminalSessionInfo, FfiTerminalShells,
     FfiTerminalSize, TerminalService,
 };
+pub mod installation;
 mod storage;
 mod types;
+pub use installation::Channel;
 #[cfg(target_os = "linux")]
 pub use linux::LinuxHost;
 #[cfg(target_os = "macos")]
-pub use macos::{MacFrame, MacHost, MacViewer};
+pub use macos::{main_display, MacFrame, MacHost, MacViewer, MainDisplay};
 pub use storage::{CredentialStore, FfiRelay, FfiRelayInput};
 #[cfg(windows)]
 pub use windows::WindowsHost;
@@ -125,6 +135,12 @@ use std::sync::Arc;
 use vnilink::{Core, CoreConfig, CustomRelay, Listen, RelaySettings};
 
 use error::map_error;
+
+/// An opened installation: its core, and how each native backend started.
+pub struct Opened {
+    pub core: VnilinkCore,
+    pub backends: Vec<FfiNativeBackend>,
+}
 
 /// Owned core for one installation. See the module docs for threading.
 pub struct VnilinkCore {
@@ -165,7 +181,7 @@ impl VnilinkCore {
     /// Temporary loopback-only fixture; never exposed through the desktop
     /// bridge. Paired computers use what it shares without anyone accepting
     /// them, as a test of services needs.
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     pub fn create_loopback_for_test() -> Result<Self, FfiError> {
         let core = Core::start(CoreConfig {
             listen: Listen::Loopback,
@@ -186,7 +202,7 @@ impl VnilinkCore {
     }
 
     /// Synthetic desktop for transport tests; never installs native input/capture hooks.
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     pub fn install_test_desktop(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>, FfiError> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Desktop(Arc<AtomicUsize>);
@@ -225,9 +241,42 @@ impl VnilinkCore {
         })
     }
 
+    /// Opens this computer's installation in `channel`, with the native
+    /// backends registered, file jobs driven and presence links kept, as the
+    /// application runs it. With `start_fresh`, an installation the store
+    /// refuses as unreadable is set aside and a new one opened, as its person
+    /// chose; any other failure leaves the installation as it is. Blocks: call
+    /// it from a background thread.
+    pub fn open_installation(channel: Channel, start_fresh: bool) -> Result<Opened, FfiError> {
+        let open = || {
+            let store = installation::EncryptedInstallationStore::open_production(channel)?;
+            // An engine that cannot write its log file still runs, with its recorder.
+            if vnilink_log::write_to(&store.log_folder()).is_err() {
+                tracing::warn!(target: vnilink::trace::STORAGE, "the engine log file could not be opened");
+            }
+            let screenshot_grant = store.screenshot_grant();
+            Self::open_persistent(Box::new(store)).map(|core| (core, screenshot_grant))
+        };
+        let (core, screenshot_grant) =
+            installation::open_or_start_fresh(start_fresh, open, || {
+                installation::start_fresh(channel)
+            })?;
+        let backends = core.initialize_native_backends(Some(screenshot_grant));
+        core.start_file_job_driver();
+        // Paired computers show as connected only while they are reachable.
+        core.set_presence_links(true)?;
+        Ok(Opened { core, backends })
+    }
+
+    /// The core itself, for callers in Rust: its typed API, events and
+    /// snapshot. Its blocking methods run on background threads.
+    pub fn core(&self) -> &Arc<Core> {
+        &self.inner
+    }
+
     /// Loopback core on an injected store. Relays stay disabled. Tests use this
     /// so a real adapter can be armed without binding a public endpoint.
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     pub fn open_persistent_direct(store: Box<dyn CredentialStore>) -> Result<Self, FfiError> {
         let core = Core::open_direct(
             Arc::new(storage::NativeStore(store.into())),
@@ -243,7 +292,7 @@ impl VnilinkCore {
     }
 
     /// How many times this core claimed endpoint close.
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     pub fn endpoint_close_count(&self) -> usize {
         self.inner.endpoint_close_count()
     }

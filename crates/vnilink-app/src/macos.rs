@@ -48,6 +48,18 @@ impl MacFrame {
             byte_count: self.picture.pixels().len() as u64,
         }
     }
+    /// The picture's size in pixels.
+    pub fn size(&self) -> (u16, u16) {
+        (self.picture.width(), self.picture.height())
+    }
+    /// Bytes from one row of the picture to the next; at least four per pixel.
+    pub fn stride(&self) -> usize {
+        self.picture.stride()
+    }
+    /// The picture's BGRA pixels, row after row.
+    pub fn pixels(&self) -> &[u8] {
+        self.picture.pixels()
+    }
     /// Topology display id attested by the encoded frame. Zero means
     /// unstamped: the viewer must fence pointer input, never guess.
     pub fn display_id(&self) -> u64 {
@@ -889,6 +901,23 @@ impl VnilinkCore {
         self.inner
             .enable_os_input()
             .map_err(crate::error::map_error)
+    }
+}
+
+pub use vnilink_macos::{main_display, MainDisplay};
+
+impl VnilinkCore {
+    /// Hosts `display` for paired computers, with the pointer sent apart so viewers draw it
+    /// themselves; see [`VnilinkCore::mac_host`]. Call only once Screen Recording is allowed.
+    pub fn host_display(&self, display: MainDisplay) -> Result<MacHost, FfiError> {
+        self.mac_host(
+            display.id,
+            display.width,
+            display.height,
+            display.pixel_width,
+            display.pixel_height,
+            true,
+        )
     }
 }
 

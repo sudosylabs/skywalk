@@ -640,7 +640,8 @@ pub struct SharingPolicyUpdate {
 }
 
 impl SharingPolicyUpdate {
-    pub(crate) fn apply(self, policy: &mut SharingPolicy) {
+    /// Changes `policy` as the update says, leaving the fields it omits.
+    pub fn apply(self, policy: &mut SharingPolicy) {
         if let Some(value) = self.view {
             policy.view = value;
         }

@@ -61,6 +61,17 @@ pub use snapshot::{screen_capture_allowed, MacSnapshot};
 mod tests;
 
 #[cfg(target_os = "macos")]
+mod viewer_input;
+#[cfg(target_os = "macos")]
+pub use viewer_input::{current_key_code, set_pointer_hidden};
+#[cfg(target_os = "macos")]
+mod permissions;
+#[cfg(target_os = "macos")]
+pub use permissions::{
+    main_display, permission_status, request_permission, MacPermission, MacPermissionStatus,
+    MainDisplay,
+};
+#[cfg(target_os = "macos")]
 mod power;
 #[cfg(target_os = "macos")]
 pub use power::MacPowerFactory;

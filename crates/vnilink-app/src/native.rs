@@ -134,7 +134,7 @@ impl VnilinkCore {
             Err(map_error(vnilink::Error::Unsupported("screen snapshot")))
         }
     }
-    /// OS consent is handled by Electron, and this path must never open an OS prompt.
+    /// The application asks for OS consent itself; this path never opens an OS prompt.
     pub fn enable_native_input_without_prompt(&self) -> Result<(), FfiError> {
         self.inner
             .enable_os_input_without_prompt()
