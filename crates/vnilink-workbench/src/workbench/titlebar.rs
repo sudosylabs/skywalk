@@ -12,9 +12,9 @@
 //! between tabs and Enter opens one, as gpui-base's tab list provides.
 
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    WindowControlArea,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowControlArea,
     base::{Button, Tab, Tabs},
     div,
     prelude::FluentBuilder as _,
@@ -26,21 +26,33 @@ use crate::{
     platform::Platform,
     theme::{Theme, inset_ring, size, space, text},
     ui::presence_dot,
-    workbench::tabs::{TabService, TabsChanged},
+    workbench::{
+        quick_open::QuickOpen,
+        tabs::{TabService, TabsChanged},
+    },
 };
 
 pub struct Titlebar {
     tabs: Entity<TabService>,
+    search: Entity<QuickOpen>,
     _tabs_changed: Subscription,
 }
 
 impl Titlebar {
-    pub fn new(tabs: Entity<TabService>, cx: &mut Context<Self>) -> Self {
+    pub fn new(tabs: Entity<TabService>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
+        let search = cx.new(|cx| QuickOpen::new(tabs.downgrade(), window, cx));
         Self {
             tabs,
+            search,
             _tabs_changed: subscription,
         }
+    }
+
+    /// Opens the search field with `query` in it.
+    pub fn search(&self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.open(query, window, cx));
     }
 
     fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -150,30 +162,6 @@ impl Titlebar {
             .children(items)
     }
 
-    fn search(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
-        let colors = &theme.colors;
-        // Searching and connecting by name or invitation is not built yet; the field is drawn so
-        // the titlebar has its final shape.
-        div()
-            .id("search")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S2)
-            .w(size::SEARCH)
-            .h(size::CONTROL)
-            .px(space::S2H)
-            .rounded(theme.radius.md)
-            .bg(colors.field)
-            .shadow(vec![inset_ring(colors.line_strong, px(1.))])
-            .text_size(text::CONTROL)
-            .text_color(colors.text_faint)
-            .child(Icon::Search.render(size::ICON_TAB, colors.text_faint))
-            .child("Search or connect")
-    }
-
     fn window_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let colors = theme.colors.clone();
@@ -259,7 +247,7 @@ impl Render for Titlebar {
             })
             .child(self.tab_strip(cx))
             .child(div().flex_1().min_w(space::S6))
-            .child(self.search(cx))
+            .child(self.search.clone())
             .when(platform.draws_window_controls(), |bar| {
                 bar.child(self.window_controls(window, cx))
             })

@@ -110,10 +110,21 @@ impl TextField {
         }
     }
 
-    /// Empties the field, even while the person is typing in it.
-    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts the keyboard in the field.
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Puts `text` in the field, even while the person is typing in it.
+    pub fn replace(
+        &mut self,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.into();
         self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+            .update(cx, |input, cx| input.set_value(text, window, cx));
     }
 
     /// Shows `placeholder` while the field is empty.

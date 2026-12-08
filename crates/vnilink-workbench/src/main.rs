@@ -23,6 +23,7 @@
 //!   `host-ended`, `host-permission` or `lost` (see `desktop::Phase::sample`). Give a
 //!   `--devices` sample with it. A live tab can show a part that waits for a person after a
 //!   colon: `live:details`, `live:more`, `live:confirm` or `live:notice`.
+//! - `--search <text>`: the titlebar's search open with `text` typed in it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.
 //! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
@@ -49,13 +50,14 @@ use vnilink_workbench::{
     platform::Platform,
     settings::Settings,
     theme::{Scheme, Theme},
-    workbench::{CloseTab, KEY_CONTEXT, Quit, Workbench, remote::RemoteTab, tabs},
+    workbench::{CloseTab, KEY_CONTEXT, Quit, Search, Workbench, remote::RemoteTab, tabs},
 };
 
 struct Options {
     sample: Option<Sample>,
     pairing: Option<pairing::Sample>,
     remote: Option<(Phase, Option<String>)>,
+    search: Option<String>,
     page: PageId,
     scheme: Option<Scheme>,
     user_data: Option<PathBuf>,
@@ -67,6 +69,7 @@ impl Options {
         let mut options = Self {
             sample: None,
             pairing: None,
+            search: None,
             remote: None,
             page: PageId::Devices,
             scheme: None,
@@ -105,6 +108,7 @@ impl Options {
                         .ok_or_else(|| format!("No remote state is called {name}"))?;
                     options.remote = Some((phase, part));
                 }
+                "--search" => options.search = Some(value()?),
                 "--page" => {
                     let name = value()?;
                     options.page =
@@ -223,12 +227,13 @@ fn main() {
                 Scheme::for_setting(theme, cx.window_appearance())
             });
             cx.set_global(Theme::new(scheme, platform));
-            let (close_tab, quit) = match platform {
-                Platform::MacOs => ("cmd-w", "cmd-q"),
-                Platform::Windows | Platform::Linux => ("ctrl-w", "ctrl-q"),
+            let (close_tab, quit, search) = match platform {
+                Platform::MacOs => ("cmd-w", "cmd-q", "cmd-k"),
+                Platform::Windows | Platform::Linux => ("ctrl-w", "ctrl-q", "ctrl-k"),
             };
             cx.bind_keys([
                 KeyBinding::new(close_tab, CloseTab, Some(KEY_CONTEXT)),
+                KeyBinding::new(search, Search, Some(KEY_CONTEXT)),
                 KeyBinding::new(quit, Quit, None),
                 KeyBinding::new("escape", Dismiss, Some(sheet::KEY_CONTEXT)),
                 KeyBinding::new("enter", Submit, Some(sheet::KEY_CONTEXT)),
@@ -237,6 +242,7 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let page = options.page;
             let remote = options.remote.clone();
+            let search = options.search.clone();
             let follow_system = options.scheme.is_none();
             let opened = cx.open_window(
                 WindowOptions {
@@ -265,6 +271,13 @@ fn main() {
                     let workbench = cx.new(|cx| Workbench::new(page, window, cx));
                     if let Some((phase, part)) = remote {
                         open_remote_sample(&workbench, phase, part, window, cx);
+                    }
+                    if let Some(query) = search {
+                        let workbench = workbench.clone();
+                        window.defer(cx, move |window, cx| {
+                            workbench
+                                .update(cx, |workbench, cx| workbench.search(&query, window, cx))
+                        });
                     }
                     workbench
                 },

@@ -426,7 +426,7 @@ impl SettingsPage {
         };
         match super::relay_to_add(&text, &kept.relays) {
             Ok(relay) => {
-                field.update(cx, |field, cx| field.clear(window, cx));
+                field.update(cx, |field, cx| field.replace("", window, cx));
                 self.save_kept(section, move |kept| kept.relays.push(relay), cx);
             }
             Err(refusal) => {

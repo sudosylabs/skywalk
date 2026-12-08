@@ -51,8 +51,30 @@ use crate::{
     },
     theme::Theme,
     ui::Tone,
-    workbench::tabs::TabItem,
+    workbench::tabs::{TabItem, TabService},
 };
+
+/// Shows `device`'s remote desktop: its tab when one is open, else a new one.
+pub fn show(tabs: &Entity<TabService>, device: Device, window: &mut Window, cx: &mut App) {
+    let existing = tabs
+        .read(cx)
+        .tabs()
+        .iter()
+        .find(|tab| {
+            tab.view()
+                .downcast::<RemoteTab>()
+                .is_ok_and(|remote| remote.read(cx).device_id() == &device.id)
+        })
+        .map(|tab| tab.id());
+    match existing {
+        Some(id) => tabs.update(cx, |tabs, cx| tabs.select(id, window, cx)),
+        None => {
+            crate::workbench::tabs::open_new(tabs, window, cx, |window, cx| {
+                RemoteTab::new(device, window, cx)
+            });
+        }
+    }
+}
 
 /// How often the decoder is asked for a newer picture.
 const FRAME_CHECK: Duration = Duration::from_millis(4);

@@ -22,7 +22,7 @@ use crate::{
     pairing::Pairing,
     theme::{Theme, inset_ring, size, space, text},
     ui::{ButtonKind, Segmented, TextButton, presence_dot, vertical_divider},
-    workbench::{remote::RemoteTab, tabs::TabService},
+    workbench::tabs::TabService,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,25 +67,7 @@ impl DevicesPage {
         let Some(tabs) = self.tabs.upgrade() else {
             return;
         };
-        let device = device.clone();
-        let existing = tabs
-            .read(cx)
-            .tabs()
-            .iter()
-            .find(|tab| {
-                tab.view()
-                    .downcast::<RemoteTab>()
-                    .is_ok_and(|remote| remote.read(cx).device_id() == &device.id)
-            })
-            .map(|tab| tab.id());
-        match existing {
-            Some(id) => tabs.update(cx, |tabs, cx| tabs.select(id, window, cx)),
-            None => {
-                crate::workbench::tabs::open_new(&tabs, window, cx, |window, cx| {
-                    RemoteTab::new(device, window, cx)
-                });
-            }
-        }
+        crate::workbench::remote::show(&tabs, device.clone(), window, cx);
     }
 
     fn header(&self, devices: &Devices, cx: &mut Context<Self>) -> impl IntoElement {
