@@ -29,28 +29,29 @@
 //! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
 //!   the product's own; give an empty folder to start from the defaults.
 //! - `--quit-after <seconds>`: quit on its own, for automated checks.
+//!
+//! A `.vnl` invitation named without an option is opened for pairing, as the system does when
+//! one is opened from a file manager.
 
 use std::{path::PathBuf, time::Duration};
 
-use gpui_kit::{
-    App, AppContext as _, Bounds, Entity, KeyBinding, Window, WindowBounds, WindowOptions, px, size,
-};
+use futures::{StreamExt as _, channel::mpsc};
+
+use gpui_kit::{App, AppContext as _, Entity, Window};
 use vnilink_app::Channel;
 use vnilink_workbench::{
+    app,
     computers::{Devices, Sample},
     desktop::Phase,
     engine::Engine,
     home::pages::PageId,
     icons::Assets,
-    pairing::{
-        self, Pairing,
-        sheet::{self, Dismiss, Submit},
-    },
+    pairing::{self, Pairing},
     permissions::Permissions,
     platform::Platform,
     settings::Settings,
     theme::{Scheme, Theme},
-    workbench::{CloseTab, KEY_CONTEXT, Quit, Search, Workbench, remote::RemoteTab, tabs},
+    workbench::{Workbench, remote::RemoteTab, tabs},
 };
 
 struct Options {
@@ -58,6 +59,8 @@ struct Options {
     pairing: Option<pairing::Sample>,
     remote: Option<(Phase, Option<String>)>,
     search: Option<String>,
+    /// An invitation named on the command line, as a file association does.
+    invitation: Option<String>,
     page: PageId,
     scheme: Option<Scheme>,
     user_data: Option<PathBuf>,
@@ -70,6 +73,7 @@ impl Options {
             sample: None,
             pairing: None,
             search: None,
+            invitation: None,
             remote: None,
             page: PageId::Devices,
             scheme: None,
@@ -131,6 +135,9 @@ impl Options {
                             .map_err(|_| format!("{seconds} is not a number of seconds"))?,
                     );
                 }
+                other if !other.starts_with('-') && app::invitation_path(other).is_some() => {
+                    options.invitation = Some(other.to_owned());
+                }
                 other => return Err(format!("Unknown option {other}")),
             }
         }
@@ -174,16 +181,6 @@ fn open_remote_sample(
     }
 }
 
-/// Draws with the scheme the Theme setting chooses for the window's appearance.
-fn follow_theme_setting(window: &mut Window, cx: &mut App) {
-    let theme = Settings::global(cx).read(cx).get().appearance.theme;
-    let scheme = Scheme::for_setting(theme, window.appearance());
-    if Theme::get(cx).scheme != scheme {
-        cx.set_global(Theme::new(scheme, Platform::CURRENT));
-        window.refresh();
-    }
-}
-
 fn main() {
     vnilink_log::install();
     let channel = Channel::of_this_build();
@@ -196,108 +193,85 @@ fn main() {
             std::process::exit(2);
         }
     };
-    gpui_kit::application()
-        .with_assets(Assets)
-        .run(move |cx: &mut App| {
-            gpui_kit::init(cx);
-            let platform = Platform::CURRENT;
-            let settings = cx.new(|_| Settings::load(settings_path));
-            Settings::set_global(settings.clone(), cx);
-            let engine = match options.sample {
-                Some(sample) => cx.new(|_| Engine::sample(sample)),
-                None => cx.new(|cx| Engine::open(channel, cx)),
-            };
-            Engine::set_global(engine, cx);
-            let permissions = match options.sample {
-                Some(_) => cx.new(|_| Permissions::sample()),
-                None => cx.new(Permissions::watch),
-            };
-            Permissions::set_global(permissions, cx);
-            #[cfg(target_os = "macos")]
-            if options.sample.is_none() {
-                vnilink_workbench::hosting::Hosting::start(cx);
-            }
-            let pairing = cx.new(Pairing::new);
-            if let Some(sample) = options.pairing {
-                pairing.update(cx, |pairing, cx| pairing.show_sample(sample, cx));
-            }
-            Pairing::set_global(pairing, cx);
-            let scheme = options.scheme.unwrap_or_else(|| {
-                let theme = settings.read(cx).get().appearance.theme;
-                Scheme::for_setting(theme, cx.window_appearance())
-            });
-            cx.set_global(Theme::new(scheme, platform));
-            let (close_tab, quit, search) = match platform {
-                Platform::MacOs => ("cmd-w", "cmd-q", "cmd-k"),
-                Platform::Windows | Platform::Linux => ("ctrl-w", "ctrl-q", "ctrl-k"),
-            };
-            cx.bind_keys([
-                KeyBinding::new(close_tab, CloseTab, Some(KEY_CONTEXT)),
-                KeyBinding::new(search, Search, Some(KEY_CONTEXT)),
-                KeyBinding::new(quit, Quit, None),
-                KeyBinding::new("escape", Dismiss, Some(sheet::KEY_CONTEXT)),
-                KeyBinding::new("enter", Submit, Some(sheet::KEY_CONTEXT)),
-            ]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-            let page = options.page;
-            let remote = options.remote.clone();
-            let search = options.search.clone();
-            let follow_system = options.scheme.is_none();
-            let opened = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(760.), px(480.))),
-                    titlebar: Some(platform.titlebar()),
-                    window_decorations: platform.decorations(),
-                    app_id: Some(env!("VNILINK_APP_ID").into()),
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    if follow_system {
-                        window
-                            .observe_window_appearance(follow_theme_setting)
-                            .detach();
-                        window
-                            .observe(&settings, cx, |_, window, cx| {
-                                follow_theme_setting(window, cx)
-                            })
-                            .detach();
-                    }
-                    window.on_window_should_close(cx, |_, cx| {
-                        cx.quit();
-                        true
-                    });
-                    let workbench = cx.new(|cx| Workbench::new(page, window, cx));
-                    if let Some((phase, part)) = remote {
-                        open_remote_sample(&workbench, phase, part, window, cx);
-                    }
-                    if let Some(query) = search {
-                        let workbench = workbench.clone();
-                        window.defer(cx, move |window, cx| {
-                            workbench
-                                .update(cx, |workbench, cx| workbench.search(&query, window, cx))
-                        });
-                    }
-                    workbench
-                },
-            );
-            cx.spawn(async move |cx| {
-                if let Err(error) = opened.await {
-                    eprintln!("The VniLink window could not open: {error:#}");
-                    cx.update(|cx| cx.quit());
+    // The system hands VniLink the invitations it opens, at launch or later; they are opened
+    // once the application is.
+    let (send_invitations, opened_invitations) = mpsc::unbounded::<Vec<String>>();
+    let mut opened_invitations = Some(opened_invitations);
+    let application = gpui_kit::application().with_assets(Assets);
+    application
+        .on_open_urls(move |urls| {
+            send_invitations.unbounded_send(urls).ok();
+        })
+        .on_reopen(app::reopen);
+    application.run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        let platform = Platform::CURRENT;
+        let settings = cx.new(|_| Settings::load(settings_path));
+        Settings::set_global(settings.clone(), cx);
+        let engine = match options.sample {
+            Some(sample) => cx.new(|_| Engine::sample(sample)),
+            None => cx.new(|cx| Engine::open(channel, cx)),
+        };
+        Engine::set_global(engine, cx);
+        let permissions = match options.sample {
+            Some(_) => cx.new(|_| Permissions::sample()),
+            None => cx.new(Permissions::watch),
+        };
+        Permissions::set_global(permissions, cx);
+        #[cfg(target_os = "macos")]
+        if options.sample.is_none() {
+            vnilink_workbench::hosting::Hosting::start(cx);
+        }
+        let pairing = cx.new(Pairing::new);
+        if let Some(sample) = options.pairing {
+            pairing.update(cx, |pairing, cx| pairing.show_sample(sample, cx));
+        }
+        Pairing::set_global(pairing, cx);
+        let scheme = options.scheme.unwrap_or_else(|| {
+            let theme = settings.read(cx).get().appearance.theme;
+            Scheme::for_setting(theme, cx.window_appearance())
+        });
+        cx.set_global(Theme::new(scheme, platform));
+        app::init(options.scheme.is_none(), cx);
+        let remote = options.remote.clone();
+        let search = options.search.clone();
+        app::open_window(
+            options.page,
+            move |workbench, window, cx| {
+                if let Some((phase, part)) = remote {
+                    open_remote_sample(workbench, phase, part, window, cx);
                 }
+                if let Some(query) = search {
+                    let workbench = workbench.clone();
+                    window.defer(cx, move |window, cx| {
+                        workbench.update(cx, |workbench, cx| workbench.search(&query, window, cx))
+                    });
+                }
+            },
+            cx,
+        );
+        if let Some(invitation) = options.invitation.clone() {
+            app::open_invitations(vec![invitation], cx);
+        }
+        let opened_invitations = opened_invitations.take();
+        cx.spawn(async move |cx| {
+            let Some(mut opened) = opened_invitations else {
+                return;
+            };
+            while let Some(urls) = opened.next().await {
+                cx.update(|cx| app::open_invitations(urls, cx));
+            }
+        })
+        .detach();
+        if let Some(seconds) = options.quit_after {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(seconds))
+                    .await;
+                cx.update(|cx| cx.quit());
             })
             .detach();
-            if let Some(seconds) = options.quit_after {
-                cx.spawn(async move |cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_secs(seconds))
-                        .await;
-                    cx.update(|cx| cx.quit());
-                })
-                .detach();
-            }
-            cx.activate(true);
-        });
+        }
+        cx.activate(true);
+    });
 }

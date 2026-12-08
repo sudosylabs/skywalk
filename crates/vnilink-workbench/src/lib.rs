@@ -29,6 +29,7 @@
 #[cfg(test)]
 extern crate gpui_kit as gpui;
 
+pub mod app;
 pub mod computers;
 pub mod desktop;
 pub mod diagnostics;

@@ -488,13 +488,19 @@ fn audio(source: &AudioSource) -> &'static str {
 }
 
 fn general() -> Page {
-    let accept_help = match Platform::CURRENT {
-        Platform::MacOs => {
-            "When off, connected computers are disconnected. The menu bar icon has the same switch."
-        }
-        Platform::Windows | Platform::Linux => {
-            "When off, connected computers are disconnected. The tray icon has the same switch."
-        }
+    let keep_running = match Platform::CURRENT {
+        Platform::MacOs => Row::switch(
+            "Keep running when the window is closed",
+            Some(
+                "VniLink stays in the Dock, so paired computers can still connect. Click its icon to open the window again.",
+            ),
+            |settings| settings.general.run_in_background,
+            |settings, on| settings.general.run_in_background = on,
+        ),
+        Platform::Windows | Platform::Linux => Row::unavailable(
+            "Keep running when the window is closed",
+            Some("The GPUI workbench has no tray icon yet, so closing its window quits it."),
+        ),
     };
     Page {
         description: "How VniLink starts, looks and stays reachable.",
@@ -523,7 +529,7 @@ fn general() -> Page {
                 vec![
                     Row::switch(
                         "Accept connections from paired computers",
-                        Some(accept_help),
+                        Some("When off, connected computers are disconnected."),
                         |settings| settings.general.accept_connections,
                         |settings, on| settings.general.accept_connections = on,
                     ),
@@ -531,10 +537,7 @@ fn general() -> Page {
                         "Start when you sign in",
                         Some("The GPUI workbench cannot start at sign-in yet."),
                     ),
-                    Row::unavailable(
-                        "Keep running when the window is closed",
-                        Some("The GPUI workbench has no tray icon yet."),
-                    ),
+                    keep_running,
                 ],
             ),
             Section::new(

@@ -197,7 +197,10 @@ pub struct Pairing {
     flow: u64,
     work: Option<Task<()>>,
     clock: Option<Task<()>>,
+    /// An invitation opened before the installation was, opened once it is.
+    waiting: Option<PathBuf>,
     _engine: Subscription,
+    _engine_opened: Subscription,
 }
 
 struct GlobalPairing(Entity<Pairing>);
@@ -209,6 +212,13 @@ impl Pairing {
         let engine = cx.subscribe(&Engine::global(cx), |pairing, _, event, cx| {
             pairing.engine_event(event, cx)
         });
+        let opened = cx.observe(&Engine::global(cx), |pairing, engine, cx| {
+            if !engine.read(cx).is_opening()
+                && let Some(path) = pairing.waiting.take()
+            {
+                pairing.open_invitation(path, cx);
+            }
+        });
         Self {
             step: Step::Choosing,
             invitation: None,
@@ -219,7 +229,9 @@ impl Pairing {
             flow: 0,
             work: None,
             clock: None,
+            waiting: None,
             _engine: engine,
+            _engine_opened: opened,
         }
     }
 
@@ -315,6 +327,7 @@ impl Pairing {
     fn restart(&mut self, step: Step) {
         self.flow += 1;
         self.work = None;
+        self.waiting = None;
         self.busy = false;
         self.problem = None;
         self.preview = None;
@@ -449,7 +462,16 @@ impl Pairing {
     /// Opens the invitation at `path`, which another computer saved.
     pub fn open_invitation(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.shown = true;
-        let Some(core) = Engine::global(cx).read(cx).core() else {
+        let engine = Engine::global(cx).read(cx);
+        if engine.is_opening() {
+            // Opened from the system as VniLink starts: read once the installation is open.
+            self.restart(Step::Choosing);
+            self.busy = true;
+            self.waiting = Some(path);
+            cx.notify();
+            return;
+        }
+        let Some(core) = engine.core() else {
             self.problem = Some(Problem::Failed);
             cx.notify();
             return;

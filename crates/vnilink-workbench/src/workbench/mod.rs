@@ -27,13 +27,17 @@ use self::{
     titlebar::Titlebar,
 };
 use crate::{
+    app::{
+        ExportDiagnostics, Minimize, OpenInvitation, OpenLogsFolder, OpenSettings, PairComputer,
+        ToggleFullScreen, Zoom,
+    },
     engine::{Engine, EngineEvent},
     home::{Home, pages::PageId},
     pairing::{Pairing, sheet::PairingSheet},
     theme::Theme,
 };
 
-actions!(workbench, [CloseTab, Quit, Search]);
+actions!(workbench, [CloseTab, Search]);
 
 /// The key context the workbench's bindings apply in.
 pub const KEY_CONTEXT: &str = "Workbench";
@@ -150,6 +154,20 @@ impl Workbench {
         .detach();
     }
 
+    /// Shows `page` of Home, selecting its tab.
+    fn show_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        let home = self.tabs.read(cx).tabs().iter().find_map(|tab| {
+            tab.view()
+                .downcast::<Home>()
+                .ok()
+                .map(|home| (tab.id(), home))
+        });
+        if let Some((id, home)) = home {
+            self.tabs.update(cx, |tabs, cx| tabs.select(id, window, cx));
+            home.update(cx, |home, cx| home.show(page, cx));
+        }
+    }
+
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.tabs.read(cx).active().map(|tab| tab.id()) else {
             return;
@@ -170,6 +188,22 @@ impl Render for Workbench {
             .relative()
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.show_page(PageId::General, window, cx)
+            }))
+            .on_action(cx.listener(|_, _: &PairComputer, _, cx| {
+                Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))
+            }))
+            .on_action(cx.listener(|_, _: &OpenInvitation, _, cx| {
+                Pairing::global(cx).update(cx, |pairing, cx| pairing.choose_invitation(cx))
+            }))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .on_action(|_: &ExportDiagnostics, window, cx| crate::diagnostics::export(window, cx))
+            .on_action(|_: &OpenLogsFolder, window, cx| {
+                crate::diagnostics::open_logs_folder(window, cx)
+            })
             .on_action(cx.listener(|this, _: &Search, window, cx| this.search("", window, cx)))
             .flex()
             .flex_col()

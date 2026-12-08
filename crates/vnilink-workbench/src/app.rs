@@ -1,0 +1,358 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! The application around its window: the commands it offers, their shortcuts and the menu
+//! bar that lists them, opening the window and opening it again, and invitations the system
+//! hands to VniLink.
+//!
+//! Commands that act on the window ([`OpenSettings`], [`PairComputer`], [`Minimize`] and the
+//! like) are handled by the [`Workbench`] they reach; those of the whole application
+//! ([`Quit`], [`Hide`]) here. The menu bar names each command once and shows the shortcut
+//! bound to it.
+//!
+//! On macOS, closing the window leaves VniLink running when the General setting says so, as a
+//! Mac app does: it stays in the Dock, paired computers can still connect, and clicking its
+//! icon opens the window again ([`reopen`]). Windows and Linux have no tray icon to come back
+//! from yet, so closing the window there quits.
+//!
+//! An invitation file opened from the system (a `.vnl` double-clicked in Finder, dropped on
+//! the Dock icon, or named on the command line) opens the window if it is closed and starts
+//! pairing with it ([`open_invitations`]).
+
+use std::path::PathBuf;
+
+use gpui_kit::{
+    App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, OsAction,
+    SystemMenuType, Window, WindowBounds, WindowOptions, actions,
+    base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
+    px, size,
+};
+
+use crate::{
+    home::pages::PageId,
+    pairing::{
+        Pairing,
+        sheet::{self, Dismiss, Submit},
+    },
+    platform::Platform,
+    settings::Settings,
+    theme::{Scheme, Theme},
+    workbench::{CloseTab, KEY_CONTEXT, Search, Workbench},
+};
+
+actions!(
+    vnilink,
+    [
+        /// Quits VniLink.
+        Quit,
+        /// Hides VniLink's window (macOS).
+        Hide,
+        /// Hides every other application's windows (macOS).
+        HideOthers,
+        /// Shows every application's windows again (macOS).
+        ShowAll,
+        /// Shows the General settings page.
+        OpenSettings,
+        /// Starts pairing with another computer.
+        PairComputer,
+        /// Chooses an invitation file to pair with.
+        OpenInvitation,
+        Minimize,
+        Zoom,
+        ToggleFullScreen,
+        /// Saves what explains a problem, to send with a report.
+        ExportDiagnostics,
+        OpenLogsFolder,
+    ]
+);
+
+/// How the window is opened, the same each time it is.
+#[derive(Clone, Copy)]
+struct WindowSetup {
+    /// Whether the window follows the Theme setting and the system's appearance; a scheme
+    /// chosen on the command line stays.
+    follows_theme: bool,
+}
+
+impl Global for WindowSetup {}
+
+/// Binds the shortcuts, sets the menu bar and handles the application's own commands.
+/// `follows_theme` is kept for each window opened.
+pub fn init(follows_theme: bool, cx: &mut App) {
+    cx.set_global(WindowSetup { follows_theme });
+    cx.bind_keys(key_bindings(Platform::CURRENT));
+    cx.set_menus(menus());
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+}
+
+fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
+    let mac = platform == Platform::MacOs;
+    let [quit, close_tab, search, open_invitation, settings] = match mac {
+        true => ["cmd-q", "cmd-w", "cmd-k", "cmd-o", "cmd-,"],
+        false => ["ctrl-q", "ctrl-w", "ctrl-k", "ctrl-o", "ctrl-,"],
+    };
+    let mut bindings = vec![
+        KeyBinding::new(quit, Quit, None),
+        KeyBinding::new(close_tab, CloseTab, Some(KEY_CONTEXT)),
+        KeyBinding::new(search, Search, Some(KEY_CONTEXT)),
+        KeyBinding::new(open_invitation, OpenInvitation, Some(KEY_CONTEXT)),
+        KeyBinding::new(settings, OpenSettings, Some(KEY_CONTEXT)),
+        KeyBinding::new("escape", Dismiss, Some(sheet::KEY_CONTEXT)),
+        KeyBinding::new("enter", Submit, Some(sheet::KEY_CONTEXT)),
+    ];
+    if mac {
+        bindings.extend([
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+            KeyBinding::new("cmd-m", Minimize, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, Some(KEY_CONTEXT)),
+        ]);
+    } else {
+        bindings.push(KeyBinding::new("f11", ToggleFullScreen, Some(KEY_CONTEXT)));
+    }
+    bindings
+}
+
+/// The menu bar. macOS shows it; elsewhere the window's own controls stand in.
+fn menus() -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "VniLink".into(),
+            items: vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Hide VniLink", Hide),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action("Quit VniLink", Quit),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("Pair a Computer…", PairComputer),
+                MenuItem::action("Open Invitation…", OpenInvitation),
+                MenuItem::separator(),
+                MenuItem::action("Close Tab", CloseTab),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Search or Connect…", Search),
+                MenuItem::separator(),
+                MenuItem::action("Toggle Full Screen", ToggleFullScreen),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", Zoom),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Export Diagnostics…", ExportDiagnostics),
+                MenuItem::action("Open Logs Folder", OpenLogsFolder),
+            ],
+            disabled: false,
+        },
+    ]
+}
+
+/// Opens the window on Home's `page`; `opened` runs with its workbench once it is.
+pub fn open_window(
+    page: PageId,
+    opened: impl FnOnce(&Entity<Workbench>, &mut Window, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let platform = Platform::CURRENT;
+    let follows_theme = cx.global::<WindowSetup>().follows_theme;
+    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    let window = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(760.), px(480.))),
+            titlebar: Some(platform.titlebar()),
+            window_decorations: platform.decorations(),
+            app_id: Some(env!("VNILINK_APP_ID").into()),
+            ..Default::default()
+        },
+        move |window, cx| {
+            if follows_theme {
+                window
+                    .observe_window_appearance(follow_theme_setting)
+                    .detach();
+                window
+                    .observe(&Settings::global(cx), cx, |_, window, cx| {
+                        follow_theme_setting(window, cx)
+                    })
+                    .detach();
+            }
+            window.on_window_should_close(cx, |_, cx| {
+                if !keeps_running(cx) {
+                    cx.quit();
+                }
+                true
+            });
+            let workbench = cx.new(|cx| Workbench::new(page, window, cx));
+            opened(&workbench, window, cx);
+            workbench
+        },
+    );
+    cx.spawn(async move |cx| {
+        if let Err(error) = window.await {
+            tracing::error!(target: "vnilink::workbench", %error, "the window could not open");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+/// Whether VniLink keeps running once its window is closed.
+fn keeps_running(cx: &App) -> bool {
+    Platform::CURRENT == Platform::MacOs
+        && Settings::global(cx)
+            .read(cx)
+            .get()
+            .general
+            .run_in_background
+}
+
+/// Opens the window again when VniLink is opened while it runs without one, as clicking its
+/// Dock icon does.
+pub fn reopen(cx: &mut App) {
+    if cx.windows().is_empty() {
+        open_window(PageId::Devices, |_, _, _| {}, cx);
+    }
+}
+
+/// Pairs with the invitation files `urls` name, opening the window first if it is closed.
+/// Anything else, such as a web address, is left. Only one invitation is open at a time, so
+/// the last wins.
+pub fn open_invitations(urls: Vec<String>, cx: &mut App) {
+    let Some(path) = urls.iter().rev().find_map(|url| invitation_path(url)) else {
+        return;
+    };
+    if cx.windows().is_empty() {
+        open_window(PageId::Devices, |_, _, _| {}, cx);
+    }
+    Pairing::global(cx).update(cx, |pairing, cx| pairing.open_invitation(path, cx));
+    cx.activate(true);
+}
+
+/// The invitation file `url` names: a `file:` URL or a path, ending in `.vnl`.
+pub fn invitation_path(url: &str) -> Option<PathBuf> {
+    let path = match url.strip_prefix("file://") {
+        Some(path) => PathBuf::from(percent_decoded(path)?),
+        None => PathBuf::from(url),
+    };
+    let invitation = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vnl"));
+    invitation.then_some(path)
+}
+
+/// `text` with each `%XX` escape replaced by its byte; `None` when that is not UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = (bytes[index] == b'%')
+            .then(|| bytes.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// Draws with the scheme the Theme setting chooses for the window's appearance.
+fn follow_theme_setting(window: &mut Window, cx: &mut App) {
+    let theme = Settings::global(cx).read(cx).get().appearance.theme;
+    let scheme = Scheme::for_setting(theme, window.appearance());
+    if Theme::get(cx).scheme != scheme {
+        cx.set_global(Theme::new(scheme, Platform::CURRENT));
+        window.refresh();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invitation_is_a_vnl_file_named_by_url_or_path() {
+        assert_eq!(
+            invitation_path("file:///Users/Shared/Studio%20Mac.vnl"),
+            Some(PathBuf::from("/Users/Shared/Studio Mac.vnl"))
+        );
+        assert_eq!(
+            invitation_path("/tmp/Build box.VNL"),
+            Some(PathBuf::from("/tmp/Build box.VNL"))
+        );
+        assert_eq!(invitation_path("https://example.com/a.vnl.txt"), None);
+        assert_eq!(invitation_path("file:///Users/Shared/notes.txt"), None);
+    }
+
+    #[test]
+    fn each_command_has_one_shortcut_on_each_system() {
+        for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            let bindings = key_bindings(platform);
+            let mut keys: Vec<String> = bindings
+                .iter()
+                .map(|binding| {
+                    format!(
+                        "{:?} {:?}",
+                        binding.keystrokes(),
+                        binding.predicate().map(|predicate| predicate.to_string())
+                    )
+                })
+                .collect();
+            let count = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), count, "{platform:?} binds a key twice");
+        }
+    }
+}
