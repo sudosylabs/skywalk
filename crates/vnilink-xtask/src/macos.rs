@@ -458,7 +458,10 @@ fn link_applications(folder: &Path) -> Result<(), Error> {
     return std::os::unix::fs::symlink("/Applications", folder.join("Applications"))
         .map_err(|source| Error::io(folder, source));
     #[cfg(not(unix))]
-    Err(Error::Unsupported("A disk image is made on macOS."))
+    {
+        let _ = folder;
+        Err(Error::Unsupported("A disk image is made on macOS."))
+    }
 }
 
 fn notarize(image: &Path, profile: &str) -> Result<(), Error> {
