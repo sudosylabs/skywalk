@@ -35,8 +35,8 @@
 //! ([`wait_for`]). Performance suites write a [`bench::Report`] and compare
 //! it with the previous run on this computer.
 //!
-//! Run them with `node build/run.ts test:service <service…>` and
-//! `node build/run.ts bench:service <service…>`.
+//! Run them with `cargo test -p vnilink-testkit --test <service>` and
+//! `cargo bench -p vnilink-testkit --bench <service>`.
 
 pub mod audio;
 pub mod bench;

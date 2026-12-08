@@ -7,37 +7,30 @@ libde265 1.1.3: LGPL version 3; see libde265-lgpl.txt and libde265-gpl.txt.
 Rust wrappers shiguredo_libvpx and shiguredo_aom 2026.1.0: Apache 2.0.
 NVIDIA Video Codec SDK header nvEncodeAPI.h 12.1: MIT; see nvenc.txt.
 
-libde265 is linked into the native module. Its exact library source and the
-corresponding application source needed to rebuild that module are included
-in relink/source. You may modify/relink libde265 and reverse engineer this
-combined module for debugging those modifications. Other third-party notices
-and terms continue to apply to their respective components.
+libde265 is linked into the VniLink executable. Its exact library source and
+the corresponding application source needed to rebuild that executable are
+included in relink/source. You may modify/relink libde265 and reverse engineer
+this combined executable for debugging those modifications. Other third-party
+notices and terms continue to apply to their respective components.
 
 To replace the decoder:
 1. Modify relink/source/vendor/hevc/libde265-1.1.3.
 2. From relink/source, run:
-   cargo build --locked --target-dir target/relink -p vnilink-node
-3. Close VniLink and replace native/vnilink.node with the resulting library:
-   macOS: target/relink/debug/libvnilink_node.dylib
-   Linux: target/relink/debug/libvnilink_node.so
-   Windows: build with --target x86_64-pc-windows-gnu and use
-            target/relink/x86_64-pc-windows-gnu/debug/vnilink_node.dll
-   Keep the destination filename vnilink.node.
-   In an assembled macOS app, the module is at
-   VniLink.app/Contents/Resources/app.asar.unpacked/native/vnilink.node.
-   On Windows/Linux it is at resources/app.asar.unpacked/native/vnilink.node.
-   The relink/source tree is beside app.asar in the same Resources/resources
-   directory. The source-checkout layout uses native/vnilink.node instead.
+   cargo build --locked --release --target-dir target/relink -p vnilink-workbench
+   (on Windows, add --target x86_64-pc-windows-gnu).
+3. Close VniLink and replace its executable with the result:
+   macOS and Linux: target/relink/release/vnilink-workbench
+   Windows: target/relink/x86_64-pc-windows-gnu/release/vnilink-workbench.exe
 
 Build prerequisites: the Rust version in rust-toolchain.toml, C/C++ compilers,
 CMake and libclang. Windows builds use Rust x86_64-pc-windows-gnu and the
-MSYS2 MINGW64 gcc/clang/nasm/make tools. Linux also needs nasm and the desktop development packages
-listed in build/prerequisites.json. Cargo fetches pinned registry dependencies;
-codec build scripts fetch pinned upstream codec source tags; prebuilt binaries
-are checksum verified. Native HEVC uses the bundled source tree.
-For a locally modified macOS application, use an ad-hoc signature or launch
-Electron against the rebuilt source checkout. Platform signing must not prevent
-installation/use of your rebuilt native module.
+MSYS2 MINGW64 tools listed in build/packages/msys2.txt. Linux also needs nasm
+and the development packages listed in build/packages/debian.txt or
+build/packages/fedora.txt. Cargo fetches pinned registry dependencies; codec
+build scripts fetch pinned upstream codec source tags; prebuilt binaries are
+checksum verified. Native HEVC uses the bundled source tree. For a locally
+modified macOS application, use an ad-hoc signature. Platform signing must not
+prevent installation/use of your rebuilt executable.
 
 Library sources:
 https://github.com/ultravideo/kvazaar/tree/v2.3.2

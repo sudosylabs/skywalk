@@ -31,7 +31,7 @@ struct Listed {
 /// Every running process, or only `only`, as `ps` lists them. A process
 /// that ended and waits only to be reaped is not running. Without `ps`
 /// nothing can be said about any process, so that panics rather than
-/// answering that none runs (`node build/run.ts doctor` names its package).
+/// answering that none runs.
 #[cfg(unix)]
 fn processes(only: Option<u32>) -> Vec<Listed> {
     let mut command = Command::new("ps");
@@ -60,12 +60,6 @@ fn processes(only: Option<u32>) -> Vec<Listed> {
             })
         })
         .collect()
-}
-
-/// The processes `roots` started, and theirs, now.
-#[cfg(unix)]
-pub(crate) fn descendants(roots: &[u32]) -> Vec<Started> {
-    tree(&processes(None), roots.to_vec())
 }
 
 /// `roots` that run and every process under them in `all`.

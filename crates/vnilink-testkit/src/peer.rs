@@ -24,15 +24,10 @@
 //! A record names the area and the peer's fingerprint, never content.
 //!
 //! Times cross as each side's monotonic clock, related by an estimated
-//! offset ([`clock`]). Files cross only between a scenario's own folders
-//! and the suite (`folders`): rendezvous files by plain name, evidence
-//! read from its output folder. A build script that does not link the kit
-//! reaches the agent through [`bridge`].
+//! offset ([`clock`]). No file crosses between the two sides.
 
 pub mod agent;
-pub mod bridge;
 pub mod clock;
-mod folders;
 pub mod processes;
 mod scenarios;
 
@@ -116,43 +111,6 @@ pub enum Request {
     /// The agent's clock now ([`clock::now_us`]); the suite asks several
     /// times to estimate how far it is from its own ([`ClockOffset`]).
     Clock,
-    /// Gives the running scenario's side the rendezvous file `name`, its
-    /// bytes in base64: what the other side published for it.
-    Put { name: String, data: String },
-    /// The rendezvous files the running scenario's side published since
-    /// the last poll, and whether that side still runs.
-    Poll,
-    /// The files under the running scenario's output folder.
-    List,
-    /// Up to [`CHUNK`] bytes of the output file `path`, from `offset`.
-    Fetch { path: String, offset: u64 },
-}
-
-/// The most bytes one [`Reply::Chunk`] carries, well inside a frame once
-/// in base64.
-pub const CHUNK: usize = 4 * 1024 * 1024;
-
-/// The rendezvous files a scenario's side published since the last poll,
-/// by name with their bytes, and whether that side still runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Polled {
-    pub files: Vec<(String, Vec<u8>)>,
-    pub running: bool,
-}
-
-/// A file and its bytes in base64.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Named {
-    pub name: String,
-    pub data: String,
-}
-
-/// A file under a scenario's output folder: its path there, with `/`
-/// between folders, and its size.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Listed {
-    pub path: String,
-    pub size: u64,
 }
 
 /// The agent's answer to one [`Request`].
@@ -170,42 +128,8 @@ pub enum Reply {
     Report { records: Vec<String> },
     /// The agent's clock when it answered, in microseconds.
     Clock { us: u64 },
-    /// Rendezvous files the scenario's side published, and whether it
-    /// still runs.
-    Files { files: Vec<Named>, running: bool },
-    /// The files under the scenario's output folder.
-    Listing { files: Vec<Listed> },
-    /// Bytes of an output file in base64; `end` when they are its last.
-    Chunk { data: String, end: bool },
     /// The request was not carried out, and why.
     Refused { reason: String },
-}
-
-/// The files a poll returned, with their bytes: only rendezvous names, so
-/// whoever writes them where the name says stays in its folder.
-fn polled_files(files: Vec<Named>) -> Result<Vec<(String, Vec<u8>)>, PeerError> {
-    files
-        .into_iter()
-        .map(|file| {
-            if !folders::rendezvous_name(&file.name) {
-                return Err(PeerError::Malformed);
-            }
-            let bytes = decode(&file.data).ok_or(PeerError::Malformed)?;
-            Ok((file.name, bytes))
-        })
-        .collect()
-}
-
-/// `bytes` as base64, as the protocol carries file contents.
-pub fn encode(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-/// The bytes of base64 `data`; `None` when it is not base64.
-pub fn decode(data: &str) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.decode(data).ok()
 }
 
 /// Why a peer could not be paired with or did not answer.
@@ -240,33 +164,19 @@ impl From<vnilink::Error> for PeerError {
     }
 }
 
-/// The revision both sides must share: a digest of the agent protocol, its
-/// scenarios and the code of the measurement sides they launch, so a suite
-/// and an agent built from different sources refuse each other instead of
-/// misreading each other. Line endings are ignored, as a Windows checkout
-/// writes them differently.
+/// The revision both sides must share: a digest of the agent protocol and
+/// its scenarios, so a suite and an agent built from different sources refuse
+/// each other instead of misreading each other. Line endings are ignored, as a
+/// Windows checkout writes them differently.
 pub fn revision() -> String {
-    const SOURCES: [&str; 22] = [
-        include_str!("../../../build/lib/measure/latency.ts"),
-        include_str!("../../../build/lib/measure/latencyAgent.ts"),
-        include_str!("../../../build/lib/measure/latencyOptions.ts"),
-        include_str!("../../../build/lib/measure/latencySides.ts"),
-        include_str!("../../../build/lib/measure/latencySummary.ts"),
-        include_str!("../../../build/lib/remote.ts"),
-        include_str!("../../../build/lib/test.ts"),
-        include_str!("../../../build/lib/testkit.ts"),
-        include_str!("../../../test/latency/across.ts"),
-        include_str!("../../../test/latency/main.ts"),
-        include_str!("../../../test/latency/stimulus.ts"),
+    const SOURCES: [&str; 9] = [
         include_str!("peer.rs"),
         include_str!("peer/agent.rs"),
         include_str!("peer/clock.rs"),
-        include_str!("peer/folders.rs"),
         include_str!("peer/processes.rs"),
         include_str!("peer/scenarios.rs"),
         include_str!("peer/scenarios/camera.rs"),
         include_str!("peer/scenarios/desktop.rs"),
-        include_str!("peer/scenarios/launch.rs"),
         include_str!("peer/scenarios/terminal.rs"),
         include_str!("terminal.rs"),
     ];
@@ -515,71 +425,6 @@ impl RemoteHost {
             });
         }
         ClockOffset::estimate(&samples).ok_or(PeerError::Malformed)
-    }
-
-    /// Gives the running scenario's side the rendezvous file `name`.
-    pub fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), PeerError> {
-        let request = Request::Put {
-            name: name.to_owned(),
-            data: encode(bytes),
-        };
-        match self.ask(&request, ANSWER_WAIT)? {
-            Reply::Done { .. } => Ok(()),
-            Reply::Refused { reason } => Err(PeerError::Refused(reason)),
-            _ => Err(PeerError::Malformed),
-        }
-    }
-
-    /// The rendezvous files the running scenario's side published since
-    /// the last poll, with their bytes, and whether that side still runs.
-    pub fn poll(&mut self) -> Result<Polled, PeerError> {
-        match self.ask(&Request::Poll, ANSWER_WAIT)? {
-            Reply::Files { files, running } => Ok(Polled {
-                files: polled_files(files)?,
-                running,
-            }),
-            Reply::Refused { reason } => Err(PeerError::Refused(reason)),
-            _ => Err(PeerError::Malformed),
-        }
-    }
-
-    /// The files under the running scenario's output folder.
-    pub fn list(&mut self) -> Result<Vec<Listed>, PeerError> {
-        match self.ask(&Request::List, ANSWER_WAIT)? {
-            Reply::Listing { files } => Ok(files),
-            Reply::Refused { reason } => Err(PeerError::Refused(reason)),
-            _ => Err(PeerError::Malformed),
-        }
-    }
-
-    /// The output file `listed` of the running scenario, fetched a chunk at
-    /// a time: at most the size it was listed with, so a file that keeps
-    /// growing still ends.
-    pub fn fetch(&mut self, listed: &Listed) -> Result<Vec<u8>, PeerError> {
-        let size = usize::try_from(listed.size).map_err(|_| PeerError::Malformed)?;
-        let mut bytes = Vec::new();
-        loop {
-            let request = Request::Fetch {
-                path: listed.path.clone(),
-                offset: bytes.len() as u64,
-            };
-            match self.ask(&request, ANSWER_WAIT)? {
-                Reply::Chunk { data, end } => {
-                    let chunk = decode(&data).ok_or(PeerError::Malformed)?;
-                    let empty = chunk.is_empty();
-                    bytes.extend(chunk);
-                    if end || bytes.len() >= size {
-                        bytes.truncate(size);
-                        return Ok(bytes);
-                    }
-                    if empty {
-                        return Err(PeerError::Malformed);
-                    }
-                }
-                Reply::Refused { reason } => return Err(PeerError::Refused(reason)),
-                _ => return Err(PeerError::Malformed),
-            }
-        }
     }
 }
 
@@ -844,32 +689,13 @@ mod tests {
         })
     }
 
-    /// Scenarios that show this computer's real screen run only when the
-    /// agent's owner allowed it on the agent's command line.
-    #[test]
-    fn screen_scenarios_need_the_owner_s_allowance() -> TestResult {
-        let _trace = traced();
-        with_agent(|_suite, host| {
-            for scenario in ["latency-host", "latency-viewer"] {
-                assert!(
-                    matches!(
-                        host.start(scenario, json!({ "viewer_key": "ab".repeat(32) })),
-                        Err(PeerError::Refused(reason)) if reason.contains("--allow screen")
-                    ),
-                    "{scenario} needs --allow screen"
-                );
-            }
-            Ok(())
-        })
-    }
-
     /// The terminal scenario gives the paired computer a real shell, so it
     /// runs only when the agent's owner allowed exactly that: allowing the
-    /// screen is not enough.
+    /// disk is not enough.
     #[test]
     fn the_terminal_scenario_needs_the_owner_s_allowance() -> TestResult {
         let _trace = traced();
-        with_agent_allowing(&[Allowance::Screen], |agent, _suite, host| {
+        with_agent_allowing(&[Allowance::Files], |agent, _suite, host| {
             assert!(
                 matches!(
                     host.start("terminal", Value::Null),
@@ -895,23 +721,20 @@ mod tests {
     #[test]
     fn the_files_scenario_shares_the_disk_only_while_its_owner_allows_it() -> TestResult {
         let _trace = traced();
-        with_agent_allowing(
-            &[Allowance::Screen, Allowance::Terminal],
-            |agent, _suite, host| {
-                assert!(
-                    matches!(
-                        host.start("files", Value::Null),
-                        Err(PeerError::Refused(reason)) if reason.contains("--allow files")
-                    ),
-                    "the files scenario needs --allow files"
-                );
-                assert!(
-                    agent.core.file_roots()?.is_empty(),
-                    "an agent not allowed files never readies its disk"
-                );
-                Ok(())
-            },
-        )?;
+        with_agent_allowing(&[Allowance::Terminal], |agent, _suite, host| {
+            assert!(
+                matches!(
+                    host.start("files", Value::Null),
+                    Err(PeerError::Refused(reason)) if reason.contains("--allow files")
+                ),
+                "the files scenario needs --allow files"
+            );
+            assert!(
+                agent.core.file_roots()?.is_empty(),
+                "an agent not allowed files never readies its disk"
+            );
+            Ok(())
+        })?;
         with_agent_allowing(&[Allowance::Files], |agent, suite, host| {
             assert!(
                 suite.files_at(host.endpoint()).is_err(),
@@ -1202,32 +1025,6 @@ mod tests {
             suite.core.disconnect_session(connection.id)?;
             Ok(())
         })
-    }
-
-    /// The suite takes a polled file only by a rendezvous name: an agent
-    /// naming a path elsewhere is answering out of protocol.
-    #[test]
-    fn a_polled_file_has_a_rendezvous_name() {
-        let named = |name: &str| Named {
-            name: name.to_owned(),
-            data: encode(b"{}"),
-        };
-        assert!(matches!(
-            polled_files(vec![named("host.json")]).as_deref(),
-            Ok([(name, _)]) if name == "host.json"
-        ));
-        for name in [
-            "../x.json",
-            "/etc/x.json",
-            "a/b.json",
-            "NUL.json",
-            "host.txt",
-        ] {
-            assert!(
-                matches!(polled_files(vec![named(name)]), Err(PeerError::Malformed)),
-                "{name} is refused"
-            );
-        }
     }
 
     /// A request that gave up waiting does not shift the answers: its late

@@ -24,8 +24,7 @@
 //!
 //! The software codecs follow the same rule: they convert to the session's
 //! matrix, and H.265, AV1 and VP9 declare it. VP8 cannot declare a colour;
-//! Chromium shows an undeclared VP8 picture as BT.709 too (Electron 44,
-//! Chromium 152). Their decoder shows each picture in the colour its
+//! decoders show an undeclared VP8 picture as BT.709 too. Their decoder shows each picture in the colour its
 //! stream declares ([`declared_signal`]).
 
 pub use vnilink::YuvMatrix;

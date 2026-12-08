@@ -7,8 +7,8 @@
 
 //! A terminal's shell starts from a process that owns its descriptors.
 //!
-//! The engine runs in Electron's utility process. On Linux, Chromium
-//! replaces `close(2)` in its processes with one that aborts when a
+//! The engine may run in a process that owns descriptors of its own: on
+//! Linux, Chromium replaces `close(2)` in its processes with one that aborts when a
 //! descriptor it owns is closed ("Crashing due to FD ownership violation"),
 //! and the forked child that becomes the shell inherits it. This binary
 //! replaces `close` the same way, which is why it is a test binary of its

@@ -7,9 +7,9 @@
 
 //! Transfer matrix for the impaired-network harness.
 //!
-//! `npm run measure:impaired` runs `impaired_transfer_matrix` inside a Linux
-//! container after it has joined two network namespaces with a `tc netem`
-//! veth pair. Each core is booted on a thread that first enters its namespace:
+//! `impaired_transfer_matrix` runs inside a Linux container whose two network
+//! namespaces, named by `VNILINK_IMPAIRED_HOST_NS` and
+//! `VNILINK_IMPAIRED_VIEW_NS`, are joined by a `tc netem` veth pair. Each core is booted on a thread that first enters its namespace:
 //! the runtime, its workers and the endpoint socket are created there, so all
 //! engine traffic crosses the impaired link. The namespaces keep `127.0.0.1`
 //! on loopback and route locally sent loopback traffic over the veth, which is
@@ -463,7 +463,7 @@ fn run_matrix(matrix: &Matrix) -> Value {
 }
 
 #[test]
-#[ignore = "impaired-network harness: run through `npm run measure:impaired`"]
+#[ignore = "impaired-network harness: needs the namespaces VNILINK_IMPAIRED_HOST_NS and VNILINK_IMPAIRED_VIEW_NS"]
 fn impaired_transfer_matrix() {
     let report = run_matrix(&Matrix::from_env());
     let text = serde_json::to_string_pretty(&report).unwrap();
@@ -474,8 +474,8 @@ fn impaired_transfer_matrix() {
 }
 
 /// Runs a small matrix on loopback with every test run, so the
-/// `measure:impaired` transfer harness cannot break silently between
-/// measurements.
+/// impaired-network run (`impaired_transfer_matrix`) cannot break silently
+/// between measurements.
 #[test]
 fn transfer_matrix_completes_on_loopback() {
     let report = run_matrix(&Matrix {

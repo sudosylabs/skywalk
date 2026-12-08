@@ -1,7 +1,5 @@
 .git
-node_modules
 target
-out
 dist
 .build
 docs

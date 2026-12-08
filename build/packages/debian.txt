@@ -1,0 +1,34 @@
+# Debian and Ubuntu packages that build and test the workspace, one per line.
+# Read by .github/workflows/ci.yml and build/containers/Dockerfile.linux.
+build-essential
+clang
+cmake
+curl
+dbus-daemon
+dbus-x11
+ffmpeg
+git
+gnome-keyring
+iproute2
+libasound2-dev
+libclang-dev
+libdbus-1-dev
+libegl-dev
+libfontconfig-dev
+libgbm-dev
+libpipewire-0.3-dev
+libspa-0.2-dev
+libva-dev
+libvulkan1
+libwayland-dev
+libx11-xcb-dev
+libxcb1-dev
+libxkbcommon-dev
+libxkbcommon-x11-dev
+openbox
+perl
+pkg-config
+procps
+x11-utils
+xauth
+xvfb

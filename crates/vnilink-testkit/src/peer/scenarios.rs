@@ -13,36 +13,24 @@
 //! it runs; the paths it hands the suite name only its own folder.
 //!
 //! `files`, `desktop`, `camera` and `terminal` serve a suite on the agent's
-//! engine; `latency-host` and `latency-viewer` start
-//! one side of the latency measurement from the agent's own checkout ([`launch`]).
-//! A scenario that reaches beyond the agent's engine runs only with its
+//! engine. A scenario that reaches beyond the agent's engine runs only with its
 //! owner's allowance ([`needs`]).
 
 mod camera;
 mod desktop;
-mod launch;
 mod terminal;
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use vnilink::Grants;
 
 use super::agent::Allowance;
-use super::Polled;
 use crate::Engine;
 
 /// Every scenario's name, for the agent's refusal of another.
-pub(crate) const NAMES: [&str; 6] = [
-    "files",
-    "desktop",
-    "camera",
-    "terminal",
-    "latency-host",
-    "latency-viewer",
-];
+pub(crate) const NAMES: [&str; 4] = ["files", "desktop", "camera", "terminal"];
 
 /// The host half of one scenario, run by the agent between Start and Stop.
 pub(crate) trait Scenario: Send {
@@ -52,29 +40,13 @@ pub(crate) trait Scenario: Send {
     fn wait(&mut self, host: &Engine, what: &str, within: Duration) -> Result<Value, String>;
     /// Shares nothing again and removes what the scenario made.
     fn stop(&mut self, host: &Engine);
-    /// Gives the scenario's side the rendezvous file `name`.
-    fn put(&mut self, _name: &str, _bytes: &[u8]) -> Result<(), String> {
-        Err("this scenario exchanges no files".to_owned())
-    }
-    /// The rendezvous files its side published since the last poll, and
-    /// whether that side still runs.
-    fn poll(&mut self) -> Result<Polled, String> {
-        Err("this scenario exchanges no files".to_owned())
-    }
-    /// The folder of the evidence the scenario's side leaves, which the
-    /// suite may read.
-    fn output(&self) -> Option<&Path> {
-        None
-    }
 }
 
-/// What the agent's owner must allow before the scenario `name` runs: the
-/// latency sides show and read this computer's real screen, `terminal`
+/// What the agent's owner must allow before the scenario `name` runs: `terminal`
 /// gives the paired computer a real shell here, and `files` shares this
 /// computer's whole disk with it.
 pub(crate) fn needs(name: &str) -> Option<Allowance> {
     match name {
-        "latency-host" | "latency-viewer" => Some(Allowance::Screen),
         "terminal" => Some(Allowance::Terminal),
         "files" => Some(Allowance::Files),
         _ => None,
@@ -88,8 +60,6 @@ pub(crate) fn named(name: &str) -> Option<Box<dyn Scenario>> {
         "desktop" => Some(Box::new(desktop::DesktopHost::default())),
         "camera" => Some(Box::new(camera::CameraHost::default())),
         "terminal" => Some(Box::new(terminal::TerminalHost::default())),
-        "latency-host" => Some(Box::new(launch::Launched::new(launch::Side::LatencyHost))),
-        "latency-viewer" => Some(Box::new(launch::Launched::new(launch::Side::LatencyViewer))),
         _ => None,
     }
 }

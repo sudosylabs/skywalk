@@ -12,15 +12,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
 use vnilink::probes::{AgentChannel, AgentListener};
 use vnilink::{ControlRequest, PairingFile};
 
 use super::scenarios::{self, Scenario};
-use super::{
-    clock, decode, encode, folders, receive, revision, send, Named, Numbered, PeerError, Platform,
-    Polled, Reply, Request,
-};
+use super::{clock, receive, revision, send, Numbered, PeerError, Platform, Reply, Request};
 use crate::{Engine, Reach};
 
 /// The most records a report carries, its last ones.
@@ -57,8 +53,6 @@ pub struct Agent {
 /// or as a comma list).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Allowance {
-    /// Show or read this computer's real screen: the latency sides.
-    Screen,
     /// Give the paired computer a shell here: the terminal scenario.
     Terminal,
     /// Share this computer's whole disk with the paired computer: the
@@ -67,12 +61,11 @@ pub enum Allowance {
 }
 
 impl Allowance {
-    pub const ALL: [Self; 3] = [Self::Screen, Self::Terminal, Self::Files];
+    pub const ALL: [Self; 2] = [Self::Terminal, Self::Files];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Screen => "screen",
             Self::Terminal => "terminal",
             Self::Files => "files",
         }
@@ -81,7 +74,6 @@ impl Allowance {
     /// What it lets a scenario do, as the agent tells its owner.
     pub fn effect(self) -> &'static str {
         match self {
-            Self::Screen => "shows and reads this computer's screen",
             Self::Terminal => "gives the paired computer a shell on this computer",
             Self::Files => "shares this computer's whole disk with the paired computer",
         }
@@ -353,64 +345,7 @@ impl Session<'_> {
             Request::Clock => Reply::Clock {
                 us: clock::now_us(),
             },
-            Request::Put { name, data } => {
-                let Some(bytes) = decode(&data) else {
-                    return refused(format!("{name}'s bytes are not base64"));
-                };
-                match self
-                    .scenario()
-                    .and_then(|scenario| scenario.put(&name, &bytes))
-                {
-                    Ok(()) => Reply::Done { facts: Value::Null },
-                    Err(reason) => refused(reason),
-                }
-            }
-            Request::Poll => match self.scenario().and_then(|scenario| scenario.poll()) {
-                Ok(Polled { files, running }) => Reply::Files {
-                    files: files
-                        .into_iter()
-                        .map(|(name, bytes)| Named {
-                            name,
-                            data: encode(&bytes),
-                        })
-                        .collect(),
-                    running,
-                },
-                Err(reason) => refused(reason),
-            },
-            Request::List => match self.output().and_then(|output| folders::list(&output)) {
-                Ok(files) => Reply::Listing { files },
-                Err(reason) => refused(reason),
-            },
-            Request::Fetch { path, offset } => {
-                match self
-                    .output()
-                    .and_then(|output| folders::read_chunk(&output, &path, offset))
-                {
-                    Ok((bytes, end)) => Reply::Chunk {
-                        data: encode(&bytes),
-                        end,
-                    },
-                    Err(reason) => refused(reason),
-                }
-            }
         }
-    }
-
-    /// The running scenario.
-    fn scenario(&mut self) -> Result<&mut dyn Scenario, String> {
-        match self.running.as_mut() {
-            Some(running) => Ok(running.scenario.as_mut()),
-            None => Err("no scenario is running".to_owned()),
-        }
-    }
-
-    /// The running scenario's output folder.
-    fn output(&mut self) -> Result<std::path::PathBuf, String> {
-        self.scenario()?
-            .output()
-            .map(std::path::Path::to_path_buf)
-            .ok_or_else(|| "this scenario leaves no files".to_owned())
     }
 
     /// Ends the running scenario, if any; the records since it started.
@@ -466,19 +401,14 @@ mod tests {
     /// it does not know.
     #[test]
     fn allow_takes_one_allowance_or_a_comma_list() {
-        assert_eq!(Allowance::parse("screen"), Ok(vec![Allowance::Screen]));
+        assert_eq!(Allowance::parse("files"), Ok(vec![Allowance::Files]));
         assert_eq!(
-            Allowance::parse("screen, terminal,files"),
-            Ok(vec![
-                Allowance::Screen,
-                Allowance::Terminal,
-                Allowance::Files
-            ])
+            Allowance::parse(" terminal,files"),
+            Ok(vec![Allowance::Terminal, Allowance::Files])
         );
-        for unknown in ["", "input", "screen,", "terminal,disk"] {
+        for unknown in ["", "screen", "files,", "terminal,disk"] {
             assert!(
-                Allowance::parse(unknown)
-                    .is_err_and(|reason| reason.contains("screen or terminal or files")),
+                Allowance::parse(unknown).is_err_and(|reason| reason.contains("terminal or files")),
                 "{unknown:?} is refused, naming what --allow takes"
             );
         }

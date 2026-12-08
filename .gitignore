@@ -1,10 +1,5 @@
 /target
 docs/**
-/node_modules/
-/out/
-/out.next/
-/out.lock/
-/dist/
 /.build/
 
 # macOS Finder metadata

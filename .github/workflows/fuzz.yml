@@ -19,11 +19,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/setup-node
-      - uses: ./.github/actions/install-ubuntu-packages
-        with:
-          tasks: build
-      - run: npm ci
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          grep -v '^#' build/packages/debian.txt | xargs sudo apt-get install -y --no-install-recommends
       - name: Install nightly Rust and cargo-fuzz
         run: |
           rustup toolchain install nightly --profile minimal
@@ -32,8 +31,13 @@ jobs:
         with:
           key: fuzz
           workspaces: crates/vnilink/fuzz
-      - run: npm run doctor -- --require fuzz
-      - run: npm run fuzz -- --seconds 60
+      # Each target for a minute; a crash stops the run and leaves its input in artifacts/.
+      - name: Run every target
+        working-directory: crates/vnilink/fuzz
+        run: |
+          for target in $(cargo +nightly fuzz list); do
+            cargo +nightly fuzz run "$target" -- -max_total_time=60
+          done
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

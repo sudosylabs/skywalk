@@ -7,9 +7,7 @@
 
 //! The test kit's command: `vnilink-testkit agent` runs the host half of
 //! suites and measurements on this computer for a suite on another
-//! (`node build/run.ts testkit:agent`); `vnilink-testkit bridge` is the
-//! suite's half for a build script, which drives it over JSON lines
-//! (`vnilink_testkit::peer::bridge`). See `vnilink_testkit::peer`.
+//! (`cargo run -p vnilink-testkit --release -- agent`). See `vnilink_testkit::peer`.
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -18,10 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use vnilink_testkit::peer::agent::{Agent, Allowance, Ending};
-use vnilink_testkit::{Engine, Reach};
+use vnilink_testkit::Reach;
 
-const USAGE: &str = "usage: vnilink-testkit agent [--out <file.vnl>] [--ttl <seconds>] [--idle <seconds>] [--loopback] [--allow screen|terminal|files[,...]]
-       vnilink-testkit bridge --peer <file.vnl> --peer-check <digits> [--loopback]";
+const USAGE: &str = "usage: vnilink-testkit agent [--out <file.vnl>] [--ttl <seconds>] [--idle <seconds>] [--loopback] [--allow terminal|files[,...]]";
 
 /// How long the pairing file admits a computer when `--ttl` does not say.
 const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);
@@ -124,7 +121,6 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("agent") => {}
-        Some("bridge") => return bridge(args),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -247,47 +243,4 @@ fn agent(options: &Options) -> Result<Ending, String> {
         }
     }
     Ok(ending)
-}
-
-/// `bridge --peer <file> --peer-check <digits>`: pairs with that agent and
-/// answers the build script on this process's input and output.
-fn bridge(mut args: impl Iterator<Item = String>) -> ExitCode {
-    let (mut file, mut check, mut reach) = (None, None, Reach::Network);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--peer" => file = args.next(),
-            "--peer-check" => check = args.next(),
-            "--loopback" => reach = Reach::Loopback,
-            other => {
-                eprintln!("unknown argument {other}\n{USAGE}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let (Some(file), Some(check)) = (file, check) else {
-        eprintln!("--peer and --peer-check go together\n{USAGE}");
-        return ExitCode::from(2);
-    };
-    let bytes = match std::fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!("the pairing file could not be read: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let engine = Engine::reachable("controller", reach);
-    let stdin = std::io::stdin().lock();
-    match vnilink_testkit::peer::bridge::run(
-        &engine,
-        &bytes,
-        check.trim(),
-        stdin,
-        std::io::stdout().lock(),
-    ) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
-    }
 }

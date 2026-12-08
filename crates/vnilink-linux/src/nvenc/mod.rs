@@ -26,8 +26,8 @@
 //! session closes, even when its own session closed long before. A host
 //! reopens its encoder by opening the new one first, so without the anchor
 //! the thread soon reads a freed device. Where the allocator keeps freed
-//! memory mapped that goes unnoticed; Electron's allocator unmaps it, and
-//! the engine crashed about a minute into a stream.
+//! memory mapped that goes unnoticed; under an allocator that unmaps it the
+//! engine crashed about a minute into a stream.
 
 #[allow(
     dead_code,

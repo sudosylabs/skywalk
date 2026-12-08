@@ -62,7 +62,7 @@ libc = "=0.2.189"
 x11rb = "=0.14.0"
 
 # The `loom_*` models of the event hub, the input queue and the video
-# counters (`node build/run.ts test:loom`), which build with
+# counters (`RUSTFLAGS="--cfg vnilink_loom" cargo test --release -p vnilink loom_`), which build with
 # `--cfg vnilink_loom`; see `src/sync.rs`. Other builds leave this out.
 [target.'cfg(vnilink_loom)'.dependencies]
 loom = "=0.7.2"

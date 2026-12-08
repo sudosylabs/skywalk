@@ -17,6 +17,9 @@
 //! - `test_style`: every test of the kit's suites returns a `Result` and
 //!   starts by holding `traced()`, so its setup fails with `?` and a
 //!   failure prints what the engines recorded.
+//! - `notices`: every Rust file of the project's own crates starts with the
+//!   project's license notice ([`NOTICE`]); a file generated from another
+//!   party's header says whose license it carries instead ([`GENERATED`]).
 //!
 //! Each check has tests on literal source beside the one that reads the
 //! workspace.
@@ -33,6 +36,19 @@ use vnilink_testkit::TestResult;
 /// The line a module carries once every failure it ignores is recorded
 /// with `vnilink::trace::ignored!`.
 const MARKER: &str = "// trace: records every ignored failure";
+
+/// The license notice the project's own source files start with.
+const NOTICE: &str = "\
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+";
+
+/// Files generated from a third party's header, which carry its license.
+const GENERATED: [&str; 1] = ["crates/vnilink-linux/src/nvenc/bindings.rs"];
 
 /// The `Core` methods that manage the engine's span itself.
 const SPAN_OWNERS: [&str; 2] = ["trace_span", "set_trace_name"];
@@ -639,6 +655,30 @@ fn every_kit_test_returns_a_result_and_holds_its_trace() -> TestResult {
         offending.is_empty(),
         "return TestResult and start with `let trace = traced();`:\n{}",
         offending.join("\n")
+    );
+    Ok(())
+}
+
+/// Every crate's sources, tests, benches, examples and build scripts.
+#[test]
+fn every_source_file_carries_the_project_notice() -> TestResult {
+    let mut missing = Vec::new();
+    for path in rust_files(&workspace().join("crates"))? {
+        let name = relative(&path).replace('\\', "/");
+        if GENERATED.contains(&name.as_str()) {
+            continue;
+        }
+        if !fs::read_to_string(&path)?
+            .replace('\r', "")
+            .starts_with(NOTICE)
+        {
+            missing.push(name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "start these with the project's license notice:\n{}",
+        missing.join("\n")
     );
     Ok(())
 }

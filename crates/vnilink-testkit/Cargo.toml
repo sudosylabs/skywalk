@@ -11,8 +11,6 @@ publish = false
 workspace = true
 
 [dependencies]
-# The agent's protocol carries file contents as base64 in JSON.
-base64 = "=0.22.1"
 blake3 = "=1.8.7"
 # A relay on this computer for the relay suite (`relay.rs`), and the proxy
 # that gives its clients a round trip time (`relay::Delayed`).
@@ -50,12 +48,12 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
 vnilink-windows = { path = "../vnilink-windows" }
 
 # The agent that runs a scenario's host half for a suite on another
-# computer (`node build/run.ts testkit:agent`).
+# computer (`cargo run -p vnilink-testkit --release -- agent`).
 [[bin]]
 name = "vnilink-testkit"
 path = "src/bin/vnilink-testkit.rs"
 
-# Each service's performance suite: `node build/run.ts bench:service <service>`.
+# Each service's performance suite: `cargo bench -p vnilink-testkit --bench <service>`.
 [[bench]]
 name = "files"
 harness = false

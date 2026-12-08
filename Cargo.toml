@@ -9,7 +9,6 @@ members = [
     "crates/vnilink-windows",
     "crates/vnilink-linux",
     "crates/vnilink-app",
-    "crates/vnilink-node",
     "crates/vnilink-log",
     "crates/vnilink-testkit",
 ]
@@ -22,7 +21,8 @@ version = "0.0.1"
 rust-version = "1.91"
 
 [workspace.lints.rust]
-# `vnilink`'s loom models build with `--cfg vnilink_loom` (`node build/run.ts test:loom`).
+# `vnilink`'s loom models build with `--cfg vnilink_loom`:
+# RUSTFLAGS="--cfg vnilink_loom" cargo test -p vnilink --release loom
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(vnilink_loom)"] }
 
 [workspace.lints.clippy]
@@ -52,7 +52,6 @@ opt-level = 3
 
 # Enigo 0.6.1 with a macOS local-input coexistence fix; see vendor/enigo/VNILINK.md.
 [patch.crates-io]
-napi-build = { path = "vendor/napi-build" }
 iroh = { path = "vendor/iroh" }
 enigo = { path = "vendor/enigo" }
 libva = { path = "vendor/libva" }

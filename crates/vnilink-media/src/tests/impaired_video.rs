@@ -7,9 +7,9 @@
 
 //! Desktop video for the impaired-network harness.
 //!
-//! `npm run measure:impaired` runs `impaired_desktop_stream` inside a Linux
-//! container after joining two network namespaces with a `tc netem` veth
-//! pair. Each core boots on a thread that first enters its namespace, so its
+//! `impaired_desktop_stream` runs inside a Linux container whose two network
+//! namespaces, named by `VNILINK_IMPAIRED_HOST_NS` and
+//! `VNILINK_IMPAIRED_VIEW_NS`, are joined by a `tc netem` veth pair. Each core boots on a thread that first enters its namespace, so its
 //! runtime and endpoint socket live there; the namespaces route locally sent
 //! loopback traffic over the veth, so the ordinary loopback fixtures cross
 //! the impaired link unchanged.
@@ -1033,7 +1033,7 @@ fn run_stream(stream: &Stream) -> Value {
 }
 
 #[test]
-#[ignore = "impaired-network harness: run through `npm run measure:impaired`"]
+#[ignore = "impaired-network harness: needs the namespaces VNILINK_IMPAIRED_HOST_NS and VNILINK_IMPAIRED_VIEW_NS"]
 fn impaired_desktop_stream() {
     let report = run_stream(&Stream::from_env());
     let text = serde_json::to_string_pretty(&report).unwrap();
@@ -1044,13 +1044,13 @@ fn impaired_desktop_stream() {
 }
 
 #[test]
-#[ignore = "impaired-network harness: run through `npm run measure:impaired`"]
+#[ignore = "impaired-network harness: needs the namespaces VNILINK_IMPAIRED_HOST_NS and VNILINK_IMPAIRED_VIEW_NS"]
 fn impaired_desktop_stream_during_upload() {
     stream_beside(Direction::Upload);
 }
 
 #[test]
-#[ignore = "impaired-network harness: run through `npm run measure:impaired`"]
+#[ignore = "impaired-network harness: needs the namespaces VNILINK_IMPAIRED_HOST_NS and VNILINK_IMPAIRED_VIEW_NS"]
 fn impaired_desktop_stream_during_download() {
     stream_beside(Direction::Download);
 }
@@ -1479,7 +1479,7 @@ fn run_stills(stream: &Stream, on: bool) -> Value {
 /// A screen that alternates still and moving, streamed without still
 /// pictures and then with them over the same link.
 #[test]
-#[ignore = "impaired-network harness: run through `npm run measure:impaired`"]
+#[ignore = "impaired-network harness: needs the namespaces VNILINK_IMPAIRED_HOST_NS and VNILINK_IMPAIRED_VIEW_NS"]
 fn impaired_desktop_stills() {
     let stream = Stream::from_env();
     let off = run_stills(&stream, false);

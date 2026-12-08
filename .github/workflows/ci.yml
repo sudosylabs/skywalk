@@ -1,16 +1,15 @@
 name: ci
 
 # A pull request's commits run once, as the pull request; other branches run
-# when they reach main. Each operating system's suite is a workflow of its
-# own (test-*.yml); the dependency audit (supply-chain.yml) and the
-# installers (release.yml) run apart from these.
+# when they reach main. The dependency audit (supply-chain.yml) and the fuzz
+# targets (fuzz.yml) run apart from these.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
 
-# Jobs read the repository and write nothing; artifacts upload with the run's own token.
+# Jobs read the repository and write nothing.
 permissions:
   contents: read
 
@@ -19,22 +18,124 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
-# Every job installs what build/prerequisites.json lists, runs `npm run doctor`
-# to show what the computer has, then the checks and the full suite. Intel
-# macOS and Windows on Arm are unsupported; Linux arm64 is unverified.
+env:
+  CARGO_TERM_COLOR: always
+
+# Each operating system builds and tests the workspace without the other two
+# systems' backends. Intel macOS and Windows on Arm are unsupported; Linux
+# arm64 is unverified.
 jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: cargo fmt --all --check
+
   macos:
     name: macOS
-    uses: ./.github/workflows/test-macos.yml
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: brew install cmake nasm ffmpeg
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos
+      - run: cargo clippy --locked --workspace --exclude vnilink-linux --exclude vnilink-windows --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-linux --exclude vnilink-windows
 
-  linux:
-    name: Linux
-    uses: ./.github/workflows/test-linux.yml
+  ubuntu:
+    name: Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          grep -v '^#' build/packages/debian.txt | xargs sudo apt-get install -y --no-install-recommends
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ubuntu
+      - run: cargo clippy --locked --workspace --exclude vnilink-macos --exclude vnilink-windows --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-macos --exclude vnilink-windows
+      - run: ./build/linux-session-tests.sh
+
+  fedora:
+    name: Fedora
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container:
+      image: fedora:43@sha256:a651ddf48ea28a06ed4e1e6519f51c9f47e7a5a138722ade87369b8fbb7e5b42
+      options: --shm-size=2g --init
+    env:
+      VNILINK_TEST_CONTAINER: '1'
+    steps:
+      - name: Install checkout prerequisites
+        run: dnf install -y git tar xz
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Install packages
+        run: grep -v '^#' build/packages/fedora.txt | xargs dnf install -y
+      - name: Install rustup
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSfo rustup-init https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init
+          echo '20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c  rustup-init' | sha256sum --check
+          chmod +x rustup-init
+          ./rustup-init -y --default-toolchain none --profile minimal
+          rm rustup-init
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fedora
+      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-macos --exclude vnilink-windows
+      - run: ./build/linux-session-tests.sh
 
   windows:
     name: Windows
-    uses: ./.github/workflows/test-windows.yml
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: gcc
+      CMAKE_GENERATOR: MinGW Makefiles
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: msys2
+        uses: ./.github/actions/setup-msys2
+      - name: Install the Rust toolchain
+        shell: pwsh
+        run: |
+          foreach ($Attempt in 1..3) {
+            rustup toolchain install
+            if ($LASTEXITCODE -eq 0) { rustup target add x86_64-pc-windows-gnu }
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            rustup toolchain uninstall (rustup show active-toolchain).Split(' ')[0]
+          }
+          throw 'The Rust toolchain could not be installed.'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows
+      - run: cargo clippy --locked --workspace --exclude vnilink-macos --exclude vnilink-linux --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-macos --exclude vnilink-linux
 
-  linux-container:
-    name: Linux container
-    uses: ./.github/workflows/test-linux-container.yml
+  loom:
+    name: Loom models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: --cfg vnilink_loom
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          grep -v '^#' build/packages/debian.txt | xargs sudo apt-get install -y --no-install-recommends
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: loom
+      # Optimised: loom runs each model once per interleaving.
+      - run: cargo test --locked --release -p vnilink loom_
