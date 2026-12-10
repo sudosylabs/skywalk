@@ -264,6 +264,74 @@ mod tests {
     }
 
     #[gpui::test]
+    fn opening_settings_keeps_a_pending_edit_bound_to_the_page_being_left(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        use crate::settings::Settings;
+        use gpui_kit::{Modifiers, base::test_support::snapshots, px, size};
+
+        let folder = tempfile::tempdir().expect("a temporary settings profile");
+        let path = folder.path().join("settings.json");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            let settings = cx.new(|_| Settings::load(path.clone()));
+            Settings::set_global(settings, cx);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(Pairing::new);
+            Pairing::set_global(pairing, cx);
+        });
+        let (_, cx) =
+            cx.add_window_view(|window, cx| Workbench::new(PageId::Recording, window, cx));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let field = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            snapshots(window)
+                .into_iter()
+                .find(|element| element.visible() && element.label() == Some("File length"))
+                .expect("the Recording page's file length field")
+                .bounds()
+                .center()
+        });
+        cx.simulate_click(field, Modifiers::none());
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input("90");
+        assert!(
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                snapshots(window).iter().any(|element| {
+                    element.label() == Some("File length") && element.value() == Some("90")
+                })
+            }),
+            "the typed draft belongs to Recording"
+        );
+        cx.dispatch_action(OpenSettings);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+
+        assert!(
+            cx.update(|window, _| {
+                snapshots(window).iter().any(|element| {
+                    element.label() == Some("General") && element.selected() == Some(true)
+                })
+            }),
+            "the Settings action selects General"
+        );
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            Settings::load(path).get().recording.file_minutes.get(),
+            90,
+            "the pending edit still reaches the Recording setting after General opens"
+        );
+    }
+
+    #[gpui::test]
     fn admission_requests_are_asked_one_at_a_time_and_one_that_ended_is_not_asked(
         cx: &mut TestAppContext,
     ) {
