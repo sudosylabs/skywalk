@@ -63,6 +63,10 @@ Pairing uses these messages for the sheet, accessible labels, file actions, menu
 - The workbench applies its saved log preferences before opening the engine. `diagnostics::follow_log_settings` follows committed changes for the lifetime of the app. In `vnilink-log`, the application level controls workbench events in the log file and flight recorder. The engine filter controls engine output, with additional engine debug records kept for diagnostics while engine logging is on. A valid `VNILINK_LOG` takes precedence over both preferences.
 - Live stream measurements feed adaptation in the engine. Export Diagnostics writes a report to the file the person chooses.
 
+## Product metrics
+
+The distribution declares its policy in the `productMetrics` field of `product.json`. The shipped value is `disabled`. A missing or unrecognized value also disables collection. The workbench evaluates policy at startup before opening a collector. The reserved `requires-consent` policy also requires consent and an installed collector before an event can be constructed. This release has no event schema, consent grant or collector. The policy lives outside the desktop profile, so older versions can still read the same settings.
+
 ## Verification
 
 - Unit tests sit beside their module. A service's behaviour across two engines belongs in its `vnilink-testkit` suite (`cargo test -p vnilink-testkit --test <service>`), its speed in the matching bench (`cargo bench -p vnilink-testkit --bench <service>`).

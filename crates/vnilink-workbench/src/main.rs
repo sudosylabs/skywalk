@@ -216,6 +216,7 @@ fn main() {
         .on_reopen(app::reopen);
     application.run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        vnilink_workbench::telemetry::init(cx);
         vnilink_workbench::language::init(cx);
         let platform = Platform::CURRENT;
         let settings = cx.new(|_| Settings::load(settings_path));

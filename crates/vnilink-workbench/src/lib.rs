@@ -44,6 +44,7 @@ pub mod permissions;
 pub mod platform;
 pub mod settings;
 pub mod sign_in;
+pub mod telemetry;
 pub mod theme;
 pub mod ui;
 pub mod workbench;

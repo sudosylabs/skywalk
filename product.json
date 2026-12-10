@@ -1,4 +1,5 @@
 {
+  "productMetrics": "disabled",
   "nameShort": "VniLink",
   "description": "Cross-platform remote access through paired computers.",
   "nameLong": "VniLink",
