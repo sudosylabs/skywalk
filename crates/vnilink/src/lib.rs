@@ -115,7 +115,7 @@ mod input;
 mod installation;
 mod invitation;
 pub mod snapshot;
-pub use device_metadata::{DevicePresence, OperatingSystem};
+pub use device_metadata::{DevicePresence, OperatingSystem, Route};
 pub mod job;
 mod keyboard;
 mod manifest;

@@ -1152,6 +1152,7 @@ mod tests {
         DeviceInfo {
             os: Some(OperatingSystem::Linux),
             presence: DevicePresence::Connected,
+            route: None,
             endpoint_id: id.to_owned(),
             hostname: hostname.map(str::to_owned),
             pet_name: pet_name.map(str::to_owned),

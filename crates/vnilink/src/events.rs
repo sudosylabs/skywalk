@@ -116,6 +116,12 @@ pub enum CoreEvent {
         endpoint_id: String,
         presence: crate::DevicePresence,
     },
+    /// The live link to a paired computer moved between a direct path and a relay, came up or
+    /// ended (`None`). Only emitted while presence links run.
+    RouteChanged {
+        endpoint_id: String,
+        route: Option<crate::Route>,
+    },
     /// A paired computer sent a new report of what it allows; read it with
     /// [`crate::Core::peer_availability`].
     PeerAvailabilityChanged {

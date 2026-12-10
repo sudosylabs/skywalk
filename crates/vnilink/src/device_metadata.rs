@@ -58,3 +58,12 @@ pub enum DevicePresence {
     NotAccepting,
     Disconnected,
 }
+
+/// How a live link reaches a paired computer: straight to it, or through a relay because no
+/// direct path is open. A link can move from one to the other while it lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Route {
+    Direct,
+    Relay,
+}

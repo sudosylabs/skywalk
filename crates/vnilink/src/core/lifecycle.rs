@@ -318,6 +318,7 @@ impl Core {
                 snapshot_recent: HashMap::new(),
                 presence_links: false,
                 presence: HashMap::new(),
+                routes: HashMap::new(),
                 link_refused: std::collections::HashSet::new(),
                 link_unauthorized: std::collections::HashSet::new(),
                 admission: Default::default(),
@@ -586,6 +587,7 @@ impl Core {
                     grants: state.trust.sharing.grants(),
                     os: state.trust.os_of(&device.endpoint_id),
                     presence: super::link::presence(&state, &device.display_id),
+                    route: state.routes.get(&device.display_id).copied(),
                 })
                 .collect(),
             incoming: state.incoming_latest().map(session_info),

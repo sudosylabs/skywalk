@@ -305,6 +305,7 @@ impl Core {
                 endpoint_id: display.clone(),
                 os: Some(opened.os),
                 presence: super::link::presence(&state, &display),
+                route: state.routes.get(&display).copied(),
                 hostname: state.trust.hostname_of(&opened.endpoint_id),
                 pet_name: state.trust.pet_name_of(&opened.endpoint_id),
                 relays: opened.relays.clone(),
@@ -391,6 +392,7 @@ impl Core {
         let info = DeviceInfo {
             os: None,
             presence: crate::DevicePresence::Disconnected,
+            route: None,
             endpoint_id: pending.display_id.clone(),
             hostname: state.trust.hostname_of(&pending.endpoint_id),
             pet_name: state.trust.pet_name_of(&pending.endpoint_id),

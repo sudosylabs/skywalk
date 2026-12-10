@@ -578,6 +578,10 @@ pub enum FfiEvent {
         endpoint_id: String,
         presence: String,
     },
+    RouteChanged {
+        endpoint_id: String,
+        route: Option<vnilink::Route>,
+    },
     PeerAvailabilityChanged {
         endpoint_id: String,
     },
@@ -794,6 +798,9 @@ pub(crate) fn event(event: vnilink::CoreEvent) -> FfiEvent {
             endpoint_id,
             presence: presence_label(presence).to_string(),
         },
+        vnilink::CoreEvent::RouteChanged { endpoint_id, route } => {
+            FfiEvent::RouteChanged { endpoint_id, route }
+        }
         vnilink::CoreEvent::PeerAvailabilityChanged { endpoint_id } => {
             FfiEvent::PeerAvailabilityChanged { endpoint_id }
         }

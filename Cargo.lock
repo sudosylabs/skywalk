@@ -10592,6 +10592,7 @@ dependencies = [
  "blake3",
  "bytes",
  "enigo",
+ "futures-core",
  "iroh",
  "iroh-relay",
  "jpeg-decoder",

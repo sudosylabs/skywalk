@@ -17,7 +17,9 @@
 //! The link's session phase maps to [`DevicePresence`]: active is connected,
 //! reconnecting is reconnecting, and a link that ended is disconnected. A
 //! host that refused the link because it stopped hosting reports
-//! [`DevicePresence::NotAccepting`] until a link is active again.
+//! [`DevicePresence::NotAccepting`] until a link is active again. While a
+//! link is active, its [`Route`] follows the path it sends on: direct, or
+//! through a relay.
 // trace: records every ignored failure
 
 use std::collections::HashMap;
@@ -32,7 +34,7 @@ use super::{finished, lock, Core, Shared};
 use crate::error::Error;
 use crate::events::CoreEvent;
 use crate::session::SessionPhase;
-use crate::DevicePresence;
+use crate::{DevicePresence, Route};
 
 /// Waits between dials to an unreachable computer, the last one repeating.
 /// A computer that is off for a night is dialled every ten minutes, not
@@ -279,7 +281,7 @@ fn release_link(shared: &Shared, id: u64) {
 
 /// Follows one link's session until it ends, waking when its phase moves.
 /// Returns whether it was ever up.
-async fn watch_link(shared: &Shared, id: u64, peer: &[u8; 32], display_id: &str) -> bool {
+async fn watch_link(shared: &Arc<Shared>, id: u64, peer: &[u8; 32], display_id: &str) -> bool {
     let Some(mut changed) = lock(&shared.state)
         .outgoing
         .get(&id)
@@ -288,6 +290,8 @@ async fn watch_link(shared: &Shared, id: u64, peer: &[u8; 32], display_id: &str)
         return false;
     };
     let mut reached = false;
+    // Follows the route of the link while it is up, and forgets it when it is not.
+    let mut route: Option<RouteWatch> = None;
     loop {
         let phase = lock(&shared.state)
             .outgoing
@@ -297,6 +301,17 @@ async fn watch_link(shared: &Shared, id: u64, peer: &[u8; 32], display_id: &str)
             None => return reached,
             Some(phase) if finished(&phase) => return reached,
             Some(SessionPhase::Active) => {
+                let link = lock(&shared.state)
+                    .outgoing
+                    .get(&id)
+                    .and_then(|session| session.link.clone());
+                match link {
+                    Some(link) if route.as_ref().is_none_or(|watch| !watch.follows(&link)) => {
+                        route = Some(RouteWatch::start(shared, display_id, link));
+                    }
+                    Some(_) => {}
+                    None => route = None,
+                }
                 if !reached {
                     // How the link reaches the peer: directly or through a relay.
                     let link = lock(&shared.state)
@@ -328,6 +343,7 @@ async fn watch_link(shared: &Shared, id: u64, peer: &[u8; 32], display_id: &str)
                 set_presence(shared, display_id, DevicePresence::Connected);
             }
             Some(SessionPhase::Reconnecting) => {
+                route = None;
                 set_presence(shared, display_id, DevicePresence::Reconnecting);
             }
             Some(_) => {}
@@ -341,6 +357,91 @@ async fn watch_link(shared: &Shared, id: u64, peer: &[u8; 32], display_id: &str)
             return reached;
         }
     }
+}
+
+/// Follows which path a live link sends on and publishes its route, until it is dropped, which
+/// forgets the route. Only the owner forgets it, so a story reads the same whether the link's
+/// paths or its session notice first that it closed.
+struct RouteWatch {
+    shared: Arc<Shared>,
+    display_id: String,
+    /// The link followed, by its stable id.
+    link: usize,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RouteWatch {
+    fn start(shared: &Arc<Shared>, display_id: &str, link: iroh::endpoint::Connection) -> Self {
+        let stable_id = link.stable_id();
+        // The route when the link comes up is published before it reads as connected.
+        set_route(shared, display_id, selected_route(&link.paths()));
+        let task = {
+            let shared = Arc::clone(shared);
+            let display_id = display_id.to_owned();
+            tokio::spawn(async move {
+                let mut paths = std::pin::pin!(link.paths_stream());
+                while let Some(paths) =
+                    std::future::poll_fn(|cx| futures_core::Stream::poll_next(paths.as_mut(), cx))
+                        .await
+                {
+                    set_route(&shared, &display_id, selected_route(&paths));
+                }
+            })
+        };
+        Self {
+            shared: Arc::clone(shared),
+            display_id: display_id.to_owned(),
+            link: stable_id,
+            task,
+        }
+    }
+
+    fn follows(&self, link: &iroh::endpoint::Connection) -> bool {
+        self.link == link.stable_id()
+    }
+}
+
+impl Drop for RouteWatch {
+    fn drop(&mut self) {
+        self.task.abort();
+        set_route(&self.shared, &self.display_id, None);
+    }
+}
+
+/// The route of the path a link sends on; `None` before it has chosen one.
+fn selected_route(paths: &iroh::endpoint::PathList<'_>) -> Option<Route> {
+    paths.iter().find(|path| path.is_selected()).map(|path| {
+        if path.is_relay() {
+            Route::Relay
+        } else {
+            Route::Direct
+        }
+    })
+}
+
+/// Records how the link to `display_id` is routed, publishing a change.
+fn set_route(shared: &Shared, display_id: &str, route: Option<Route>) {
+    let mut state = lock(&shared.state);
+    let before = match route {
+        Some(route) => state.routes.insert(display_id.to_owned(), route),
+        None => state.routes.remove(display_id),
+    };
+    if before == route {
+        return;
+    }
+    tracing::debug!(
+        target: crate::trace::RELAY,
+        peer = super::parse_endpoint_id(display_id)
+            .map(|key| crate::diagnostics::fingerprint(&key))
+            .unwrap_or_default(),
+        route = ?route,
+        "route"
+    );
+    // Published under the state, as a presence is.
+    shared.events.publish(CoreEvent::RouteChanged {
+        endpoint_id: display_id.to_owned(),
+        route,
+    });
 }
 
 fn set_presence(shared: &Shared, display_id: &str, presence: DevicePresence) {

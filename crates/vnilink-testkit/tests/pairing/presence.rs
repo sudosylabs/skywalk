@@ -13,7 +13,7 @@ use expect_test::expect;
 use std::time::Duration;
 
 use vnilink::{
-    Capability, Core, CoreEvent, DevicePresence, Error, Grants, RemoteStatus, SessionPhase,
+    Capability, Core, CoreEvent, DevicePresence, Error, Grants, RemoteStatus, Route, SessionPhase,
 };
 use vnilink_testkit::desktop::MonitorCapture;
 use vnilink_testkit::events::drain;
@@ -72,9 +72,9 @@ fn a_wake_after_a_failure_dials_at_once_and_shows_connecting() -> TestResult {
     Ok(())
 }
 
-/// With presence links on, a paired host shows as connected and the change
-/// is published, while nothing runs on it; asking for a link again reuses
-/// the one there is.
+/// With presence links on, a paired host shows as connected, reached
+/// directly on one computer, and the change is published, while nothing runs
+/// on it; asking for a link again reuses the one there is.
 #[test]
 fn a_paired_computer_is_connected_without_opening_anything() -> TestResult {
     let trace = traced();
@@ -101,6 +101,11 @@ fn a_paired_computer_is_connected_without_opening_anything() -> TestResult {
         Some(&DevicePresence::Connected),
         "the change to connected is published by the time it reads so"
     );
+    assert_eq!(
+        device(controller, &pair.host.endpoint())?.route,
+        Some(Route::Direct),
+        "two engines on one computer reach each other directly"
+    );
     // The link is reachability, not use: nothing runs on the host.
     assert_eq!(host.hosted_sessions()?.len(), 1, "the host holds one link");
     assert!(
@@ -116,6 +121,7 @@ fn a_paired_computer_is_connected_without_opening_anything() -> TestResult {
         controller:
           relay: endpoint bound listen=Loopback relay=false
           relay: presence presence=Connecting
+          relay: route route=Some(Direct)
           relay: a link to a paired computer is up paths=1 relayed=false
           relay: presence presence=Connected
         host:
@@ -149,14 +155,17 @@ fn a_host_that_stops_accepting_shows_as_such_and_comes_back() -> TestResult {
         controller:
           relay: endpoint bound listen=Loopback relay=false
           relay: presence presence=Connecting
+          relay: route route=Some(Direct)
           relay: a link to a paired computer is up paths=1 relayed=false
           relay: presence presence=Connected
+          relay: route route=None
           relay: presence presence=Disconnected
           relay: a link to a paired computer is down; trying again failures=1 refused=false
           relay: presence presence=Connecting
           relay: presence presence=NotAccepting
           relay: a link to a paired computer is down; trying again failures=2 refused=true
           relay: presence presence=Connecting
+          relay: route route=Some(Direct)
           relay: a link to a paired computer is up paths=1 relayed=false
           relay: presence presence=Connected
         host:

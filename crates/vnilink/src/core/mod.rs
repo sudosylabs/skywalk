@@ -184,6 +184,8 @@ impl std::fmt::Debug for CoreConfig {
 pub struct DeviceInfo {
     pub os: Option<crate::OperatingSystem>,
     pub presence: crate::DevicePresence,
+    /// How the live link to it is routed; `None` while there is none.
+    pub route: Option<crate::Route>,
     pub endpoint_id: String,
     pub hostname: Option<String>,
     pub pet_name: Option<String>,
@@ -400,6 +402,8 @@ struct State {
     presence_links: bool,
     /// Reachability per paired computer while presence links run, by display id.
     presence: HashMap<String, crate::DevicePresence>,
+    /// How each live presence link is routed, by display id.
+    routes: HashMap<String, crate::Route>,
     /// Paired computers whose last link was refused because they stopped hosting.
     link_refused: std::collections::HashSet<[u8; 32]>,
     /// Paired computers that answered the last link with `Unauthorized`.
