@@ -43,7 +43,7 @@ pub use viewer::{CursorImage, CursorUpdate, Frame, Viewer};
 pub use vnilink_app::SystemRequest;
 
 use crate::{
-    computers::Device,
+    computers::{Device, System},
     engine::Engine,
     settings::{
         Settings,
@@ -555,11 +555,11 @@ impl DesktopSession {
 
     /// Whether the other computer can translate shortcuts: a Linux computer, running X11.
     pub fn translates_shortcuts(&self) -> bool {
-        self.device.os == "Linux"
+        self.device.system == Some(System::Linux)
     }
 
     fn other_is_mac(&self) -> bool {
-        self.device.os == "macOS"
+        self.device.system == Some(System::Macos)
     }
 
     /// Swaps Control and Command for this connection, whatever the setting says.
@@ -883,7 +883,7 @@ mod tests {
         let device = Device {
             id: host.endpoint_id().into(),
             name: "Test computer".into(),
-            os: "".into(),
+            system: None,
             presence: Presence::Connected,
             screen: Screen::None,
         };

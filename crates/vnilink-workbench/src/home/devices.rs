@@ -9,19 +9,22 @@
 //! their screen, and the states before there are any to show. It shows what the
 //! [`Engine`] publishes.
 
+use std::{f32::consts::PI, time::Duration};
+
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, base::Button, div, prelude::FluentBuilder as _, px, rgb,
+    Animation, AnimationExt as _, AnyElement, App, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Svg, WeakEntity, Window, base::Button, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, rgb,
 };
 
 use super::PanelHeader;
 use crate::{
-    computers::{Device, Devices, Presence, Screen, Unavailable},
+    computers::{Device, Devices, Presence, Screen, System, Unavailable},
     engine::Engine,
     icons::Icon,
     pairing::Pairing,
-    theme::{Theme, inset_ring, size, space, text},
+    theme::{Theme, inset_ring, motion, size, space, text},
     ui::{ButtonKind, Segmented, TextButton, presence_dot, vertical_divider},
     workbench::tabs::TabService,
 };
@@ -202,12 +205,14 @@ impl DevicesPage {
                                     .child(device.presence.status(crate::language::messages(cx))),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(text::LABEL)
-                            .text_color(colors.text_faint)
-                            .child(device.os.clone()),
-                    ),
+                    .when_some(device.system, |card, system| {
+                        card.child(
+                            div()
+                                .text_size(text::LABEL)
+                                .text_color(colors.text_faint)
+                                .child(system.name()),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -410,9 +415,23 @@ fn first(devices: &Devices) -> Option<SharedString> {
     }
 }
 
-/// The card's picture of the computer's screen, or what stands in for it.
+/// The card's picture of the computer's screen, or what stands in for it: the picture, dimmed
+/// while the computer reconnects; its system's logo, asleep while it is offline; or a line
+/// saying why there is none. A line sweeps along the bottom while a picture is on its way.
 fn screen(device: &Device, theme: &Theme, cx: &App) -> impl IntoElement {
     let colors = &theme.colors;
+    let words = crate::language::messages(cx);
+    let quiet = if theme.is_high_contrast() {
+        colors.text
+    } else {
+        colors.text_faint
+    };
+    // A logo and its z's are a step brighter than a line of text.
+    let mark = if theme.is_high_contrast() {
+        colors.text
+    } else {
+        colors.text_muted
+    };
     let frame = div()
         .relative()
         .flex()
@@ -425,24 +444,22 @@ fn screen(device: &Device, theme: &Theme, cx: &App) -> impl IntoElement {
         .rounded(theme.radius.shot)
         .overflow_hidden()
         .shadow(vec![inset_ring(colors.line, px(1.))]);
-    match (
-        &device.screen,
-        device.presence.screen_note(crate::language::messages(cx)),
-    ) {
+    let waiting = matches!(
+        device.presence,
+        Presence::Connecting | Presence::Reconnecting
+    ) || device.screen == Screen::Loading;
+    let frame = match (&device.screen, device.presence) {
         (
             Screen::Picture {
                 wallpaper,
                 front,
                 back,
             },
-            None,
+            Presence::Connected | Presence::Connecting | Presence::Reconnecting,
         ) => {
             let window = |color: u32| -> Hsla { rgb(color).into() };
             frame
                 .bg(window(*wallpaper))
-                .when(device.presence == Presence::Reconnecting, |frame| {
-                    frame.opacity(0.55)
-                })
                 .child(
                     div()
                         .absolute()
@@ -463,45 +480,144 @@ fn screen(device: &Device, theme: &Theme, cx: &App) -> impl IntoElement {
                         .rounded(px(5.))
                         .bg(window(*back)),
                 )
-                .into_any_element()
+                .when(device.presence != Presence::Connected, |frame| {
+                    frame.child(div().absolute().inset_0().bg(colors.window.opacity(0.5)))
+                })
         }
-        (Screen::Loading, None) => frame
-            .bg(colors.hover)
-            .text_size(text::SMALL)
-            .text_color(colors.text_faint)
-            .child(
-                div()
-                    .size(px(14.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(colors.line_strong),
-            )
-            .child(crate::language::messages(cx).devices_loading_screen())
-            .into_any_element(),
-        (Screen::None, None) => frame
-            .bg(colors.hover)
-            .text_size(text::SMALL)
-            .text_color(if theme.is_high_contrast() {
-                colors.text
-            } else {
-                colors.text_faint
-            })
-            .child(crate::language::messages(cx).devices_no_picture())
-            .into_any_element(),
-        (_, note) => frame
-            .bg(colors.hover)
-            .px(px(28.))
-            .text_center()
-            .text_size(text::SMALL)
-            .line_height(gpui_kit::relative(1.45))
-            .text_color(if theme.is_high_contrast() {
-                colors.text
-            } else {
-                colors.text_faint
-            })
-            .when_some(note, |frame, note| frame.child(note))
-            .into_any_element(),
+        (_, Presence::Offline) => match device.system {
+            Some(system) => frame.child(asleep(&device.id, system, mark, cx)),
+            None => frame
+                .bg(colors.hover)
+                .px(px(28.))
+                .text_center()
+                .text_size(text::SMALL)
+                .line_height(gpui_kit::relative(1.45))
+                .text_color(quiet)
+                .child(words.devices_presence_offline_help()),
+        },
+        (_, presence) => match (presence.screen_note(words), device.system) {
+            (Some(note), _) => frame
+                .bg(colors.hover)
+                .px(px(28.))
+                .text_center()
+                .text_size(text::SMALL)
+                .line_height(gpui_kit::relative(1.45))
+                .text_color(quiet)
+                .child(note),
+            (None, Some(system)) if waiting => {
+                frame.bg(colors.hover).child(logo(system, mark, theme))
+            }
+            (None, None) if waiting => frame
+                .bg(colors.hover)
+                .text_size(text::SMALL)
+                .text_color(quiet)
+                .child(words.devices_loading_screen()),
+            (None, _) => frame
+                .bg(colors.hover)
+                .text_size(text::SMALL)
+                .text_color(quiet)
+                .child(words.devices_no_picture()),
+        },
+    };
+    frame.when(waiting, |frame| frame.child(sweep(&device.id, theme, cx)))
+}
+
+/// A system's logo where a screen would be.
+fn logo(system: System, color: Hsla, theme: &Theme) -> Svg {
+    let opacity = if theme.is_high_contrast() { 1. } else { 0.7 };
+    system.logo().render(px(30.), color.opacity(opacity))
+}
+
+/// The logo of a computer that is asleep: it breathes, with three z's rising beside it. Still
+/// when the system asks for reduced motion.
+fn asleep(id: &SharedString, system: System, color: Hsla, cx: &App) -> AnyElement {
+    let theme = Theme::get(cx);
+    let still = cx.reduce_motion();
+    let logo = logo(system, color, theme);
+    let logo = if still {
+        logo.into_any_element()
+    } else {
+        logo.with_animation(
+            SharedString::from(format!("asleep-{id}")),
+            Animation::new(Duration::from_millis(motion::BREATH)).repeat(),
+            |logo, t| logo.opacity(1. - 0.55 * (PI * t).sin().powi(2)),
+        )
+        .into_any_element()
+    };
+    // Each z, from the smallest: where it sits from the logo's top right, its size, and how
+    // far into the rise it starts.
+    let zs = [(0., 0., 9., 0.), (8., 10., 11., 0.2), (17., 21., 13., 0.4)];
+    div()
+        .relative()
+        .child(logo)
+        .children(
+            zs.into_iter()
+                .enumerate()
+                .map(|(index, (x, y, size, lead))| {
+                    let z = div()
+                        .absolute()
+                        .left(px(47. + x))
+                        .bottom(px(25. + y))
+                        .text_size(px(size))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(color)
+                        .opacity(0.8)
+                        .child("z");
+                    if still {
+                        return z.into_any_element();
+                    }
+                    z.with_animation(
+                        SharedString::from(format!("asleep-{id}-z{index}")),
+                        Animation::new(Duration::from_millis(motion::Z_RISE)).repeat(),
+                        move |z, t| {
+                            // Fades out as it rises, then comes back from below where it started.
+                            let t = (t + 1. - lead) % 1.;
+                            let (lift, opacity) = if t < 0.45 {
+                                (t / 0.45, 0.8 * (1. - t / 0.45))
+                            } else {
+                                let back = (t - 0.45) / 0.55;
+                                (back - 1., 0.8 * back)
+                            };
+                            z.mt(px(-4. * lift)).ml(px(3. * lift)).opacity(opacity)
+                        },
+                    )
+                    .into_any_element()
+                }),
+        )
+        .into_any_element()
+}
+
+/// The line along a screen's bottom while a picture is on its way: a light sweeping across, or
+/// a still line when the system asks for reduced motion.
+fn sweep(id: &SharedString, theme: &Theme, cx: &App) -> AnyElement {
+    let ink = theme.colors.ink;
+    let track = div().absolute().left_0().right_0().bottom_0().h(px(2.));
+    if cx.reduce_motion() {
+        return track.bg(ink.opacity(0.6)).into_any_element();
     }
+    let half = |from: Hsla, to: Hsla| {
+        div().flex_1().h_full().bg(linear_gradient(
+            90.,
+            linear_color_stop(from, 0.),
+            linear_color_stop(to, 1.),
+        ))
+    };
+    let light = div()
+        .absolute()
+        .top_0()
+        .w(relative(0.5))
+        .h_full()
+        .flex()
+        .child(half(ink.opacity(0.), ink))
+        .child(half(ink, ink.opacity(0.)));
+    track
+        .overflow_hidden()
+        .child(light.with_animation(
+            SharedString::from(format!("sweep-{id}")),
+            Animation::new(Duration::from_millis(motion::SWEEP)).repeat(),
+            |light, t| light.left(relative(1.5 * t - 0.5)),
+        ))
+        .into_any_element()
 }
 
 impl Focusable for DevicesPage {

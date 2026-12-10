@@ -255,8 +255,8 @@ pub mod text {
     pub const LABEL: Pixels = px(11.);
 }
 
-/// Motion, in milliseconds. Ease-out only; every duration is zero when the system asks for
-/// reduced motion.
+/// Motion, in milliseconds. Transitions ease out; every duration is zero, and every loop
+/// stands still, when the system asks for reduced motion.
 pub mod motion {
     /// Hover, press, a tab's close button.
     pub const FAST: u64 = 100;
@@ -264,6 +264,12 @@ pub mod motion {
     pub const BASE: u64 = 160;
     /// Sheets, the sidebar collapsing.
     pub const SLOW: u64 = 240;
+    /// One breath of an asleep computer's logo.
+    pub const BREATH: u64 = 2600;
+    /// One z rising beside an asleep computer's logo.
+    pub const Z_RISE: u64 = 3000;
+    /// One pass of the line under a screen whose picture is on its way.
+    pub const SWEEP: u64 = 1400;
 }
 
 /// Corner radii. Windows uses its own two radii so controls match the system's.

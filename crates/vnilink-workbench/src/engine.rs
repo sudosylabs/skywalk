@@ -55,7 +55,7 @@ use vnilink_app::{
 };
 
 use crate::{
-    computers::{Device, Devices, Presence, Sample, Screen, Unavailable, system_name},
+    computers::{Device, Devices, Presence, Sample, Screen, System, Unavailable},
     settings::{
         Settings, UserSettings,
         model::{AudioSource, Camera, Codec, Media},
@@ -916,7 +916,7 @@ impl Engine {
                         .or(device.hostname)
                         .map(SharedString::from)
                         .unwrap_or_else(|| unnamed(&device.endpoint_id, cx)),
-                    os: system_name(device.os).into(),
+                    system: System::of(device.os),
                     presence: Presence::of(device.presence, awaiting),
                     screen: Screen::None,
                     id: device.endpoint_id.into(),
@@ -1190,7 +1190,7 @@ mod tests {
                 format!(
                     "{} ({}): {}",
                     device.name,
-                    device.os,
+                    device.system.map_or("", System::name),
                     device.presence.status(crate::language::messages(cx))
                 )
             })

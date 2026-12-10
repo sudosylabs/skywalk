@@ -12,7 +12,7 @@
 use gpui_kit::SharedString;
 use vnilink::{DevicePresence, OperatingSystem};
 
-use crate::ui::Tone;
+use crate::{icons::Icon, ui::Tone};
 
 /// How a paired computer can be reached now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,19 +97,49 @@ pub struct Device {
     /// The engine's id of the computer: unique, unlike its name.
     pub id: SharedString,
     pub name: SharedString,
-    /// Its operating system's name, or empty when it has not said.
-    pub os: SharedString,
+    /// Its operating system's family, when it has said one VniLink knows. Computers share no
+    /// version.
+    pub system: Option<System>,
     pub presence: Presence,
     pub screen: Screen,
 }
 
 /// The name a person reads for an operating system.
-pub fn system_name(os: Option<OperatingSystem>) -> &'static str {
-    match os {
-        Some(OperatingSystem::Macos) => "macOS",
-        Some(OperatingSystem::Windows) => "Windows",
-        Some(OperatingSystem::Linux) => "Linux",
-        Some(OperatingSystem::Other) | None => "",
+/// The operating system family a paired computer runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Macos,
+    Windows,
+    Linux,
+}
+
+impl System {
+    /// The family the engine reports, or `None` when it reports none VniLink knows.
+    pub fn of(os: Option<OperatingSystem>) -> Option<Self> {
+        match os? {
+            OperatingSystem::Macos => Some(Self::Macos),
+            OperatingSystem::Windows => Some(Self::Windows),
+            OperatingSystem::Linux => Some(Self::Linux),
+            OperatingSystem::Other => None,
+        }
+    }
+
+    /// Its name, which every language writes the same.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Macos => "macOS",
+            Self::Windows => "Windows",
+            Self::Linux => "Linux",
+        }
+    }
+
+    /// Its logo, which stands in for the screen of a computer that is asleep.
+    pub fn logo(self) -> Icon {
+        match self {
+            Self::Macos => Icon::AppleLogo,
+            Self::Windows => Icon::WindowsLogo,
+            Self::Linux => Icon::LinuxLogo,
+        }
     }
 }
 
@@ -158,10 +188,10 @@ impl Sample {
     }
 
     pub fn devices(self) -> Devices {
-        let device = |name: &str, os: &str, presence, screen| Device {
+        let device = |name: &str, system, presence, screen| Device {
             id: name.to_lowercase().replace(' ', "-").into(),
             name: name.to_owned().into(),
-            os: os.to_owned().into(),
+            system: Some(system),
             presence,
             screen,
         };
@@ -172,13 +202,13 @@ impl Sample {
         };
         let studio = device(
             "Studio Mac",
-            "macOS",
+            System::Macos,
             Presence::Connected,
             picture(0x2b3f63, 0xe9ecf3, 0x25262b),
         );
         let travel = device(
             "Travel laptop",
-            "Windows",
+            System::Windows,
             Presence::Reconnecting,
             picture(0x1d4769, 0xf2f4f7, 0xd9e3ee),
         );
@@ -187,30 +217,45 @@ impl Sample {
                 studio,
                 device(
                     "Build box",
-                    "Linux",
+                    System::Linux,
                     Presence::Connected,
                     picture(0x33263a, 0x26262b, 0xe6e2e6),
                 ),
                 travel,
                 device(
                     "Living-room PC",
-                    "Windows",
+                    System::Windows,
                     Presence::NotAccepting,
                     Screen::None,
                 ),
             ]),
             Self::Cards => Devices::Ready(vec![
                 studio,
-                device("Build box", "Linux", Presence::Connected, Screen::Loading),
+                device(
+                    "Build box",
+                    System::Linux,
+                    Presence::Connected,
+                    Screen::Loading,
+                ),
                 travel,
-                device("Living-room PC", "Windows", Presence::Offline, Screen::None),
+                device(
+                    "Living-room PC",
+                    System::Windows,
+                    Presence::Offline,
+                    Screen::None,
+                ),
                 device(
                     "Office iMac",
-                    "macOS",
+                    System::Macos,
                     Presence::AwaitingApproval,
                     Screen::None,
                 ),
-                device("Old ThinkPad", "Linux", Presence::Connecting, Screen::None),
+                device(
+                    "Old ThinkPad",
+                    System::Linux,
+                    Presence::Connecting,
+                    Screen::None,
+                ),
             ]),
             Self::Loading => Devices::Loading,
             Self::Empty => Devices::Ready(Vec::new()),

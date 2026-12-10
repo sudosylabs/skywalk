@@ -46,6 +46,9 @@ pub enum Icon {
     FullScreen,
     ExitFullScreen,
     Display,
+    AppleLogo,
+    WindowsLogo,
+    LinuxLogo,
 }
 
 macro_rules! icon_files {
@@ -97,6 +100,9 @@ icon_files! {
     FullScreen => "corners-out.svg",
     ExitFullScreen => "corners-in.svg",
     Display => "monitor.svg",
+    AppleLogo => "apple-logo.svg",
+    WindowsLogo => "windows-logo.svg",
+    LinuxLogo => "linux-logo.svg",
 }
 
 const PREFIX: &str = "icons/";
