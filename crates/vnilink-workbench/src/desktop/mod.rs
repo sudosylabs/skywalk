@@ -23,12 +23,8 @@ mod status;
 mod system;
 mod viewer;
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
-use futures::channel::oneshot;
 use gpui_kit::{App, AppContext, Context, SharedString, Subscription, Task, WeakEntity};
 use vnilink_app::{
     DesktopAudio, DesktopService, DesktopSystem, FfiDesktopControlState, FfiDesktopEnd, FfiDisplay,
@@ -44,6 +40,7 @@ pub use vnilink_app::SystemRequest;
 
 use crate::{
     computers::{Device, System},
+    connection::{self, Refused, Step},
     engine::Engine,
     settings::{
         Settings,
@@ -51,11 +48,6 @@ use crate::{
     },
 };
 
-/// How long a connection may take to become ready before the tab gives up on it.
-const CONNECT_LIMIT: Duration = Duration::from_secs(30);
-/// How long a quick admission is given before the tab says it is waiting for a person.
-const WAITING_SHOWN_AFTER: Duration = Duration::from_millis(800);
-const CONNECT_CHECK: Duration = Duration::from_millis(100);
 const LIVE_CHECK: Duration = Duration::from_millis(250);
 /// How long a notice about a command stays.
 const NOTICE_TIME: Duration = Duration::from_secs(5);
@@ -771,12 +763,7 @@ impl DesktopSession {
                 desktop.close();
             }
             if let (Some(core), Some(connection)) = (core, connection) {
-                if let Err(error) = core.disconnect_session(connection) {
-                    tracing::debug!(%error, "the desktop's connection was already closed");
-                }
-                if let Err(error) = core.forget_controller_session(connection) {
-                    tracing::debug!(%error, "the desktop's connection was already forgotten");
-                }
+                connection::disconnect(&core, connection);
             }
         })
         .detach();
@@ -794,72 +781,33 @@ async fn open(
         tracing::warn!(%error, "the desktop could not be opened");
         Ending::from_error(&error)
     };
-    let begun = {
-        let core = core.clone();
-        cx.background_spawn(async move { core.begin_connect_services(endpoint) })
-            .await
-            .map_err(failed)?
-    };
-    this.update(cx, |this, _| this.connection = Some(begun.id))
-        .map_err(|_| Ending::Disconnected)?;
-
-    let started = Instant::now();
-    let generation = loop {
-        let core = core.clone();
-        let info = cx
-            .background_spawn(async move { core.controller_session(begun.id) })
-            .await
-            .map_err(failed)?;
-        match info.phase {
-            FfiSessionPhase::Active => break info.generation,
-            FfiSessionPhase::Failed { .. } => {
-                tracing::info!("the connection for the desktop failed");
-                return Err(Ending::Unreachable);
+    let told = move |step: Step, cx: &mut gpui_kit::AsyncApp| {
+        this.update(cx, |this, cx| match step {
+            Step::Begun(connection) => this.connection = Some(connection),
+            Step::Waiting if this.phase == Phase::Connecting => {
+                this.phase = Phase::Waiting;
+                cx.notify();
             }
-            FfiSessionPhase::Stopping | FfiSessionPhase::Closed => {
-                return Err(Ending::Unreachable);
+            Step::Answered if this.phase == Phase::Waiting => {
+                this.phase = Phase::Connecting;
+                cx.notify();
             }
-            _ if started.elapsed() > CONNECT_LIMIT => return Err(Ending::Unreachable),
-            _ => cx.background_executor().timer(CONNECT_CHECK).await,
-        }
+            Step::Waiting | Step::Answered => {}
+        })
+        .is_ok()
     };
-
-    let (answered, answer) = oneshot::channel();
-    core.admit(
-        begun.id,
-        generation,
-        FfiServiceKind::Desktop,
-        move |result| {
-            answered.send(result).ok();
-        },
-    );
-    let shown = this.clone();
-    let _waiting = cx.spawn(async move |cx| {
-        cx.background_executor().timer(WAITING_SHOWN_AFTER).await;
-        shown
-            .update(cx, |this, cx| {
-                if this.phase == Phase::Connecting {
-                    this.phase = Phase::Waiting;
-                    cx.notify();
-                }
-            })
-            .ok();
-    });
-    answer
+    let admitted = connection::admit(core.clone(), endpoint, FfiServiceKind::Desktop, cx, told)
         .await
-        .unwrap_or(Err(FfiError::NoSession))
-        .map_err(failed)?;
-    this.update(cx, |this, cx| {
-        if this.phase == Phase::Waiting {
-            this.phase = Phase::Connecting;
-            cx.notify();
-        }
-    })
-    .ok();
-
-    cx.background_spawn(async move { Desktop::open(core, begun.id, generation) })
-        .await
-        .map_err(failed)
+        .map_err(|refused| match refused {
+            Refused::Error(error) => failed(error),
+            Refused::Unreachable => Ending::Unreachable,
+            Refused::Gone => Ending::Disconnected,
+        })?;
+    cx.background_spawn(
+        async move { Desktop::open(core, admitted.connection, admitted.generation) },
+    )
+    .await
+    .map_err(failed)
 }
 
 #[cfg(test)]

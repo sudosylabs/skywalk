@@ -18,6 +18,8 @@
 //!   through pairing another.
 //! - [`permissions`] follows what this computer's system lets VniLink do, and tells the
 //!   engine; on macOS, [`hosting`] keeps the main display hosted for paired computers.
+//! - [`connection`] is the step a computer's desktop and its files both start with: connect,
+//!   then wait for the other computer to let this one in.
 //! - [`desktop`] connects a computer's tab to its desktop and turns this computer's input
 //!   into the other's.
 //! - [`diagnostics`] exports what explains a session, and shows where the logs are.
@@ -31,6 +33,7 @@ extern crate gpui_kit as gpui;
 
 pub mod app;
 pub mod computers;
+pub mod connection;
 pub mod desktop;
 pub mod diagnostics;
 pub mod engine;
