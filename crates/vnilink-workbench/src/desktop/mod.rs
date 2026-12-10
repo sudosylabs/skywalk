@@ -24,22 +24,23 @@ mod system;
 mod viewer;
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use futures::channel::oneshot;
 use gpui_kit::{App, AppContext, Context, SharedString, Subscription, Task, WeakEntity};
 use vnilink_app::{
-    DesktopAudio, DesktopService, FfiDesktopControlState, FfiDesktopEnd, FfiDisplay, FfiError,
-    FfiKeyboardMode, FfiServiceInfo, FfiServiceKind, FfiSessionPhase, VnilinkCore,
+    DesktopAudio, DesktopService, DesktopSystem, FfiDesktopControlState, FfiDesktopEnd, FfiDisplay,
+    FfiError, FfiKeyboardMode, FfiServiceInfo, FfiServiceKind, FfiSessionPhase, SystemAnswer,
+    VnilinkCore,
 };
 
 pub use keys::{HeldModifiers, KeyChange, usage_for_key_name};
 pub use picture::{Wheel, local_point, placement, remote_point};
 pub use status::PictureStatus;
-pub use system::{SystemAnswer, SystemRequest};
 pub use viewer::{CursorImage, CursorUpdate, Frame, Viewer};
+pub use vnilink_app::SystemRequest;
 
 use crate::{
     computers::Device,
@@ -283,7 +284,7 @@ pub struct Desktop {
     /// The codec's wire id.
     codec: u8,
     /// The system service, once something asked for it.
-    system: Mutex<Option<system::System>>,
+    system: DesktopSystem,
 }
 
 impl Desktop {
@@ -304,12 +305,13 @@ impl Desktop {
         let (service, viewer) = match opened {
             Ok(opened) => opened,
             Err(error) => {
-                retire(&core, &owner);
+                core.retire_controller_service(&owner);
                 return Err(error);
             }
         };
         let audio = DesktopAudio::start(core.clone(), &service);
         let codec = service.desktop_info().map_or(0, |info| info.codec);
+        let system = DesktopSystem::new(core.clone(), connection);
         Ok(Self {
             core,
             connection,
@@ -318,42 +320,17 @@ impl Desktop {
             viewer,
             audio,
             codec,
-            system: Mutex::default(),
+            system,
         })
     }
 
     /// Stops the picture and the sound and gives the service back. Blocks.
     fn close(&self) {
-        if let Some(system) = self.lock_system().take() {
-            system.close(&self.core);
-        }
+        self.system.close();
         self.viewer.stop();
         self.audio.close();
         self.service.close();
-        retire(&self.core, &self.owner);
-    }
-
-    fn lock_system(&self) -> std::sync::MutexGuard<'_, Option<system::System>> {
-        self.system
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Asks the other computer's system service, opening it the first time. Blocks, for as
-    /// long as someone there takes to admit it.
-    fn system(&self, request: SystemRequest) -> Result<SystemAnswer, FfiError> {
-        let mut system = self.lock_system();
-        if !system.as_ref().is_some_and(system::System::is_open) {
-            if let Some(closed) = system.take() {
-                closed.close(&self.core);
-            }
-            *system = Some(system::System::open(&self.core, self.connection)?);
-        }
-        let system = system.as_ref().expect("the system service was just opened");
-        match request {
-            SystemRequest::Privacy(on) => system.set_privacy(on).map(SystemAnswer::Privacy),
-            SystemRequest::Action(action) => system.execute(action).map(SystemAnswer::Operation),
-        }
+        self.core.retire_controller_service(&self.owner);
     }
 
     /// Tells the other computer how keys are typed. Blocks.
@@ -442,15 +419,6 @@ impl Typed {
     }
 }
 
-fn retire(core: &VnilinkCore, owner: &FfiServiceInfo) {
-    if let Err(error) = core.close_controller_service(owner.id, owner.generation) {
-        tracing::debug!(%error, "the desktop service was already closed");
-    }
-    if let Err(error) = core.forget_controller_service(owner.id) {
-        tracing::debug!(%error, "the desktop service was already forgotten");
-    }
-}
-
 /// One tab's connection to a computer's desktop.
 pub struct DesktopSession {
     device: Device,
@@ -467,7 +435,7 @@ pub struct DesktopSession {
     displays: Vec<FfiDisplay>,
     privacy: bool,
     /// A request to the other computer's system is on its way.
-    asking: bool,
+    system_request: Option<Task<()>>,
     notice: Option<SharedString>,
     notice_shown: Option<Task<()>>,
     connecting: Option<Task<()>>,
@@ -491,7 +459,7 @@ impl DesktopSession {
             picture: None,
             displays: Vec::new(),
             privacy: false,
-            asking: false,
+            system_request: None,
             notice: None,
             notice_shown: None,
             connecting: None,
@@ -528,7 +496,7 @@ impl DesktopSession {
             picture: live.then(status::sample),
             displays: vec![display(1, 0, 2560, 1440), display(2, 2560, 1920, 1080)],
             privacy: false,
-            asking: false,
+            system_request: None,
             notice: None,
             notice_shown: None,
             connecting: None,
@@ -573,7 +541,7 @@ impl DesktopSession {
 
     /// Whether a request to the other computer's system is still on its way.
     pub fn asking(&self) -> bool {
-        self.asking
+        self.system_request.is_some()
     }
 
     /// What became of the last request, for a few seconds.
@@ -625,30 +593,28 @@ impl DesktopSession {
         let Some(desktop) = self.desktop.clone() else {
             return;
         };
-        if self.asking {
+        if self.asking() {
             return;
         }
-        self.asking = true;
-        cx.notify();
         let name = self.device.name.clone();
-        cx.spawn(async move |this, cx| {
+        self.system_request = Some(cx.spawn(async move |this, cx| {
             let answer = cx
-                .background_spawn(async move { desktop.system(request) })
+                .background_spawn(async move { desktop.system.ask(request) })
                 .await;
             if let Err(error) = &answer {
                 tracing::info!(%error, ?request, "the other computer's system did not do it");
             }
             let notice = system::outcome(request, &answer, &name);
             this.update(cx, |this, cx| {
-                this.asking = false;
+                this.system_request = None;
                 if let Ok(SystemAnswer::Privacy(on)) = answer {
                     this.privacy = on;
                 }
                 this.say(notice, cx);
             })
             .ok();
-        })
-        .detach();
+        }));
+        cx.notify();
     }
 
     /// Shows `notice` for a few seconds.
@@ -792,7 +758,7 @@ impl DesktopSession {
         self.controlling = false;
         self.picture = None;
         self.privacy = false;
-        self.asking = false;
+        self.system_request = None;
         self.close(cx);
         cx.notify();
     }

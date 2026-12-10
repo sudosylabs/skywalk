@@ -5,77 +5,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The other computer's system service on a desktop's connection: privacy mode, locking,
-//! and restarting or shutting down. It is opened the first time one of them is asked for,
-//! which asks the other computer to admit it as the desktop was, and closes with the desktop.
-//! Every call here blocks.
+//! Wording for the answers from the other computer's System service.
 
-use std::sync::{Arc, mpsc};
-
-use vnilink_app::{
-    FfiError, FfiOperationState, FfiServiceInfo, FfiServiceKind, FfiSystemAction,
-    FfiSystemOperation, SystemServiceHandle, VnilinkCore,
-};
-
-use super::retire;
-
-pub(super) struct System {
-    owner: FfiServiceInfo,
-    handle: Arc<SystemServiceHandle>,
-}
-
-impl System {
-    pub(super) fn open(core: &VnilinkCore, connection: u64) -> Result<Self, FfiError> {
-        let generation = core.controller_session(connection)?.generation;
-        let (answered, answer) = mpsc::channel();
-        core.admit(
-            connection,
-            generation,
-            FfiServiceKind::System,
-            move |result| {
-                answered.send(result).ok();
-            },
-        );
-        answer.recv().unwrap_or(Err(FfiError::NoSession))?;
-        let owner =
-            core.attach_controller_service(connection, generation, FfiServiceKind::System)?;
-        match core.open_system_service(owner.id, owner.generation) {
-            Ok(handle) => Ok(Self { owner, handle }),
-            Err(error) => {
-                retire(core, &owner);
-                Err(error)
-            }
-        }
-    }
-
-    pub(super) fn is_open(&self) -> bool {
-        !self.handle.is_cancelled()
-    }
-
-    /// Turns privacy mode on or off: the other screen blank and, where it can, its keyboard
-    /// and mouse blocked. Says whether it is on now.
-    pub(super) fn set_privacy(&self, on: bool) -> Result<bool, FfiError> {
-        let block_input = on && self.handle.support()?.support.input_block;
-        let state = self.handle.set_privacy(on, block_input)?;
-        Ok(state.display_private || state.input_blocked)
-    }
-
-    pub(super) fn execute(&self, action: FfiSystemAction) -> Result<FfiSystemOperation, FfiError> {
-        self.handle.execute(action)
-    }
-
-    pub(super) fn close(&self, core: &VnilinkCore) {
-        self.handle.close();
-        retire(core, &self.owner);
-    }
-}
-
-/// A request for the other computer's system service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SystemRequest {
-    Privacy(bool),
-    Action(FfiSystemAction),
-}
+use vnilink_app::{FfiError, FfiOperationState, FfiSystemAction, SystemAnswer, SystemRequest};
 
 /// What the tab says once a request is answered, for the computer called `name`.
 pub fn outcome(
@@ -141,12 +73,4 @@ pub fn outcome(
         }
         (SystemRequest::Action(_), Ok(SystemAnswer::Privacy(_))) => String::new(),
     }
-}
-
-/// What the system service answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SystemAnswer {
-    /// Whether privacy mode is on now.
-    Privacy(bool),
-    Operation(FfiSystemOperation),
 }

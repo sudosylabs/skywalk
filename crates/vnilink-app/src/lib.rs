@@ -32,6 +32,8 @@ mod audio_output;
 mod backoff;
 mod desktop_audio;
 pub use desktop_audio::{DesktopAudio, DesktopAudioPhase, DesktopAudioStatus};
+mod desktop_system;
+pub use desktop_system::{DesktopSystem, SystemAnswer, SystemRequest};
 #[cfg(test)]
 mod audio_tests;
 mod native;

@@ -1435,6 +1435,80 @@ fn system_actions_cross_ffi_with_policy_refusal_and_no_side_effects() {
 }
 
 #[test]
+fn closing_desktop_system_during_admission_retires_a_late_acceptance() -> Result<(), crate::FfiError>
+{
+    use crate::{DesktopSystem, FfiSharingPolicyUpdate, SystemAnswer, SystemRequest};
+    use std::{sync::mpsc, time::Duration};
+
+    let host = core();
+    let controller = Arc::new(core());
+    pair(&host, &controller, false, false);
+    host.set_sharing_policy(FfiSharingPolicyUpdate {
+        system_actions: Some(true),
+        unattended: Some(false),
+        ..Default::default()
+    })?;
+    let parent = services_connection(&host, &controller);
+    let events = host.inner.subscribe().expect("host events");
+    let system = Arc::new(DesktopSystem::new(controller.clone(), parent.id));
+    let request = SystemRequest::Action(FfiSystemAction::Lock);
+    let pending = {
+        let system = system.clone();
+        std::thread::spawn(move || system.ask(request))
+    };
+    let admission = crate::wait::event(
+        &events,
+        "the system admission prompt",
+        |event| match event {
+            vnilink::CoreEvent::AdmissionRequested { request_id, .. } => Some(request_id),
+            _ => None,
+        },
+    );
+    let (closed, close) = mpsc::channel();
+    let closing = system.clone();
+    std::thread::spawn(move || {
+        closing.close();
+        closed.send(()).expect("close still awaited");
+    });
+    close
+        .recv_timeout(Duration::from_secs(8))
+        .expect("close completes while the admission prompt is still open");
+    host.answer_admission_request(admission, true)?;
+    assert_eq!(
+        pending.join().expect("the request finishes"),
+        Err(crate::FfiError::NoSession),
+        "the closed desktop drops the late acceptance without dispatching the action"
+    );
+    assert!(
+        controller.controller_services()?.is_empty(),
+        "a late System service is retired"
+    );
+    assert_eq!(
+        system.ask(request),
+        Err(crate::FfiError::NoSession),
+        "queued work cannot reopen the closed service"
+    );
+    assert_eq!(
+        controller.controller_session(parent.id)?.phase,
+        FfiSessionPhase::Active,
+        "closing System leaves the parent connection available"
+    );
+
+    let reopened = DesktopSystem::new(controller.clone(), parent.id);
+    let answer = reopened.ask(request)?;
+    assert!(
+        matches!(answer, SystemAnswer::Operation(operation) if operation.state == FfiOperationState::Refused),
+        "a new desktop can use System and receives the fake host's refusal"
+    );
+    reopened.close();
+    assert!(
+        controller.controller_services()?.is_empty(),
+        "closing an open desktop forgets its System service"
+    );
+    Ok(())
+}
+
+#[test]
 fn producer_duration_report_crosses_the_ffi_boundary_into_diagnostics() {
     let host = core();
     let controller = core();

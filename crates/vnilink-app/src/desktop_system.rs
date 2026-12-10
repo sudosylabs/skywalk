@@ -1,0 +1,162 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! The System service a desktop opens on its connection. The first request asks the host
+//! for admission and opens the pipe. The desktop keeps that service until it is cancelled
+//! or the desktop closes. These calls can wait for the other computer.
+
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+
+use crate::{
+    FfiError, FfiServiceInfo, FfiServiceKind, FfiSystemAction, FfiSystemOperation,
+    SystemServiceHandle, VnilinkCore,
+};
+
+/// A request for the other computer's system service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemRequest {
+    Privacy(bool),
+    Action(FfiSystemAction),
+}
+
+/// What the system service answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SystemAnswer {
+    /// Whether privacy mode is on now.
+    Privacy(bool),
+    Operation(FfiSystemOperation),
+}
+
+/// The remote System service owned by one desktop.
+pub struct DesktopSystem {
+    core: Arc<VnilinkCore>,
+    connection: u64,
+    state: Mutex<State>,
+}
+
+enum State {
+    Idle,
+    Opening,
+    Open(Arc<System>),
+    Closed,
+}
+
+impl DesktopSystem {
+    pub fn new(core: Arc<VnilinkCore>, connection: u64) -> Self {
+        Self {
+            core,
+            connection,
+            state: Mutex::new(State::Idle),
+        }
+    }
+
+    /// Asks the other computer for an action, opening the service if necessary.
+    pub fn ask(&self, request: SystemRequest) -> Result<SystemAnswer, FfiError> {
+        self.service()?.ask(request)
+    }
+
+    fn service(&self) -> Result<Arc<System>, FfiError> {
+        let previous = {
+            let mut state = self.lock();
+            match &*state {
+                State::Closed => return Err(FfiError::NoSession),
+                State::Opening => return Err(FfiError::Busy),
+                State::Open(system) if !system.handle.is_cancelled() => return Ok(system.clone()),
+                State::Idle | State::Open(_) => {}
+            }
+            std::mem::replace(&mut *state, State::Opening)
+        };
+        if let State::Open(previous) = previous {
+            previous.close(&self.core);
+        }
+        let opened = System::open(&self.core, self.connection).map(Arc::new);
+        let mut state = self.lock();
+        if matches!(*state, State::Closed) {
+            drop(state);
+            if let Ok(system) = opened {
+                system.close(&self.core);
+            }
+            return Err(FfiError::NoSession);
+        }
+        *state = match &opened {
+            Ok(system) => State::Open(system.clone()),
+            Err(_) => State::Idle,
+        };
+        opened
+    }
+
+    /// Releases the service, including any privacy lease it holds. A request still queued on
+    /// this desktop cannot open another service once it is closed.
+    pub fn close(&self) {
+        let previous = std::mem::replace(&mut *self.lock(), State::Closed);
+        if let State::Open(system) = previous {
+            system.close(&self.core);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Drop for DesktopSystem {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+struct System {
+    owner: FfiServiceInfo,
+    handle: Arc<SystemServiceHandle>,
+}
+
+impl System {
+    fn open(core: &VnilinkCore, connection: u64) -> Result<Self, FfiError> {
+        let generation = core.controller_session(connection)?.generation;
+        let (answered, answer) = mpsc::channel();
+        core.admit(
+            connection,
+            generation,
+            FfiServiceKind::System,
+            move |result| {
+                answered.send(result).ok();
+            },
+        );
+        answer.recv().unwrap_or(Err(FfiError::NoSession))?;
+        let owner =
+            core.attach_controller_service(connection, generation, FfiServiceKind::System)?;
+        match core.open_system_service(owner.id, owner.generation) {
+            Ok(handle) => Ok(Self { owner, handle }),
+            Err(error) => {
+                core.retire_controller_service(&owner);
+                Err(error)
+            }
+        }
+    }
+
+    fn ask(&self, request: SystemRequest) -> Result<SystemAnswer, FfiError> {
+        match request {
+            SystemRequest::Privacy(on) => {
+                let block_input = on && self.handle.support()?.support.input_block;
+                let state = self.handle.set_privacy(on, block_input)?;
+                Ok(SystemAnswer::Privacy(
+                    state.display_private || state.input_blocked,
+                ))
+            }
+            SystemRequest::Action(action) => {
+                self.handle.execute(action).map(SystemAnswer::Operation)
+            }
+        }
+    }
+
+    fn close(&self, core: &VnilinkCore) {
+        self.handle.close();
+        core.retire_controller_service(&self.owner);
+    }
+}

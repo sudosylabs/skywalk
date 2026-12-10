@@ -422,6 +422,18 @@ impl VnilinkCore {
     pub fn forget_controller_service(&self, id: u64) -> Result<(), FfiError> {
         self.inner.forget_controller_service(id).map_err(map_error)
     }
+
+    /// Closes and forgets a controller service owned by this application. A newer generation
+    /// may already own the service, in which case this owner cannot retire it.
+    pub fn retire_controller_service(&self, owner: &FfiServiceInfo) {
+        if let Err(error) = self.close_controller_service(owner.id, owner.generation) {
+            tracing::debug!(%error, "the controller service could not be closed");
+            return;
+        }
+        if let Err(error) = self.forget_controller_service(owner.id) {
+            tracing::debug!(%error, "the controller service could not be forgotten");
+        }
+    }
 }
 
 pub struct FilesService {
