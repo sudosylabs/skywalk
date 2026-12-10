@@ -37,6 +37,8 @@ pub struct TextField {
     /// count.
     unit: Option<SharedString>,
     placeholder: SharedString,
+    /// Drawn quietly before the text, such as a filter's magnifying glass.
+    icon: Option<crate::icons::Icon>,
     width: Pixels,
     disabled: bool,
     focused: bool,
@@ -80,6 +82,7 @@ impl TextField {
             input,
             unit: None,
             placeholder: SharedString::default(),
+            icon: None,
             width: px(88.),
             disabled: false,
             focused: false,
@@ -101,6 +104,11 @@ impl TextField {
     pub fn masked(self, window: &mut Window, cx: &mut Context<Self>) -> Self {
         self.input
             .update(cx, |input, cx| input.set_masked(true, window, cx));
+        self
+    }
+
+    pub fn with_icon(mut self, icon: crate::icons::Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -195,6 +203,9 @@ impl Render for TextField {
                     colors.text
                 })
                 .when(self.disabled && !high_contrast, |field| field.opacity(0.45))
+                .when_some(self.icon, |field, icon| {
+                    field.child(icon.render(size::ICON_TAB, colors.text_muted))
+                })
                 .when_some(self.unit.clone(), |field, unit| {
                     field.child(
                         div()

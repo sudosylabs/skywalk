@@ -50,6 +50,10 @@ pub enum Icon {
     WindowsLogo,
     LinuxLogo,
     Add,
+    Back,
+    File,
+    Search,
+    Download,
 }
 
 macro_rules! icon_files {
@@ -105,6 +109,10 @@ icon_files! {
     WindowsLogo => "windows-logo.svg",
     LinuxLogo => "linux-logo.svg",
     Add => "plus.svg",
+    Back => "caret-left.svg",
+    File => "file.svg",
+    Search => "magnifying-glass.svg",
+    Download => "arrow-down.svg",
 }
 
 const PREFIX: &str = "icons/";

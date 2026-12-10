@@ -100,6 +100,9 @@ pub enum Trigger {
     Text(Label),
     /// An icon alone; the menu's label names it.
     Icon(Icon),
+    /// No button: the menu opens where it is asked to ([`Menu::open_at`]), as a context menu
+    /// does, and gives focus back to what had it.
+    Context,
 }
 
 pub struct Menu {
@@ -111,6 +114,9 @@ pub struct Menu {
     highlighted: Option<usize>,
     button: FocusHandle,
     list: FocusHandle,
+    /// Where a context menu opened, and what had focus before it.
+    at: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    return_focus: Option<FocusHandle>,
 }
 
 impl Menu {
@@ -131,7 +137,29 @@ impl Menu {
             highlighted: None,
             button: cx.focus_handle(),
             list: cx.focus_handle(),
+            at: None,
+            return_focus: None,
         }
+    }
+
+    /// Opens a context menu at `position` in the window, with the first entry highlighted
+    /// when a key opened it.
+    pub fn open_at(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.return_focus = window.focused(cx);
+        self.at = Some(position);
+        self.open = Some((self.entries)(cx));
+        self.highlighted = None;
+        if by_key {
+            self.move_highlight(1, cx);
+        }
+        self.list.focus(window, cx);
+        cx.notify();
     }
 
     pub fn is_open(&self) -> bool {
@@ -152,7 +180,11 @@ impl Menu {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.take().is_some() {
-            self.button.focus(window, cx);
+            match (&self.trigger, self.return_focus.take()) {
+                (Trigger::Context, Some(focus)) => focus.focus(window, cx),
+                (Trigger::Context, None) => {}
+                _ => self.button.focus(window, cx),
+            }
             cx.notify();
         }
     }
@@ -353,8 +385,23 @@ impl Render for Menu {
                 .justify_center()
                 .w(size::CONTROL)
                 .child(icon.render(size::ICON_BUTTON_GLYPH, colors.text)),
+            Trigger::Context => button,
         };
         let _ = window;
+        if let Trigger::Context = self.trigger {
+            let at = self.at.unwrap_or_default();
+            return div().when(open, |menu| {
+                menu.child(
+                    deferred(
+                        anchored()
+                            .position(at)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(self.list(cx)),
+                    )
+                    .with_priority(1),
+                )
+            });
+        }
         div().flex().flex_col().child(button).when(open, |menu| {
             menu.child(
                 deferred(
