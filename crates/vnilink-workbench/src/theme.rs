@@ -345,6 +345,15 @@ impl Theme {
         ]
     }
 
+    /// The border of a field and its ring when the field has focus.
+    pub fn field_outline(&self, surface: Hsla, focused: bool) -> Vec<BoxShadow> {
+        let mut outline = vec![inset_ring(self.colors.line_strong, px(1.))];
+        if focused {
+            outline.extend(self.focus_ring(surface));
+        }
+        outline
+    }
+
     /// The 1 px hairline around a panel, a group or a card, drawn inside its bounds.
     pub fn hairline(&self) -> Vec<BoxShadow> {
         vec![inset_ring(self.colors.line, px(1.))]

@@ -31,10 +31,11 @@ use vnilink_app::{OsPermission, OsPermissionStatus};
 use super::{ChoiceStyle, KeptFieldKind, MediaKind, Page, Row, RowKind, Section};
 use crate::{
     engine::{Engine, Kept, RelayToken, Shells},
+    home::PanelHeader,
     permissions::Permissions,
     settings::{Settings, UserSettings, model::PointerSpeed},
     sign_in::{self, SignIn},
-    theme::{Theme, inset_ring, size, space, text},
+    theme::{Theme, inset_ring, space, text},
     ui::{
         ButtonKind, Dropdown, DropdownChanged, FieldEvent, Segmented, TextButton, TextField,
         Toggle, Tone, presence_dot,
@@ -733,19 +734,7 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .size_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(size::PANEL_HEADER)
-                    .px(space::S5)
-                    .border_b_1()
-                    .border_color(colors.line)
-                    .text_size(text::PAGE)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.title),
-            )
+            .child(PanelHeader::new(self.title))
             .child(
                 div()
                     .id("settings-scroll")

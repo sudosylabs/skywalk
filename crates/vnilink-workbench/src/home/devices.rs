@@ -15,6 +15,7 @@ use gpui_kit::{
     Subscription, WeakEntity, Window, base::Button, div, prelude::FluentBuilder as _, px, rgb,
 };
 
+use super::PanelHeader;
 use crate::{
     computers::{Device, Devices, Presence, Screen, Unavailable},
     engine::Engine,
@@ -71,8 +72,6 @@ impl DevicesPage {
     }
 
     fn header(&self, devices: &Devices, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
-        let colors = theme.colors.clone();
         let (note, filter, pair) = match devices {
             Devices::Loading => (Some("Loading computers…".to_owned()), false, true),
             Devices::Unavailable(_) => (None, false, true),
@@ -80,37 +79,15 @@ impl DevicesPage {
             Devices::Ready(list) => (Some(list.len().to_string()), true, true),
         };
         let unavailable = matches!(devices, Devices::Unavailable(_));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S2H)
-            .h(size::PANEL_HEADER)
-            .px(space::S5)
-            .border_b_1()
-            .border_color(colors.line)
-            .child(
-                div()
-                    .text_size(text::PAGE)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Devices"),
-            )
-            .when_some(note, |head, note| {
-                head.child(
-                    div()
-                        .text_size(text::SMALL)
-                        .text_color(colors.text_faint)
-                        .child(note),
-                )
-            })
-            .child(div().flex_1())
+        PanelHeader::new("Devices")
+            .note(note)
             .when(filter, |head| {
                 let selected = match self.filter {
                     Filter::All => 0,
                     Filter::Online => 1,
                 };
                 let page = cx.entity().downgrade();
-                head.child(
+                head.action(
                     Segmented::new("filter", "Show", ["All", "Online"], selected).on_change(
                         move |index, _, cx| {
                             page.update(cx, |page, cx| {
@@ -125,10 +102,10 @@ impl DevicesPage {
                         },
                     ),
                 )
-                .child(vertical_divider(cx))
+                .action(vertical_divider(cx))
             })
             .when(pair, |head| {
-                head.child(
+                head.action(
                     TextButton::new("pair", "Pair a computer", ButtonKind::Secondary)
                         .disabled(unavailable)
                         .on_click(|_, _, cx| {

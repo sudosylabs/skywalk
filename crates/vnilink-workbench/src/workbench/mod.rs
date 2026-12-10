@@ -32,7 +32,7 @@ use crate::{
         ToggleFullScreen, Zoom,
     },
     engine::{Engine, EngineEvent},
-    home::{Home, pages::PageId},
+    home::{self, Home, pages::PageId},
     pairing::{Pairing, sheet::PairingSheet},
     theme::Theme,
 };
@@ -154,20 +154,6 @@ impl Workbench {
         .detach();
     }
 
-    /// Shows `page` of Home, selecting its tab.
-    fn show_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
-        let home = self.tabs.read(cx).tabs().iter().find_map(|tab| {
-            tab.view()
-                .downcast::<Home>()
-                .ok()
-                .map(|home| (tab.id(), home))
-        });
-        if let Some((id, home)) = home {
-            self.tabs.update(cx, |tabs, cx| tabs.select(id, window, cx));
-            home.update(cx, |home, cx| home.show(page, cx));
-        }
-    }
-
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.tabs.read(cx).active().map(|tab| tab.id()) else {
             return;
@@ -189,7 +175,7 @@ impl Render for Workbench {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.show_page(PageId::General, window, cx)
+                home::show_page(&this.tabs, PageId::General, window, cx)
             }))
             .on_action(cx.listener(|_, _: &PairComputer, _, cx| {
                 Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))

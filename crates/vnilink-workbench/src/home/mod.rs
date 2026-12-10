@@ -19,9 +19,9 @@ pub mod settings;
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyView, App, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     base::{Tab, Tabs},
     div,
     prelude::FluentBuilder as _,
@@ -46,6 +46,84 @@ pub struct Home {
     focus: FocusHandle,
     _settings: Subscription,
     _engine: Subscription,
+}
+
+/// Selects the permanent Home tab and shows one of its pages.
+pub(crate) fn show_page(
+    tabs: &Entity<TabService>,
+    page: PageId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let home = tabs
+        .read(cx)
+        .tabs()
+        .iter()
+        .find_map(|tab| tab.view().downcast::<Home>().ok());
+    if let Some(home) = home {
+        tabs.update(cx, |tabs, cx| tabs.select(home.entity_id(), window, cx));
+        home.update(cx, |home, cx| home.show(page, cx));
+    }
+}
+
+/// The top of a Home panel, with optional status beside its title and actions at the right.
+#[derive(IntoElement)]
+struct PanelHeader {
+    title: &'static str,
+    note: Option<String>,
+    actions: Vec<AnyElement>,
+}
+
+impl PanelHeader {
+    fn new(title: &'static str) -> Self {
+        Self {
+            title,
+            note: None,
+            actions: Vec::new(),
+        }
+    }
+
+    fn note(mut self, note: Option<String>) -> Self {
+        self.note = note;
+        self
+    }
+
+    fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for PanelHeader {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = &Theme::get(cx).colors;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::S2H)
+            .h(size::PANEL_HEADER)
+            .px(space::S5)
+            .border_b_1()
+            .border_color(colors.line)
+            .child(
+                div()
+                    .text_size(text::PAGE)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.title),
+            )
+            .when_some(self.note, |header, note| {
+                header.child(
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(colors.text_faint)
+                        .child(note),
+                )
+            })
+            .when(!self.actions.is_empty(), |header| {
+                header.child(div().flex_1()).children(self.actions)
+            })
+    }
 }
 
 impl Home {

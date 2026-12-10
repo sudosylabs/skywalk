@@ -18,7 +18,7 @@ use gpui_kit::{
     px,
 };
 
-use crate::theme::{Theme, inset_ring, size, space, text};
+use crate::theme::{Theme, size, space, text};
 
 /// What happened in a field.
 pub enum FieldEvent {
@@ -170,10 +170,7 @@ impl Render for TextField {
         let theme = Theme::get(cx);
         let colors = &theme.colors;
         let high_contrast = theme.is_high_contrast();
-        let mut ring = vec![inset_ring(colors.line_strong, px(1.))];
-        if self.focused {
-            ring.extend(theme.focus_ring(colors.panel));
-        }
+        let ring = theme.field_outline(colors.panel, self.focused);
         div()
             .flex()
             .flex_none()

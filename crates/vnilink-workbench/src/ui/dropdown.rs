@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::{
     icons::Icon,
-    theme::{Theme, inset_ring, size, space, text},
+    theme::{Theme, size, space, text},
 };
 
 /// A person chose the option at this index.
@@ -122,10 +122,7 @@ impl Render for Dropdown {
         let colors = theme.colors.clone();
         let high_contrast = theme.is_high_contrast();
         let radius = theme.radius.md;
-        let mut ring = vec![inset_ring(colors.line_strong, px(1.))];
-        if self.button.is_focused(window) {
-            ring.extend(theme.focus_ring(colors.panel));
-        }
+        let ring = theme.field_outline(colors.panel, self.button.is_focused(window));
         let value = self
             .selected
             .and_then(|index| self.options.get(index))

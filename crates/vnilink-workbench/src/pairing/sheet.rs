@@ -427,10 +427,8 @@ impl PairingSheet {
                     .justify_center()
                     .gap(space::S1H)
                     .children((0..CODE_DIGITS).map(|index| {
-                        let mut ring = vec![inset_ring(colors.line_strong, px(1.))];
-                        if index == cursor && focused && !busy {
-                            ring.extend(theme.focus_ring(colors.overlay));
-                        }
+                        let ring = theme
+                            .field_outline(colors.overlay, index == cursor && focused && !busy);
                         div()
                             .when(index == CODE_DIGITS / 2, |cell| cell.ml(space::S1H))
                             .flex()

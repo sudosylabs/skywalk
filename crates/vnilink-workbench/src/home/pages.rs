@@ -8,17 +8,18 @@
 //! The pages Home's sidebar lists, in order, and how each is built.
 
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    AnyView, App, AppContext as _, Context, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div,
 };
 
 use super::{
+    PanelHeader,
     devices::DevicesPage,
     settings::{self, SettingsPage},
 };
 use crate::{
     icons::Icon,
-    theme::{Theme, size, space, text},
+    theme::{Theme, space, text},
     workbench::tabs::TabService,
 };
 
@@ -182,19 +183,7 @@ impl Render for Unbuilt {
             .flex()
             .flex_col()
             .size_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(size::PANEL_HEADER)
-                    .px(space::S5)
-                    .border_b_1()
-                    .border_color(colors.line)
-                    .text_size(text::PAGE)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.page.title),
-            )
+            .child(PanelHeader::new(self.page.title))
             .child(
                 div()
                     .p(space::S5)

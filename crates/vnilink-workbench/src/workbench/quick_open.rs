@@ -26,7 +26,7 @@ use crate::{
     diagnostics,
     engine::Engine,
     home::{
-        Home,
+        self,
         pages::{Group, PAGES, PageId},
         settings,
     },
@@ -445,18 +445,8 @@ fn run(target: Target, tabs: &WeakEntity<TabService>, window: &mut Window, cx: &
             }
         }
         Target::Page(page) => {
-            let Some(tabs) = tabs.upgrade() else {
-                return;
-            };
-            let home = tabs.read(cx).tabs().iter().find_map(|tab| {
-                tab.view()
-                    .downcast::<Home>()
-                    .ok()
-                    .map(|home| (tab.id(), home))
-            });
-            if let Some((id, home)) = home {
-                tabs.update(cx, |tabs, cx| tabs.select(id, window, cx));
-                home.update(cx, |home, cx| home.show(page, cx));
+            if let Some(tabs) = tabs.upgrade() {
+                home::show_page(&tabs, page, window, cx);
             }
         }
         Target::Command(Command::PairComputer) => {
