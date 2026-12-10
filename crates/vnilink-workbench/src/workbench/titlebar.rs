@@ -5,16 +5,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The titlebar: the open tabs, the search field, and on Windows and Linux the window's own
+//! The titlebar: the open tabs and, on Windows and Linux the window's own
 //! controls. It is also where the window is dragged from.
 //!
 //! The tabs are one tab list (crate::language::messages(cx).tabs_open_views()) with Home first: one tab stop, the arrow keys move
 //! between tabs and Enter opens one, as gpui-base's tab list provides.
 
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowControlArea,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowControlArea,
     base::{Button, Tab, Tabs},
     div,
     prelude::FluentBuilder as _,
@@ -26,33 +26,21 @@ use crate::{
     platform::Platform,
     theme::{Theme, inset_ring, size, space, text},
     ui::presence_dot,
-    workbench::{
-        quick_open::QuickOpen,
-        tabs::{TabService, TabsChanged},
-    },
+    workbench::tabs::{TabService, TabsChanged},
 };
 
 pub struct Titlebar {
     tabs: Entity<TabService>,
-    search: Entity<QuickOpen>,
     _tabs_changed: Subscription,
 }
 
 impl Titlebar {
-    pub fn new(tabs: Entity<TabService>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(tabs: Entity<TabService>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
-        let search = cx.new(|cx| QuickOpen::new(tabs.downgrade(), window, cx));
         Self {
             tabs,
-            search,
             _tabs_changed: subscription,
         }
-    }
-
-    /// Opens the search field with `query` in it.
-    pub fn search(&self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.search
-            .update(cx, |search, cx| search.open(query, window, cx));
     }
 
     fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -253,7 +241,6 @@ impl Render for Titlebar {
             })
             .child(self.tab_strip(cx))
             .child(div().flex_1().min_w(space::S6))
-            .child(self.search.clone())
             .when(platform.draws_window_controls(), |bar| {
                 bar.child(self.window_controls(window, cx))
             })

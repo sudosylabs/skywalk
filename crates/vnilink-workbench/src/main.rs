@@ -23,7 +23,6 @@
 //!   `host-ended`, `host-permission` or `lost` (see `desktop::Phase::sample`). Give a
 //!   `--devices` sample with it. A live tab can show a part that waits for a person after a
 //!   colon: `live:details`, `live:more`, `live:confirm` or `live:notice`.
-//! - `--search <text>`: the titlebar's search open with `text` typed in it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.
 //! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
@@ -64,7 +63,6 @@ struct Options {
     sample: Option<Sample>,
     pairing: Option<pairing::Sample>,
     remote: Option<(Phase, Option<String>)>,
-    search: Option<String>,
     /// An invitation named on the command line, as a file association does.
     invitation: Option<String>,
     page: PageId,
@@ -78,7 +76,6 @@ impl Options {
         let mut options = Self {
             sample: None,
             pairing: None,
-            search: None,
             invitation: None,
             remote: None,
             page: PageId::Devices,
@@ -117,7 +114,6 @@ impl Options {
                         Phase::sample(name).ok_or_else(|| words.startup_unknown_state(name))?;
                     options.remote = Some((phase, part));
                 }
-                "--search" => options.search = Some(value()?),
                 "--page" => {
                     let name = value()?;
                     options.page =
@@ -250,18 +246,11 @@ fn main() {
         cx.set_global(Theme::new(scheme, platform));
         app::init(options.scheme.is_none(), cx);
         let remote = options.remote.clone();
-        let search = options.search.clone();
         app::open_window(
             options.page,
             move |workbench, window, cx| {
                 if let Some((phase, part)) = remote {
                     open_remote_sample(workbench, phase, part, window, cx);
-                }
-                if let Some(query) = search {
-                    let workbench = workbench.clone();
-                    window.defer(cx, move |window, cx| {
-                        workbench.update(cx, |workbench, cx| workbench.search(&query, window, cx))
-                    });
                 }
             },
             cx,

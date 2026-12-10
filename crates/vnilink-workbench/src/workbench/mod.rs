@@ -5,12 +5,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The window: its titlebar of tabs and search ([`quick_open`]) above the active tab's view,
+//! The window: its titlebar of tabs above the active tab's view,
 //! the tab service they share, and the commands that act on them. The window also puts the engine's admission requests
 //! to its person, one at a time, with Decline as the default answer, and shows the pairing
 //! sheet over everything while pairing is on screen.
 
-pub mod quick_open;
 pub mod remote;
 pub mod tabs;
 pub mod titlebar;
@@ -38,7 +37,7 @@ use crate::{
     theme::Theme,
 };
 
-actions!(workbench, [CloseTab, Search]);
+actions!(workbench, [CloseTab]);
 
 /// The key context the workbench's bindings apply in.
 pub const KEY_CONTEXT: &str = "Workbench";
@@ -73,7 +72,7 @@ impl Workbench {
         let tabs = cx.new(|_| TabService::new());
         let home = cx.new(|cx| Home::new(tabs.downgrade(), page, cx));
         tabs::open(&tabs, home, window, cx);
-        let titlebar = cx.new(|cx| Titlebar::new(tabs.clone(), window, cx));
+        let titlebar = cx.new(|cx| Titlebar::new(tabs.clone(), cx));
         let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
         let engine = cx.subscribe_in(&Engine::global(cx), window, Self::engine_event);
         let pairing = cx.new(|cx| PairingSheet::new(window, cx));
@@ -88,12 +87,6 @@ impl Workbench {
             _tabs_changed: subscription,
             _engine: engine,
         }
-    }
-
-    /// Opens the titlebar's search with `query` in it.
-    pub fn search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.titlebar
-            .update(cx, |titlebar, cx| titlebar.search(query, window, cx));
     }
 
     fn engine_event(
@@ -188,9 +181,6 @@ impl Render for Workbench {
                     .on_action(cx.listener(|_, _: &OpenInvitation, _, cx| {
                         Pairing::global(cx).update(cx, |pairing, cx| pairing.choose_invitation(cx))
                     }))
-                    .on_action(
-                        cx.listener(|this, _: &Search, window, cx| this.search("", window, cx)),
-                    )
             })
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())

@@ -877,6 +877,19 @@ impl SettingsPage {
                 }
             }
             (RowKind::Permission(permission), _) => permission_status(&id, *permission, cx),
+            (RowKind::Command { label, run }, _) => {
+                let run = *run;
+                Some(
+                    TextButton::new(
+                        SharedString::from(id.clone()),
+                        label(messages(cx)),
+                        ButtonKind::Secondary,
+                    )
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| run(window, cx))
+                    .into_any_element(),
+                )
+            }
             (RowKind::SignIn, _) => {
                 let state = self.sign_in.unwrap_or(SignIn::Unsupported);
                 let page = page.clone();

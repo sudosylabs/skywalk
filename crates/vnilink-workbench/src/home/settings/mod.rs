@@ -20,6 +20,7 @@ mod page;
 
 use std::{fmt::Display, rc::Rc};
 
+use gpui_kit::{App, Window};
 use vnilink::{
     CustomRelay, SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport,
     power::PowerPolicy, terminal::MAX_TERMINAL_SESSIONS,
@@ -130,6 +131,11 @@ pub enum RowKind {
     Relays,
     /// A field that adds a relay to [`RowKind::Relays`].
     AddRelay,
+    /// A button that does something now, such as exporting diagnostics.
+    Command {
+        label: Label,
+        run: fn(&mut Window, &mut App),
+    },
 }
 
 /// Unit displayed beside a numeric settings field.
@@ -561,6 +567,22 @@ fn general() -> Page {
                         ChoiceStyle::List,
                         |settings| settings.diagnostics.application_log,
                         |settings, level| settings.diagnostics.application_log = level,
+                    ),
+                    Row::other(
+                        Messages::settings_diagnostics_report,
+                        Some(Messages::settings_diagnostics_report_help),
+                        RowKind::Command {
+                            label: Messages::settings_export,
+                            run: crate::diagnostics::export,
+                        },
+                    ),
+                    Row::other(
+                        Messages::settings_logs,
+                        None,
+                        RowKind::Command {
+                            label: Messages::settings_open_folder,
+                            run: crate::diagnostics::open_logs_folder,
+                        },
                     ),
                 ],
             ),

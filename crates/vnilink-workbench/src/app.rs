@@ -41,7 +41,7 @@ use crate::{
     platform::Platform,
     settings::Settings,
     theme::{Scheme, Theme},
-    workbench::{CloseTab, KEY_CONTEXT, Search, Workbench},
+    workbench::{CloseTab, KEY_CONTEXT, Workbench},
 };
 
 actions!(
@@ -94,14 +94,13 @@ pub fn init(follows_theme: bool, cx: &mut App) {
 
 fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
     let mac = platform == Platform::MacOs;
-    let [quit, close_tab, search, open_invitation, settings] = match mac {
-        true => ["cmd-q", "cmd-w", "cmd-k", "cmd-o", "cmd-,"],
-        false => ["ctrl-q", "ctrl-w", "ctrl-k", "ctrl-o", "ctrl-,"],
+    let [quit, close_tab, open_invitation, settings] = match mac {
+        true => ["cmd-q", "cmd-w", "cmd-o", "cmd-,"],
+        false => ["ctrl-q", "ctrl-w", "ctrl-o", "ctrl-,"],
     };
     let mut bindings = vec![
         KeyBinding::new(quit, Quit, None),
         KeyBinding::new(close_tab, CloseTab, Some(KEY_CONTEXT)),
-        KeyBinding::new(search, Search, Some(KEY_CONTEXT)),
         KeyBinding::new(open_invitation, OpenInvitation, Some(KEY_CONTEXT)),
         KeyBinding::new(settings, OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(sheet::KEY_CONTEXT)),
@@ -163,11 +162,10 @@ fn menus(words: &crate::language::Messages) -> Vec<Menu> {
         },
         Menu {
             name: words.menu_view().into(),
-            items: vec![
-                MenuItem::action(words.menu_search_or_connect(), Search),
-                MenuItem::separator(),
-                MenuItem::action(words.menu_toggle_full_screen(), ToggleFullScreen),
-            ],
+            items: vec![MenuItem::action(
+                words.menu_toggle_full_screen(),
+                ToggleFullScreen,
+            )],
             disabled: false,
         },
         Menu {

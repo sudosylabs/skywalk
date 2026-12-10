@@ -16,7 +16,6 @@ menu-copy = Copy
 menu-paste = Paste
 menu-select-all = Select All
 menu-view = View
-menu-search-or-connect = Search or Connect…
 menu-toggle-full-screen = Toggle Full Screen
 menu-window = Window
 menu-minimize = Minimize
@@ -24,20 +23,6 @@ menu-zoom = Zoom
 menu-help = Help
 menu-export-diagnostics = Export Diagnostics…
 menu-open-logs-folder = Open Logs Folder
-
-## Search
-
-search-export = Export diagnostics…
-search-logs = Open logs folder
-search-search-or-connect = Search or connect
-search-placeholder = Computers, settings, commands
-search-results = Results
-search-nothing-matches = Nothing matches
-search-connect = Connect
-search-command = Command
-search-home = Home
-search-settings = Settings
-search-device-keywords = connect computer
 
 ## Home
 
