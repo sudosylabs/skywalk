@@ -88,8 +88,8 @@ impl Command {
         match self {
             Self::PairComputer => words.pair_search_start().into(),
             Self::OpenInvitation => words.pair_open().into(),
-            Self::ExportDiagnostics => "Export diagnostics…".into(),
-            Self::OpenLogsFolder => "Open logs folder".into(),
+            Self::ExportDiagnostics => words.search_export().into(),
+            Self::OpenLogsFolder => words.search_logs().into(),
         }
     }
 }
@@ -122,9 +122,17 @@ pub struct QuickOpen {
 impl QuickOpen {
     pub fn new(tabs: WeakEntity<TabService>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
-            let mut field =
-                TextField::new("Search or connect", window, cx).with_width(size::SEARCH);
-            field.set_placeholder("Computers, settings, commands", window, cx);
+            let mut field = TextField::new(
+                crate::language::messages(cx).search_search_or_connect(),
+                window,
+                cx,
+            )
+            .with_width(size::SEARCH);
+            field.set_placeholder(
+                crate::language::messages(cx).search_placeholder(),
+                window,
+                cx,
+            );
             field
         });
         let subscription = cx.subscribe(&field, |this, _, event: &FieldEvent, cx| {
@@ -225,7 +233,7 @@ impl QuickOpen {
         let focused = theme.focus_ring(colors.window);
         Button::new("search")
             .track_focus(&self.button)
-            .accessibility_label("Search or connect")
+            .accessibility_label(crate::language::messages(cx).search_search_or_connect())
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation()
             })
@@ -244,7 +252,11 @@ impl QuickOpen {
             .text_size(text::CONTROL)
             .text_color(colors.text_faint)
             .child(Icon::Search.render(size::ICON_TAB, colors.text_faint))
-            .child(div().flex_1().child("Search or connect"))
+            .child(
+                div()
+                    .flex_1()
+                    .child(crate::language::messages(cx).search_search_or_connect()),
+            )
             .child(shortcut())
     }
 
@@ -312,7 +324,7 @@ impl QuickOpen {
             .overflow_y_scroll()
             .max_h(RESULTS_HEIGHT)
             .role(Role::ListBox)
-            .aria_label("Results")
+            .aria_label(crate::language::messages(cx).search_results())
             .mt(space::S1)
             .w(px(360.))
             .p(space::S1)
@@ -326,7 +338,7 @@ impl QuickOpen {
                         .px(space::S2)
                         .py(space::S2)
                         .text_color(colors.text_muted)
-                        .child("Nothing matches"),
+                        .child(crate::language::messages(cx).search_nothing_matches()),
                 )
             })
             .children(rows)
@@ -368,6 +380,7 @@ fn shortcut() -> &'static str {
 /// typed, every computer, page and command; settings show once something is. A result is
 /// found by its label, and a computer or pairing command also by "connect".
 fn picks(query: &str, cx: &App) -> Vec<Pick> {
+    let messages = crate::language::messages(cx);
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let matches = |pick: &Pick| {
         let haystack = format!("{} {}", pick.label, pick.keywords).to_lowercase();
@@ -381,25 +394,24 @@ fn picks(query: &str, cx: &App) -> Vec<Pick> {
     if let Devices::Ready(devices) = Engine::global(cx).read(cx).devices() {
         all.extend(devices.iter().map(|device| Pick {
             label: device.name.clone(),
-            detail: "Connect".into(),
-            keywords: "connect computer".into(),
+            detail: messages.search_connect().into(),
+            keywords: messages.search_device_keywords().into(),
             target: Target::Computer(device.clone()),
         }));
     }
-    let messages = crate::language::messages(cx);
     all.extend(Command::ALL.into_iter().map(|command| Pick {
         label: command.label(messages),
-        detail: "Command".into(),
+        detail: messages.search_command().into(),
         keywords: command.keywords(messages),
         target: Target::Command(command),
     }));
     for page in PAGES {
         let detail = match page.group {
-            Group::Main => "Home",
-            Group::Settings => "Settings",
+            Group::Main => messages.search_home(),
+            Group::Settings => messages.search_settings(),
         };
         all.push(Pick {
-            label: page.title.into(),
+            label: (page.title)(messages).into(),
             detail: detail.into(),
             keywords: "".into(),
             target: Target::Page(page.id),
@@ -410,14 +422,15 @@ fn picks(query: &str, cx: &App) -> Vec<Pick> {
             let Some(definition) = settings::page(page.id) else {
                 continue;
             };
+            let title: SharedString = (page.title)(messages).into();
             all.extend(
                 definition
                     .sections
                     .iter()
                     .flat_map(|section| &section.rows)
                     .map(|row| Pick {
-                        label: row.title.into(),
-                        detail: page.title.into(),
+                        label: (row.title)(messages).into(),
+                        detail: title.clone(),
                         keywords: "".into(),
                         target: Target::Page(page.id),
                     }),
@@ -525,6 +538,18 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(cx.update(|_, cx| Pairing::global(cx).read(cx).is_shown()));
+    }
+
+    #[gpui::test]
+    fn searching_a_translated_page_title_finds_the_same_settings_page(cx: &mut TestAppContext) {
+        let (_, cx) = workbench(cx);
+        cx.update(|_, cx| {
+            cx.set_global(crate::language::polish_fixture());
+            let found = picks("ogól", cx);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].label.as_ref(), "Ogólne");
+            assert_eq!(found[0].target, Target::Page(PageId::General));
+        });
     }
 
     #[gpui::test]

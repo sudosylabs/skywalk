@@ -69,15 +69,15 @@ pub(crate) fn show_page(
 /// The top of a Home panel, with optional status beside its title and actions at the right.
 #[derive(IntoElement)]
 struct PanelHeader {
-    title: &'static str,
+    title: SharedString,
     note: Option<String>,
     actions: Vec<AnyElement>,
 }
 
 impl PanelHeader {
-    fn new(title: &'static str) -> Self {
+    fn new(title: impl Into<SharedString>) -> Self {
         Self {
-            title,
+            title: title.into(),
             note: None,
             actions: Vec::new(),
         }
@@ -171,10 +171,11 @@ impl Home {
                         .text_size(text::LABEL)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors.text_faint)
-                        .child("Settings")
+                        .child(crate::language::messages(cx).home_settings())
                         .into_any_element(),
                 );
             }
+            let title: SharedString = (page.title)(crate::language::messages(cx)).into();
             let selected = page.id == self.page;
             let (background, foreground) = match (selected, high_contrast) {
                 (true, true) => (colors.selected, colors.on_ink),
@@ -187,7 +188,7 @@ impl Home {
             rows.push(
                 Tab::new(("page", index))
                     .selected(selected)
-                    .accessibility_label(page.title)
+                    .accessibility_label(title.clone())
                     .set_position(index + 1, PAGES.len())
                     .flex()
                     .items_center()
@@ -209,7 +210,7 @@ impl Home {
                         home.update(cx, |home, cx| home.show(id, cx)).ok();
                     })
                     .child(page.icon.render(size::ICON_SIDEBAR, foreground))
-                    .child(div().flex_1().child(page.title))
+                    .child(div().flex_1().child(title))
                     .when(page.id == PageId::Devices, |row| {
                         row.when_some(count, |row, count| {
                             let color = if selected && high_contrast {
@@ -230,7 +231,7 @@ impl Home {
         }
         Tabs::new("home-navigation")
             .axis(gpui_kit::Axis::Vertical)
-            .aria_label("Home navigation")
+            .aria_label(crate::language::messages(cx).home_home_navigation())
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -248,12 +249,14 @@ impl Home {
         let engine = Engine::global(cx).read(cx);
         let accepting = engine.is_hosting();
         let state = match (engine.is_opening(), engine.has_failed(), accepting, wanted) {
-            (true, ..) => "Starting…",
-            (_, true, ..) => "Unavailable",
-            (_, _, true, true) => "Accepting connections",
-            (_, _, false, true) => "Starting to accept connections…",
-            (_, _, true, false) => "Stopping…",
-            (_, _, false, false) => "Not accepting connections",
+            (true, ..) => crate::language::messages(cx).home_starting(),
+            (_, true, ..) => crate::language::messages(cx).home_unavailable(),
+            (_, _, true, true) => crate::language::messages(cx).home_accepting_connections(),
+            (_, _, false, true) => {
+                crate::language::messages(cx).home_starting_to_accept_connections()
+            }
+            (_, _, true, false) => crate::language::messages(cx).home_stopping(),
+            (_, _, false, false) => crate::language::messages(cx).home_not_accepting_connections(),
         };
         let name = engine.this_computer().clone();
         let in_use = engine.in_use_by().cloned();
@@ -292,20 +295,24 @@ impl Home {
                             ),
                     )
                     .child(
-                        Toggle::new("accept-connections", "Accept connections", wanted)
-                            .disabled(failed)
-                            .on_change(|checked, _, cx| {
-                                Settings::global(cx)
-                                    .update(cx, |settings, cx| {
-                                        settings.update(
-                                            move |settings| {
-                                                settings.general.accept_connections = checked
-                                            },
-                                            cx,
-                                        )
-                                    })
-                                    .detach();
-                            }),
+                        Toggle::new(
+                            "accept-connections",
+                            crate::language::messages(cx).home_accept_connections(),
+                            wanted,
+                        )
+                        .disabled(failed)
+                        .on_change(|checked, _, cx| {
+                            Settings::global(cx)
+                                .update(cx, |settings, cx| {
+                                    settings.update(
+                                        move |settings| {
+                                            settings.general.accept_connections = checked
+                                        },
+                                        cx,
+                                    )
+                                })
+                                .detach();
+                        }),
                     ),
             )
             .when_some(in_use.filter(|_| accepting), |card, name| {
@@ -318,11 +325,9 @@ impl Home {
                         .line_height(gpui_kit::relative(1.45))
                         .text_color(colors.text_secondary)
                         .child(div().pt(px(5.)).child(presence_dot(Tone::Ok, cx)))
-                        .child(
-                            div().flex_1().min_w_0().child(SharedString::from(format!(
-                                "{name} is using this computer"
-                            ))),
-                        ),
+                        .child(div().flex_1().min_w_0().child(SharedString::from(
+                            crate::language::messages(cx).home_in_use(name.as_ref()),
+                        ))),
                 )
             })
     }
@@ -335,8 +340,8 @@ impl Focusable for Home {
 }
 
 impl TabItem for Home {
-    fn label(&self, _: &App) -> SharedString {
-        "Home".into()
+    fn label(&self, cx: &App) -> SharedString {
+        crate::language::messages(cx).home_home().into()
     }
 
     fn icon(&self, _: &App) -> Icon {

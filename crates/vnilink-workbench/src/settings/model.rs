@@ -209,6 +209,16 @@ pub struct OutOfRange {
     tenths: bool,
 }
 
+impl OutOfRange {
+    pub(crate) fn message(&self, words: &crate::language::Messages) -> String {
+        if self.tenths {
+            words.settings_error_range_tenths(&self.min, &self.max)
+        } else {
+            words.settings_error_range(&self.min, &self.max)
+        }
+    }
+}
+
 impl fmt::Display for OutOfRange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Enter a value from {} to {}", self.min, self.max)?;
@@ -280,16 +290,16 @@ impl fmt::Display for Gibibytes {
 pub trait Choice: Copy + PartialEq + 'static {
     const ALL: &'static [Self];
 
-    fn label(self) -> &'static str;
+    fn label(self) -> crate::language::Label;
 
     /// A line explaining the choice, when the page shows one.
-    fn description(self) -> Option<&'static str> {
+    fn description(self) -> Option<crate::language::Label> {
         None
     }
 }
 
 macro_rules! choices {
-    ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $label:literal $(, $description:literal)?;)* }) => {
+    ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $label:ident $(, $description:ident)?;)* }) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
@@ -300,15 +310,15 @@ macro_rules! choices {
         impl Choice for $name {
             const ALL: &'static [Self] = &[$(Self::$variant),*];
 
-            fn label(self) -> &'static str {
+            fn label(self) -> crate::language::Label {
                 match self {
-                    $(Self::$variant => $label,)*
+                    $(Self::$variant => crate::language::Messages::$label,)*
                 }
             }
 
-            fn description(self) -> Option<&'static str> {
+            fn description(self) -> Option<crate::language::Label> {
                 match self {
-                    $(Self::$variant => None$(.or(Some($description)))?,)*
+                    $(Self::$variant => None$(.or(Some(crate::language::Messages::$description as crate::language::Label)))?,)*
                 }
             }
         }
@@ -318,18 +328,18 @@ macro_rules! choices {
 choices! {
     Theme {
         #[default]
-        System => "System";
-        Light => "Light";
-        Dark => "Dark";
+        System => settings_system;
+        Light => settings_light;
+        Dark => settings_dark;
     }
 }
 
 choices! {
     PictureSize {
         #[default]
-        Fit => "Fit", "Each pixel of the other screen on one pixel of this one, made smaller when the tab can’t hold it.";
-        Stretch => "Stretch", "Made larger or smaller to fill the tab.";
-        Original => "Original size", "Each pixel of the other screen on one pixel of this one; move the pointer toward an edge to see what the tab can’t hold.";
+        Fit => settings_fit, settings_fit_description;
+        Stretch => settings_stretch, settings_stretch_description;
+        Original => settings_original_size, settings_original_size_description;
     }
 }
 
@@ -337,9 +347,9 @@ choices! {
     /// How a stream's bandwidth limit is chosen.
     Bandwidth {
         #[default]
-        Automatic => "Automatic", "Follows the picture and the connection.";
-        DataSaver => "Data saver", "Keeps data use low on a metered connection, with less detail.";
-        Maximum => "Maximum", "Follows the picture and the connection, up to the limit below.";
+        Automatic => settings_automatic, settings_automatic_description;
+        DataSaver => settings_data_saver, settings_data_saver_description;
+        Maximum => settings_maximum, settings_maximum_description;
     }
 }
 
@@ -360,42 +370,42 @@ impl Bandwidth {
 choices! {
     Codec {
         #[default]
-        Automatic => "Automatic";
-        H264 => "H.264";
-        H265 => "H.265";
-        Vp8 => "VP8";
-        Vp9 => "VP9";
-        Av1 => "AV1";
+        Automatic => settings_automatic;
+        H264 => settings_h_264;
+        H265 => settings_h_265;
+        Vp8 => settings_vp8;
+        Vp9 => settings_vp9;
+        Av1 => settings_av1;
     }
 }
 
 choices! {
     Typing {
         #[default]
-        Characters => "Characters", "Sends the text you type, whatever the other keyboard layout.";
-        PhysicalKeys => "Physical keys", "Sends the keys you press; the other computer’s layout decides the letter.";
-        TranslateShortcuts => "Translate shortcuts", "Sends matching shortcuts. Needs a Linux computer running X11.";
+        Characters => settings_characters, settings_characters_description;
+        PhysicalKeys => settings_physical_keys, settings_physical_keys_description;
+        TranslateShortcuts => settings_translate_shortcuts, settings_translate_shortcuts_description;
     }
 }
 
 choices! {
     SwapModifiers {
         #[default]
-        BetweenMacAndPc => "Between a Mac and a PC", "Control on a PC is Command on a Mac, and the reverse, so shortcuts such as copy and undo work.";
-        Always => "Always", "Exchanges them with every computer.";
-        Never => "Never", "Each key reaches the other computer as itself.";
+        BetweenMacAndPc => settings_between_a_mac_and_a_pc, settings_between_a_mac_and_a_pc_description;
+        Always => settings_always, settings_always_description;
+        Never => settings_never, settings_never_description;
     }
 }
 
 choices! {
     LogLevel {
-        Off => "Off";
-        Error => "Errors";
-        Warn => "Warnings";
+        Off => settings_off;
+        Error => settings_errors;
+        Warn => settings_warnings;
         #[default]
-        Info => "Information";
-        Debug => "Debug";
-        Trace => "Everything";
+        Info => settings_information;
+        Debug => settings_debug;
+        Trace => settings_everything;
     }
 }
 

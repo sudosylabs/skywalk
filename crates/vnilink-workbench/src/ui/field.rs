@@ -86,8 +86,8 @@ impl TextField {
 
     /// Writes `unit` after the field. A field without one keeps the space empty, so fields in a
     /// column of rows line up whichever have units.
-    pub fn with_unit(mut self, unit: Option<&'static str>) -> Self {
-        self.unit = Some(SharedString::from(unit.unwrap_or_default()));
+    pub fn with_unit(mut self, unit: Option<SharedString>) -> Self {
+        self.unit = Some(unit.unwrap_or_default());
         self
     }
 

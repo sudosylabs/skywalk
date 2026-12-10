@@ -42,13 +42,25 @@ impl MediaKind {
     }
 
     /// The settings' own choices, before the devices.
-    fn fixed(self, media: &MediaDevices) -> [SharedString; 2] {
-        let default =
-            |named: &Option<SharedString>| named.clone().unwrap_or_else(|| "System default".into());
+    fn fixed(self, media: &MediaDevices, words: &crate::language::Messages) -> [SharedString; 2] {
+        let default = |named: &Option<SharedString>| {
+            named
+                .clone()
+                .unwrap_or_else(|| words.settings_media_system_default().into())
+        };
         match self {
-            Self::Camera => ["All cameras".into(), "Off".into()],
-            Self::Microphone => [default(&media.default_microphone), "Off".into()],
-            Self::SystemAudio => [default(&media.default_system_audio), "Off".into()],
+            Self::Camera => [
+                words.settings_media_all_cameras().into(),
+                words.settings_off().into(),
+            ],
+            Self::Microphone => [
+                default(&media.default_microphone),
+                words.settings_off().into(),
+            ],
+            Self::SystemAudio => [
+                default(&media.default_system_audio),
+                words.settings_off().into(),
+            ],
         }
     }
 
@@ -82,24 +94,29 @@ impl MediaKind {
         }
     }
 
-    fn not_connected(self) -> SharedString {
+    fn not_connected(self, words: &crate::language::Messages) -> SharedString {
         match self {
-            Self::Camera => "Chosen camera (not connected)".into(),
-            Self::Microphone | Self::SystemAudio => "Chosen source (not connected)".into(),
+            Self::Camera => words.settings_media_missing_camera().into(),
+            Self::Microphone | Self::SystemAudio => words.settings_media_missing_source().into(),
         }
     }
 
     /// The list as the settings and the devices make it now.
-    pub fn list(self, media: &MediaDevices, settings: &UserSettings) -> MediaList {
+    pub fn list(
+        self,
+        media: &MediaDevices,
+        settings: &UserSettings,
+        words: &crate::language::Messages,
+    ) -> MediaList {
         let devices = self.devices(media);
-        let mut options: Vec<SharedString> = self.fixed(media).into();
+        let mut options: Vec<SharedString> = self.fixed(media, words).into();
         options.extend(devices.iter().map(|device| device.label.clone()));
         let selected = match self.chosen_device(settings) {
             None => self.fixed_selected(settings),
             Some(id) => match devices.iter().position(|device| device.id == id) {
                 Some(index) => Some(index + 2),
                 None => {
-                    options.push(self.not_connected());
+                    options.push(self.not_connected(words));
                     Some(options.len() - 1)
                 }
             },
@@ -198,7 +215,11 @@ mod tests {
         let media = media();
         let mut settings = UserSettings::default();
         assert_eq!(
-            shown(&MediaKind::Microphone.list(&media, &settings)),
+            shown(&MediaKind::Microphone.list(
+                &media,
+                &settings,
+                &crate::language::english_catalog()
+            )),
             [
                 "> System default (MacBook Pro Microphone)",
                 "  Off",
@@ -213,7 +234,9 @@ mod tests {
             AudioSource::Device("mic-2".into())
         );
         assert_eq!(
-            MediaKind::Microphone.list(&media, &settings).selected,
+            MediaKind::Microphone
+                .list(&media, &settings, &crate::language::english_catalog())
+                .selected,
             Some(3)
         );
 
@@ -227,7 +250,7 @@ mod tests {
         let mut settings = UserSettings::default();
         settings.media.camera = Camera::Only("cam-unplugged".into());
         assert_eq!(
-            shown(&MediaKind::Camera.list(&media, &settings)),
+            shown(&MediaKind::Camera.list(&media, &settings, &crate::language::english_catalog())),
             [
                 "  All cameras",
                 "  Off",
@@ -243,7 +266,11 @@ mod tests {
             "choosing it again changes nothing"
         );
         assert_eq!(
-            shown(&MediaKind::SystemAudio.list(&media, &settings))[0],
+            shown(&MediaKind::SystemAudio.list(
+                &media,
+                &settings,
+                &crate::language::english_catalog()
+            ))[0],
             "> System default"
         );
     }

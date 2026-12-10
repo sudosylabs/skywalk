@@ -1172,7 +1172,7 @@ mod tests {
     }
 
     /// The cards as a person reads them: name, system and status.
-    fn cards(engine: &Engine) -> Vec<String> {
+    fn cards(engine: &Engine, cx: &App) -> Vec<String> {
         let Devices::Ready(devices) = engine.devices() else {
             unreachable!("a reading publishes a list");
         };
@@ -1183,7 +1183,7 @@ mod tests {
                     "{} ({}): {}",
                     device.name,
                     device.os,
-                    device.presence.status()
+                    device.presence.status(crate::language::messages(cx))
                 )
             })
             .collect()
@@ -1252,9 +1252,9 @@ mod tests {
                 cx,
             );
         });
-        let engine = engine.read_with(cx, |engine, _| {
+        let engine = engine.read_with(cx, |engine, cx| {
             (
-                cards(engine),
+                cards(engine, cx),
                 engine.this_computer().clone(),
                 engine.is_hosting(),
                 engine.in_use_by().cloned(),

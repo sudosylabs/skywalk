@@ -73,13 +73,17 @@ impl DevicesPage {
 
     fn header(&self, devices: &Devices, cx: &mut Context<Self>) -> impl IntoElement {
         let (note, filter, pair) = match devices {
-            Devices::Loading => (Some("Loading computers…".to_owned()), false, true),
+            Devices::Loading => (
+                Some(crate::language::messages(cx).devices_loading_computers()),
+                false,
+                true,
+            ),
             Devices::Unavailable(_) => (None, false, true),
             Devices::Ready(list) if list.is_empty() => (None, false, false),
             Devices::Ready(list) => (Some(list.len().to_string()), true, true),
         };
         let unavailable = matches!(devices, Devices::Unavailable(_));
-        PanelHeader::new("Devices")
+        PanelHeader::new(crate::language::messages(cx).devices_devices())
             .note(note)
             .when(filter, |head| {
                 let selected = match self.filter {
@@ -88,19 +92,26 @@ impl DevicesPage {
                 };
                 let page = cx.entity().downgrade();
                 head.action(
-                    Segmented::new("filter", "Show", ["All", "Online"], selected).on_change(
-                        move |index, _, cx| {
-                            page.update(cx, |page, cx| {
-                                page.filter = if index == 0 {
-                                    Filter::All
-                                } else {
-                                    Filter::Online
-                                };
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ),
+                    Segmented::new(
+                        "filter",
+                        crate::language::messages(cx).devices_show(),
+                        [
+                            crate::language::messages(cx).devices_all(),
+                            crate::language::messages(cx).devices_online(),
+                        ],
+                        selected,
+                    )
+                    .on_change(move |index, _, cx| {
+                        page.update(cx, |page, cx| {
+                            page.filter = if index == 0 {
+                                Filter::All
+                            } else {
+                                Filter::Online
+                            };
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
                 )
                 .action(vertical_divider(cx))
             })
@@ -134,11 +145,12 @@ impl DevicesPage {
         let entity = cx.entity().downgrade();
         let opened = device.clone();
         Button::new(("device", index))
-            .accessibility_label(SharedString::from(format!(
-                "{}, {}",
-                device.name,
-                device.presence.status()
-            )))
+            .accessibility_label(SharedString::from(
+                crate::language::messages(cx).devices_card_label(
+                    device.name.as_ref(),
+                    device.presence.status(crate::language::messages(cx)),
+                ),
+            ))
             .selected(selected)
             .flex()
             .flex_col()
@@ -156,7 +168,7 @@ impl DevicesPage {
                     .update(cx, |page, cx| page.open(&opened, window, cx))
                     .ok();
             })
-            .child(screen(device, &theme))
+            .child(screen(device, &theme, cx))
             .child(
                 div()
                     .flex()
@@ -186,7 +198,7 @@ impl DevicesPage {
                                     .text_size(text::SMALL)
                                     .text_color(colors.text_muted)
                                     .child(presence_dot(device.presence.tone(), cx))
-                                    .child(device.presence.status()),
+                                    .child(device.presence.status(crate::language::messages(cx))),
                             ),
                     )
                     .child(
@@ -276,33 +288,36 @@ impl DevicesPage {
             Message::Empty => (
                 Icon::Devices,
                 SharedString::from(words.pair_empty_title()),
-                words.pair_empty_help().into(),
+                SharedString::from(words.pair_empty_help()),
                 Some(SharedString::from(words.pair_invitation_title())),
                 Some(SharedString::from(words.pair_open())),
             ),
             Message::Unavailable(reason) => (
                 Icon::Warning,
-                "Devices unavailable".into(),
+                crate::language::messages(cx)
+                    .devices_devices_unavailable()
+                    .into(),
                 match reason {
-                    Unavailable::Locked => "VniLink keeps its key in your keychain, which is locked. Unlock it, then restart VniLink.",
-                    Unavailable::Unreadable => "This computer's VniLink data was found but cannot be read. Restart VniLink to try again.",
-                    Unavailable::Failed => "Unable to read devices from the connection engine. Restart VniLink to try again.",
+                    Unavailable::Locked => crate::language::messages(cx).devices_locked(),
+                    Unavailable::Unreadable => crate::language::messages(cx).devices_unreadable(),
+                    Unavailable::Failed => crate::language::messages(cx).devices_engine_failed(),
                 }
                 .into(),
                 None,
-                Some("Restart VniLink".into()),
+                Some(
+                    crate::language::messages(cx)
+                        .devices_restart_vnilink()
+                        .into(),
+                ),
             ),
             Message::NoneOnline(count) => (
                 Icon::Computers,
-                "No computers online".into(),
-                match count {
-                    1 => "Your paired computer is offline. It may be asleep, off, or not running VniLink.".into(),
-                    _ => SharedString::from(format!(
-                        "Your {count} paired computers are offline. They may be asleep, off, or not running VniLink."
-                    )),
-                },
+                crate::language::messages(cx)
+                    .devices_no_computers_online()
+                    .into(),
+                words.devices_offline_count(count).into(),
                 None,
-                Some("Show all".into()),
+                Some(crate::language::messages(cx).devices_show_all().into()),
             ),
         };
         let page = cx.entity().downgrade();
@@ -393,7 +408,7 @@ fn first(devices: &Devices) -> Option<SharedString> {
 }
 
 /// The card's picture of the computer's screen, or what stands in for it.
-fn screen(device: &Device, theme: &Theme) -> impl IntoElement {
+fn screen(device: &Device, theme: &Theme, cx: &App) -> impl IntoElement {
     let colors = &theme.colors;
     let frame = div()
         .relative()
@@ -407,7 +422,10 @@ fn screen(device: &Device, theme: &Theme) -> impl IntoElement {
         .rounded(theme.radius.shot)
         .overflow_hidden()
         .shadow(vec![inset_ring(colors.line, px(1.))]);
-    match (&device.screen, device.presence.screen_note()) {
+    match (
+        &device.screen,
+        device.presence.screen_note(crate::language::messages(cx)),
+    ) {
         (
             Screen::Picture {
                 wallpaper,
@@ -455,7 +473,7 @@ fn screen(device: &Device, theme: &Theme) -> impl IntoElement {
                     .border_2()
                     .border_color(colors.line_strong),
             )
-            .child("Loading screen…")
+            .child(crate::language::messages(cx).devices_loading_screen())
             .into_any_element(),
         (Screen::None, None) => frame
             .bg(colors.hover)
@@ -465,7 +483,7 @@ fn screen(device: &Device, theme: &Theme) -> impl IntoElement {
             } else {
                 colors.text_faint
             })
-            .child("No picture of its screen yet")
+            .child(crate::language::messages(cx).devices_no_picture())
             .into_any_element(),
         (_, note) => frame
             .bg(colors.hover)
@@ -512,7 +530,7 @@ impl Render for DevicesPage {
         div()
             .id("devices")
             .track_focus(&self.focus)
-            .aria_label("Devices")
+            .aria_label(crate::language::messages(cx).devices_devices())
             .flex()
             .flex_col()
             .size_full()

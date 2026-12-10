@@ -30,6 +30,7 @@ use gpui_kit::{
 use vnilink_app::FfiSystemAction;
 
 use super::RemoteTab;
+use crate::language::messages;
 use crate::{
     desktop::SystemRequest,
     diagnostics,
@@ -68,7 +69,7 @@ impl Bar {
             let tab = tab.clone();
             Rc::new(move |cx: &App| -> SharedString {
                 tab.upgrade()
-                    .map(|tab| tab.read(cx).picture_size.label().into())
+                    .map(|tab| (tab.read(cx).picture_size.label())(messages(cx)).into())
                     .unwrap_or_default()
             })
         };
@@ -76,7 +77,7 @@ impl Bar {
             let tab = tab.clone();
             Menu::new(
                 "remote-picture-size",
-                "Picture size",
+                messages(cx).settings_picture_size(),
                 Trigger::Text(picture_label),
                 move |cx| picture_entries(&tab, cx),
                 cx,
@@ -86,7 +87,7 @@ impl Bar {
             let tab = tab.clone();
             Menu::new(
                 "remote-display",
-                "Display",
+                messages(cx).remote_display_label(),
                 Trigger::Icon(Icon::Display),
                 move |cx| display_entries(&tab, cx),
                 cx,
@@ -96,7 +97,7 @@ impl Bar {
             let tab = tab.clone();
             Menu::new(
                 "remote-more",
-                "More",
+                messages(cx).remote_more_label(),
                 Trigger::Icon(Icon::More),
                 move |cx| more_entries(&tab, cx),
                 cx,
@@ -173,7 +174,7 @@ fn picture_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuE
         .iter()
         .map(|&choice| {
             MenuItem::new(
-                choice.label(),
+                (choice.label())(messages(cx)),
                 on_tab(tab, move |tab, _, cx| {
                     tab.picture_size = choice;
                     cx.notify();
@@ -202,7 +203,7 @@ fn display_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuE
         .map(|(index, display)| {
             let id = display.id;
             MenuItem::new(
-                format!("Display {}", index + 1),
+                messages(cx).remote_display_number((index + 1).to_string()),
                 on_tab(tab, move |tab, _, cx| {
                     tab.session
                         .update(cx, |session, cx| session.show_display(id, cx));
@@ -225,8 +226,8 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
     let mut entries = vec![
         MenuItem::new(
             match this.bar.details {
-                true => "Hide Picture Details",
-                false => "Show Picture Details",
+                true => messages(cx).remote_hide_details(),
+                false => messages(cx).remote_show_details(),
             },
             on_tab(tab, |tab, _, cx| {
                 tab.bar.details = !tab.bar.details;
@@ -236,19 +237,19 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         .into_entry(),
         MenuItem::new(
             match this.muted {
-                true => "Unmute Sound",
-                false => "Mute Sound",
+                true => messages(cx).remote_unmute(),
+                false => messages(cx).remote_mute(),
             },
             on_tab(tab, |tab, _, cx| tab.toggle_sound(cx)),
         )
         .into_entry(),
         MenuEntry::Separator,
-        MenuEntry::Heading("Typing".into()),
+        MenuEntry::Heading(messages(cx).settings_typing().into()),
     ];
     for &choice in Typing::ALL {
         let translate = choice == Typing::TranslateShortcuts;
         let mut item = MenuItem::new(
-            choice.label(),
+            (choice.label())(messages(cx)),
             on_tab(tab, move |tab, _, cx| tab.set_typing(choice, cx)),
         )
         .checked(choice == typing);
@@ -263,7 +264,7 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         let swapped = session.swapped();
         entries.push(
             MenuItem::new(
-                "Swap Control and Command",
+                messages(cx).remote_swap(),
                 on_tab(tab, move |tab, _, cx| {
                     tab.session
                         .update(cx, |session, cx| session.set_swapped(!swapped, cx));
@@ -277,7 +278,7 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
     entries.extend([
         MenuEntry::Separator,
         MenuItem::new(
-            "Lock Screen",
+            messages(cx).remote_lock(),
             on_tab(tab, |tab, _, cx| {
                 tab.session.update(cx, |session, cx| {
                     session.ask(SystemRequest::Action(FfiSystemAction::Lock), cx)
@@ -287,7 +288,7 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         .disabled(asking)
         .into_entry(),
         MenuItem::new(
-            "Restart or Shut Down…",
+            messages(cx).remote_power_menu(),
             on_tab(tab, |tab, _, cx| {
                 tab.confirming = true;
                 cx.notify();
@@ -296,11 +297,15 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         .disabled(asking)
         .into_entry(),
         MenuEntry::Separator,
-        MenuItem::new("Export Diagnostics…", diagnostics::export).into_entry(),
-        MenuItem::new("Open Logs Folder", diagnostics::open_logs_folder).into_entry(),
+        MenuItem::new(messages(cx).menu_export_diagnostics(), diagnostics::export).into_entry(),
+        MenuItem::new(
+            messages(cx).menu_open_logs_folder(),
+            diagnostics::open_logs_folder,
+        )
+        .into_entry(),
         MenuEntry::Separator,
         MenuItem::new(
-            "Disconnect",
+            messages(cx).desktop_disconnect(),
             on_tab(tab, |tab, _, cx| {
                 tab.session.update(cx, |session, cx| session.disconnect(cx));
             }),
@@ -334,10 +339,10 @@ impl RemoteTab {
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = saved.await {
-                let message = error.message();
                 this.update(cx, |this, cx| {
                     this.session.update(cx, |session, cx| {
-                        session.say(format!("The typing setting wasn’t saved: {message}"), cx)
+                        let words = messages(cx);
+                        session.say(words.desktop_typing_save_failed(error.message(words)), cx)
                     })
                 })
                 .ok();
@@ -358,12 +363,12 @@ impl RemoteTab {
         let name = self.device.name.clone();
         let condition = session
             .picture()
-            .and_then(|picture| picture.condition(&name));
+            .and_then(|picture| picture.condition(&name, messages(cx)));
         let notice = session.notice().cloned();
         let details = session
             .picture()
             .filter(|_| self.bar.details)
-            .map(|picture| picture.details(&name));
+            .map(|picture| picture.details(&name, messages(cx)));
         let shown = self.bar.revealed
             || self.bar.near_top
             || self.bar.menu_open(cx)
@@ -411,11 +416,8 @@ impl RemoteTab {
         let session = self.session.read(cx);
         let name = &self.device.name;
         let (label, tone) = match controlling {
-            true => (format!("Controlling {name}"), Tone::Ok),
-            false => (
-                format!("Viewing {name} · keys and the pointer stay here"),
-                Tone::Waiting,
-            ),
+            true => (messages(cx).remote_controlling(name.as_ref()), Tone::Ok),
+            false => (messages(cx).remote_viewing(name.as_ref()), Tone::Waiting),
         };
         let privacy = session.privacy();
         let asking = session.asking();
@@ -424,7 +426,9 @@ impl RemoteTab {
         div()
             .id("remote-bar")
             .role(Role::Toolbar)
-            .aria_label(SharedString::from(format!("Session with {name}")))
+            .aria_label(SharedString::from(
+                messages(cx).remote_session(name.as_ref()),
+            ))
             .occlude()
             .flex()
             .items_center()
@@ -462,7 +466,7 @@ impl RemoteTab {
                     } else {
                         Icon::Audio
                     },
-                    "Sound",
+                    messages(cx).remote_sound_label(),
                     !self.muted,
                     false,
                     cx,
@@ -474,7 +478,7 @@ impl RemoteTab {
                     toggle(
                         "remote-privacy",
                         Icon::Privacy,
-                        "Privacy mode",
+                        messages(cx).settings_privacy_mode(),
                         privacy,
                         asking,
                         cx,
@@ -492,9 +496,9 @@ impl RemoteTab {
                         Icon::FullScreen
                     },
                     if full_screen {
-                        "Exit Full Screen"
+                        messages(cx).remote_exit_fullscreen()
                     } else {
-                        "Full Screen"
+                        messages(cx).remote_fullscreen()
                     },
                 )
                 .on_click(|_, window, _| window.toggle_fullscreen()),
@@ -507,9 +511,9 @@ impl RemoteTab {
         let colors = &theme.colors;
         let focused = theme.focus_ring(colors.overlay);
         Button::new("remote-condition")
-            .accessibility_label(SharedString::from(format!(
-                "{condition}. Show picture details"
-            )))
+            .accessibility_label(SharedString::from(
+                messages(cx).remote_condition_details(&condition),
+            ))
             .occlude()
             .flex()
             .items_center()
@@ -549,17 +553,13 @@ impl RemoteTab {
             .child(notice)
     }
 
-    fn details(
-        &self,
-        rows: Vec<(&'static str, String)>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn details(&self, rows: Vec<(String, String)>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let colors = &theme.colors;
         div()
             .id("remote-details")
             .role(Role::Group)
-            .aria_label("Picture details")
+            .aria_label(messages(cx).remote_picture_details())
             .occlude()
             .absolute()
             .right(space::S3)
@@ -583,13 +583,13 @@ impl RemoteTab {
                         div()
                             .text_size(text::SECTION)
                             .text_color(colors.text)
-                            .child("Picture details"),
+                            .child(messages(cx).remote_picture_details()),
                     )
                     .child(
                         IconButton::new(
                             "remote-details-close",
                             Icon::Close,
-                            "Hide Picture Details",
+                            messages(cx).remote_hide_details(),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.bar.details = false;
@@ -612,16 +612,14 @@ impl RemoteTab {
         let theme = Theme::get(cx);
         let colors = &theme.colors;
         let session = self.session.read(cx);
-        let mut words = RemoteTab::typing(cx).label().to_owned();
-        if session.swapped() {
-            words.push_str(match cfg!(target_os = "macos") {
-                true => " · ⌘ is Control there",
-                false => " · Ctrl is ⌘ there",
-            });
-        }
-        if let Some(composing) = &self.composing {
-            words = format!("Composing “{composing}”");
-        }
+        let catalog = messages(cx);
+        let mode = (RemoteTab::typing(cx).label())(catalog);
+        let words = match (&self.composing, session.swapped()) {
+            (Some(composing), _) => catalog.remote_composing(composing.as_str()),
+            (None, true) if cfg!(target_os = "macos") => catalog.remote_swapped_mac(mode),
+            (None, true) => catalog.remote_swapped_other(mode),
+            (None, false) => mode,
+        };
         div()
             .id("remote-hint")
             .absolute()
@@ -654,7 +652,7 @@ fn separator(cx: &App) -> impl IntoElement {
 fn toggle(
     id: impl Into<ElementId>,
     icon: Icon,
-    label: &'static str,
+    label: String,
     on: bool,
     disabled: bool,
     cx: &App,

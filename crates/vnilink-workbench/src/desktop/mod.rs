@@ -113,7 +113,7 @@ pub enum Ending {
 pub struct Wording {
     pub title: String,
     pub body: String,
-    pub retry: Option<&'static str>,
+    pub retry: Option<String>,
 }
 
 impl Phase {
@@ -175,98 +175,92 @@ impl Ending {
         }
     }
 
-    pub fn wording(&self, name: &str) -> Wording {
-        let back = "Nothing redials. Keys and the pointer are back on this computer.";
+    pub fn wording(&self, name: &str, words: &crate::language::Messages) -> Wording {
         let (title, body, retry) = match self {
             Self::Disconnected => (
-                format!("Disconnected from {name}."),
-                "Keys and the pointer are back on this computer.".to_owned(),
-                Some("Connect again"),
+                words.desktop_disconnected_title(name),
+                words.desktop_disconnected_help(),
+                Some(words.desktop_connect_again()),
             ),
             Self::HostEnded => (
-                format!("{name} ended the connection."),
-                back.to_owned(),
-                Some("Connect again"),
+                words.desktop_host_ended_title(name),
+                words.desktop_keys_back(),
+                Some(words.desktop_connect_again()),
             ),
             Self::HostQuit => (
-                format!("VniLink quit on {name}."),
-                format!("Try again once VniLink is open on {name}."),
-                Some("Try again"),
+                words.desktop_host_quit_title(name),
+                words.desktop_host_quit_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::Revoked => (
-                format!("{name} no longer shares its screen with this computer."),
-                format!("Someone at {name} turned off screen sharing in Access & Security."),
-                Some("Try again"),
+                words.desktop_revoked_title(name),
+                words.desktop_revoked_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::NotShared => (
-                format!("{name} doesn’t share its screen with this computer."),
-                format!("Someone at {name} needs to turn on screen sharing in Access & Security."),
-                Some("Try again"),
+                words.desktop_not_shared_title(name),
+                words.desktop_not_shared_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::Declined => (
-                format!("{name} declined this computer."),
-                format!("Someone at {name} chose not to let this computer in."),
-                Some("Try again"),
+                words.desktop_declined_title(name),
+                words.desktop_declined_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::Unanswered => (
-                format!("Nobody at {name} answered."),
-                format!(
-                    "Someone at {name} needs to allow this computer. Try again when they’re there."
-                ),
-                Some("Try again"),
+                words.desktop_unanswered_title(name),
+                words.desktop_unanswered_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::Busy => (
-                format!("Another computer is using {name}."),
-                "Try again once it has disconnected.".to_owned(),
-                Some("Try again"),
+                words.desktop_busy_title(name),
+                words.desktop_busy_help(),
+                Some(words.desktop_try_again()),
             ),
             Self::HostPermission => (
-                format!("{name} hasn’t allowed VniLink to share its screen"),
-                format!(
-                    "Someone at {name} needs to allow VniLink to record the screen in its \
-                     system settings. Then try again."
-                ),
-                Some("Try again"),
+                words.desktop_host_permission_title(name),
+                words.desktop_host_permission_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::DisplayGone => (
-                format!("The display shown from {name} went away."),
-                "Try again to show another display.".to_owned(),
-                Some("Try again"),
+                words.desktop_display_gone_title(name),
+                words.desktop_display_gone_help(),
+                Some(words.desktop_try_again()),
             ),
             Self::HostFailed => (
-                format!("{name} couldn’t send its screen."),
-                format!("Try again. If it happens again, restart VniLink on {name}."),
-                Some("Try again"),
+                words.desktop_host_failed_title(name),
+                words.desktop_host_failed_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::Lost => (
-                format!("The connection to {name} was lost."),
-                back.to_owned(),
-                Some("Connect again"),
+                words.desktop_lost_title(name),
+                words.desktop_keys_back(),
+                Some(words.desktop_connect_again()),
             ),
             Self::Unreachable => (
-                format!("VniLink couldn’t reach {name}."),
-                format!("Check that {name} is on and VniLink is open there, then try again."),
-                Some("Try again"),
+                words.desktop_unreachable_title(name),
+                words.desktop_unreachable_help(name),
+                Some(words.desktop_try_again()),
             ),
             Self::NotPaired => (
-                format!("{name} isn’t paired with this computer anymore."),
-                "Pair the two computers again to connect.".to_owned(),
+                words.desktop_not_paired_title(name),
+                words.desktop_not_paired_help(),
                 None,
             ),
             Self::EngineClosed => (
-                "VniLink’s connection engine isn’t running.".to_owned(),
-                "Restart VniLink, then try again.".to_owned(),
-                Some("Try again"),
+                words.desktop_engine_closed_title(),
+                words.desktop_engine_closed_help(),
+                Some(words.desktop_try_again()),
             ),
             Self::NotOnThisComputer => (
-                "This computer can’t show a remote desktop yet.".to_owned(),
-                "VniLink shows other computers’ desktops on a Mac so far.".to_owned(),
+                words.desktop_not_on_this_computer_title(),
+                words.desktop_not_on_this_computer_help(),
                 None,
             ),
             Self::Failed => (
-                format!("Something went wrong showing {name}."),
-                "Try again. If it happens again, the log says what went wrong.".to_owned(),
-                Some("Try again"),
+                words.desktop_failed_title(name),
+                words.desktop_failed_help(),
+                Some(words.desktop_try_again()),
             ),
         };
         Wording { title, body, retry }
@@ -604,8 +598,9 @@ impl DesktopSession {
             if let Err(error) = &answer {
                 tracing::info!(%error, ?request, "the other computer's system did not do it");
             }
-            let notice = system::outcome(request, &answer, &name);
             this.update(cx, |this, cx| {
+                let notice =
+                    system::outcome(request, &answer, &name, crate::language::messages(cx));
                 this.system_request = None;
                 if let Ok(SystemAnswer::Privacy(on)) = answer {
                     this.privacy = on;
@@ -893,7 +888,12 @@ mod tests {
             .iter()
             .map(Ending::from_error)
             .chain(ends.into_iter().map(Ending::from_end))
-            .map(|ending| ending.wording("Studio Mac").title)
+            .map(|ending| {
+                ending
+                    .wording("Studio Mac", &crate::language::english_catalog())
+                    .title
+                    .replace(['\u{2068}', '\u{2069}'], "")
+            })
             .collect::<Vec<_>>();
         assert_eq!(
             titles,

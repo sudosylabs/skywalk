@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     icons::Icon,
+    language::{Label, Messages, messages},
     theme::{Theme, space, text},
     workbench::tabs::TabService,
 };
@@ -65,7 +66,7 @@ pub enum Group {
 pub struct Page {
     pub id: PageId,
     pub group: Group,
-    pub title: &'static str,
+    pub title: Label,
     pub icon: Icon,
 }
 
@@ -73,61 +74,61 @@ pub const PAGES: &[Page] = &[
     Page {
         id: PageId::Devices,
         group: Group::Main,
-        title: "Devices",
+        title: Messages::settings_page_devices,
         icon: Icon::Computers,
     },
     Page {
         id: PageId::General,
         group: Group::Settings,
-        title: "General",
+        title: Messages::settings_page_general,
         icon: Icon::Settings,
     },
     Page {
         id: PageId::Connection,
         group: Group::Settings,
-        title: "Connection",
+        title: Messages::settings_page_connection,
         icon: Icon::Connection,
     },
     Page {
         id: PageId::Access,
         group: Group::Settings,
-        title: "Access & Security",
+        title: Messages::settings_page_access_security,
         icon: Icon::Security,
     },
     Page {
         id: PageId::RemoteDesktop,
         group: Group::Settings,
-        title: "Remote Desktop",
+        title: Messages::settings_page_remote_desktop,
         icon: Icon::RemoteDesktop,
     },
     Page {
         id: PageId::Keyboard,
         group: Group::Settings,
-        title: "Keyboard & Mouse",
+        title: Messages::settings_page_keyboard_mouse,
         icon: Icon::Keyboard,
     },
     Page {
         id: PageId::Terminal,
         group: Group::Settings,
-        title: "Terminal",
+        title: Messages::settings_terminal,
         icon: Icon::Terminal,
     },
     Page {
         id: PageId::Audio,
         group: Group::Settings,
-        title: "Audio & Camera",
+        title: Messages::settings_page_audio_camera,
         icon: Icon::Audio,
     },
     Page {
         id: PageId::Recording,
         group: Group::Settings,
-        title: "Recording",
+        title: Messages::settings_page_recording,
         icon: Icon::Recording,
     },
     Page {
         id: PageId::Power,
         group: Group::Settings,
-        title: "Power",
+        title: Messages::settings_page_power,
         icon: Icon::Power,
     },
 ];
@@ -146,7 +147,7 @@ pub fn build(
     cx: &mut App,
 ) -> AnyView {
     if let Some(definition) = settings::page(id) {
-        let title = page(id).title;
+        let title = (page(id).title)(messages(cx)).into();
         return cx
             .new(|cx| SettingsPage::new(definition, title, window, cx))
             .into();
@@ -183,13 +184,13 @@ impl Render for Unbuilt {
             .flex()
             .flex_col()
             .size_full()
-            .child(PanelHeader::new(self.page.title))
+            .child(PanelHeader::new((self.page.title)(messages(cx))))
             .child(
                 div()
                     .p(space::S5)
                     .text_size(text::BODY)
                     .text_color(colors.text_muted)
-                    .child("This page is not built in the GPUI workbench yet."),
+                    .child(messages(cx).home_unbuilt()),
             )
     }
 }

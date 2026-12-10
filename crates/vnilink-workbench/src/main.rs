@@ -51,6 +51,7 @@ use vnilink_workbench::{
     engine::Engine,
     home::pages::PageId,
     icons::Assets,
+    language::{self, Messages},
     pairing::{self, Pairing},
     permissions::Permissions,
     platform::Platform,
@@ -73,7 +74,7 @@ struct Options {
 }
 
 impl Options {
-    fn parse() -> Result<Self, String> {
+    fn parse(words: &Messages) -> Result<Self, String> {
         let mut options = Self {
             sample: None,
             pairing: None,
@@ -90,21 +91,20 @@ impl Options {
             let mut value = || {
                 arguments
                     .next()
-                    .ok_or_else(|| format!("{argument} needs a value"))
+                    .ok_or_else(|| words.startup_missing_value(&argument))
             };
             match argument.as_str() {
                 "--devices" => {
                     let name = value()?;
                     options.sample = Some(
-                        Sample::parse(&name)
-                            .ok_or_else(|| format!("No sample is called {name}"))?,
+                        Sample::parse(&name).ok_or_else(|| words.startup_unknown_sample(&name))?,
                     );
                 }
                 "--pairing" => {
                     let name = value()?;
                     options.pairing = Some(
                         pairing::Sample::parse(&name)
-                            .ok_or_else(|| format!("No pairing step is called {name}"))?,
+                            .ok_or_else(|| words.startup_unknown_pairing_step(&name))?,
                     );
                 }
                 "--remote" => {
@@ -113,22 +113,22 @@ impl Options {
                         Some((name, part)) => (name, Some(part.to_owned())),
                         None => (value.as_str(), None),
                     };
-                    let phase = Phase::sample(name)
-                        .ok_or_else(|| format!("No remote state is called {name}"))?;
+                    let phase =
+                        Phase::sample(name).ok_or_else(|| words.startup_unknown_state(name))?;
                     options.remote = Some((phase, part));
                 }
                 "--search" => options.search = Some(value()?),
                 "--page" => {
                     let name = value()?;
                     options.page =
-                        PageId::parse(&name).ok_or_else(|| format!("No page is called {name}"))?;
+                        PageId::parse(&name).ok_or_else(|| words.startup_unknown_page(&name))?;
                 }
                 "--scheme" => {
                     options.scheme = Some(match value()?.as_str() {
                         "dark" => Scheme::Dark,
                         "light" => Scheme::Light,
                         "contrast" => Scheme::HighContrast,
-                        other => return Err(format!("No scheme is called {other}")),
+                        other => return Err(words.startup_unknown_scheme(other)),
                     });
                 }
                 "--user-data" => options.user_data = Some(PathBuf::from(value()?)),
@@ -137,23 +137,22 @@ impl Options {
                     options.quit_after = Some(
                         seconds
                             .parse()
-                            .map_err(|_| format!("{seconds} is not a number of seconds"))?,
+                            .map_err(|_| words.startup_invalid_seconds(&seconds))?,
                     );
                 }
                 other if !other.starts_with('-') && app::invitation_path(other).is_some() => {
                     options.invitation = Some(other.to_owned());
                 }
-                other => return Err(format!("Unknown option {other}")),
+                other => return Err(words.startup_unknown_option(other)),
             }
         }
         Ok(options)
     }
 
-    fn settings_path(&self, channel: Channel) -> Result<PathBuf, String> {
+    fn settings_path(&self, channel: Channel, words: &Messages) -> Result<PathBuf, String> {
         match &self.user_data {
             Some(folder) => Ok(folder.join("settings.json")),
-            None => Settings::default_path(channel)
-                .ok_or_else(|| "This system has no folder for VniLink's settings".to_owned()),
+            None => Settings::default_path(channel).ok_or_else(|| words.startup_settings_folder()),
         }
     }
 }
@@ -171,7 +170,7 @@ fn open_remote_sample(
         _ => None,
     };
     let Some(device) = device else {
-        eprintln!("--remote needs a --devices sample that lists computers");
+        eprintln!("{}", language::messages(cx).startup_remote_sample());
         return;
     };
     let tabs = workbench.read(cx).tabs().clone();
@@ -195,9 +194,12 @@ fn main() {
     } else {
         Channel::of_this_build()
     };
-    let (options, settings_path) = match Options::parse()
-        .and_then(|options| options.settings_path(channel).map(|path| (options, path)))
-    {
+    let words = language::system_language();
+    let (options, settings_path) = match Options::parse(&words).and_then(|options| {
+        options
+            .settings_path(channel, &words)
+            .map(|path| (options, path))
+    }) {
         Ok(parsed) => parsed,
         Err(message) => {
             eprintln!("{message}");
@@ -217,7 +219,7 @@ fn main() {
     application.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         vnilink_workbench::telemetry::init(cx);
-        vnilink_workbench::language::init(cx);
+        cx.set_global(words);
         let platform = Platform::CURRENT;
         let settings = cx.new(|_| Settings::load(settings_path));
         diagnostics::follow_log_settings(&settings, cx).detach();

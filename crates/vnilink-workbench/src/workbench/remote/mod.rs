@@ -194,7 +194,11 @@ impl RemoteTab {
                 let name = self.device.name.clone();
                 self.session.update(cx, |session, cx| {
                     session.say(
-                        format!("{name} will restart in 30 seconds. Someone there can cancel it."),
+                        crate::language::messages(cx).system_scheduled(
+                            "restart",
+                            name.as_ref(),
+                            30,
+                        ),
                         cx,
                     )
                 });

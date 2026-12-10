@@ -54,9 +54,9 @@ One signed `.vnl` file introduces two computers. Iroh carries the authenticated 
 
 ## Workbench language
 
-The workbench selects a bundled language from the system preferences at startup, with English as the fallback. Each feature owns its English messages in `crates/vnilink-workbench/locales/en/`. To ship another language, add the corresponding Fluent messages under `locales/<language>/`. The build embeds them and generates Rust accessors for the message arguments.
+The workbench selects a bundled language from the system preferences at startup, with English as the fallback. Each feature owns its English messages in `crates/vnilink-workbench/locales/en/`. To ship another language, add the corresponding Fluent messages under `locales/<language>/`. The build embeds them and generates Rust accessors for the message arguments. The macOS bundler also requires the permission descriptions in the corresponding language under `assets/apple/VniLink/locales/` and writes them into the signed application.
 
-Pairing uses these messages for the sheet, accessible labels, file actions, menus and command search. The view passes the remaining attempt count as a number so the catalog can choose the plural form. It passes the code as text so the six digits retain their order and leading zeroes. Pairing errors and command targets retain their typed identities across languages.
+Startup, navigation, settings, pairing, consent, remote sessions and diagnostic prompts use these messages. Command search and accessibility share the labels of the actions they invoke. The view passes the remaining attempt count as a number so the catalog can choose the plural form. It passes the code as text so the six digits retain their order and leading zeroes. Pairing errors and command targets retain their typed identities across languages.
 
 ## Local diagnostics
 

@@ -11,6 +11,8 @@
 use vnilink::VideoCodec;
 use vnilink_app::{FfiAdaptationReason, FfiCondition, FfiDesktopMediaStatus, FfiRateLimit};
 
+use crate::language::Messages;
+
 /// The picture's media status and the codec it is sent in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PictureStatus {
@@ -21,89 +23,106 @@ pub struct PictureStatus {
 
 impl PictureStatus {
     /// What is most wrong with the picture now, beside the session bar; a relay isn't wrong.
-    pub fn condition(&self, name: &str) -> Option<String> {
+    pub fn condition(&self, name: &str, words: &Messages) -> Option<String> {
         self.media
             .conditions
             .iter()
             .find(|condition| **condition != FfiCondition::RelayPath)
-            .map(|condition| condition_text(*condition, name))
+            .map(|condition| condition_text(*condition, name, words))
     }
 
     /// The picture details, as label and value.
-    pub fn details(&self, name: &str) -> Vec<(&'static str, String)> {
+    pub fn details(&self, name: &str, words: &Messages) -> Vec<(String, String)> {
         let media = &self.media;
         let relayed = media.conditions.contains(&FfiCondition::RelayPath);
         let software = media.conditions.contains(&FfiCondition::DecoderSoftware);
         let codec = match VideoCodec::from_wire_id(self.codec) {
-            Some(VideoCodec::H264) => "H.264",
-            Some(VideoCodec::H265) => "HEVC",
-            Some(VideoCodec::Vp8) => "VP8",
-            Some(VideoCodec::Vp9) => "VP9",
-            Some(VideoCodec::Av1) => "AV1",
-            None => "Unknown",
+            Some(VideoCodec::H264) => "H.264".to_owned(),
+            Some(VideoCodec::H265) => "HEVC".to_owned(),
+            Some(VideoCodec::Vp8) => "VP8".to_owned(),
+            Some(VideoCodec::Vp9) => "VP9".to_owned(),
+            Some(VideoCodec::Av1) => "AV1".to_owned(),
+            None => words.picture_unknown(),
         };
-        let decoder = if software { "software" } else { "hardware" };
+        let decoder = if software {
+            words.picture_software()
+        } else {
+            words.picture_hardware()
+        };
         let mut rows = vec![
             (
-                "Path",
-                if relayed { "Through a relay" } else { "Direct" }.to_owned(),
+                words.picture_path(),
+                if relayed {
+                    words.picture_relayed()
+                } else {
+                    words.picture_direct()
+                },
             ),
-            ("Frame rate", format!("{} fps", media.received_fps)),
-            ("Round trip", format!("{} ms", media.rtt_ms)),
-            ("Bandwidth", bitrate_text(media.received_kbps)),
-            ("Codec", format!("{codec} · {decoder}")),
+            (
+                words.picture_rate(),
+                words.picture_fps(media.received_fps.to_string()),
+            ),
+            (
+                words.picture_round_trip(),
+                words.picture_rtt(media.rtt_ms.to_string()),
+            ),
+            (
+                words.picture_bandwidth(),
+                bitrate_text(media.received_kbps, words),
+            ),
+            (words.picture_codec(), words.picture_decoder(codec, decoder)),
         ];
-        let quality = quality_text(media, name);
+        let quality = quality_text(media, name, words);
         if !quality.is_empty() {
-            rows.push(("Quality", quality));
+            rows.push((words.picture_quality(), quality));
         }
         rows
     }
 }
 
-fn bitrate_text(kbps: u32) -> String {
+fn bitrate_text(kbps: u32, words: &Messages) -> String {
     match kbps >= 1000 {
-        true => format!("{:.1} Mb/s", f64::from(kbps) / 1000.),
-        false => format!("{kbps} kb/s"),
+        true => words.picture_mbps(format!("{:.1}", f64::from(kbps) / 1000.)),
+        false => words.picture_kbps(kbps.to_string()),
     }
 }
 
 /// Why the quality is lowered, or what holds the bitrate where it is; empty when nothing does.
-fn quality_text(media: &FfiDesktopMediaStatus, name: &str) -> String {
+fn quality_text(media: &FfiDesktopMediaStatus, name: &str, words: &Messages) -> String {
     match media.reason {
-        FfiAdaptationReason::NetworkPressure => return "Lowered for the network".to_owned(),
+        FfiAdaptationReason::NetworkPressure => return words.picture_network_pressure(),
         FfiAdaptationReason::ReceiverPressure => {
-            return "Lowered: this computer is behind".to_owned();
+            return words.picture_receiver_pressure();
         }
-        FfiAdaptationReason::EncoderPressure => return format!("Lowered: {name} is behind"),
-        FfiAdaptationReason::Recovering => return "Improving".to_owned(),
+        FfiAdaptationReason::EncoderPressure => return words.picture_encoder_pressure(name),
+        FfiAdaptationReason::Recovering => return words.picture_recovering(),
         FfiAdaptationReason::WarmingUp
         | FfiAdaptationReason::Stable
         | FfiAdaptationReason::Idle => {}
     }
     match media.limit {
-        FfiRateLimit::Setting => "At your bandwidth limit".to_owned(),
-        FfiRateLimit::Relay => "Limited by the relay".to_owned(),
-        FfiRateLimit::Network => "Limited by the network".to_owned(),
-        FfiRateLimit::Encoder => format!("Limited by {name}"),
-        FfiRateLimit::Receiver => "Limited by this computer".to_owned(),
+        FfiRateLimit::Setting => words.picture_limit_setting(),
+        FfiRateLimit::Relay => words.picture_limit_relay(),
+        FfiRateLimit::Network => words.picture_limit_network(),
+        FfiRateLimit::Encoder => words.picture_limit_encoder(name),
+        FfiRateLimit::Receiver => words.picture_limit_receiver(),
         FfiRateLimit::None => String::new(),
     }
 }
 
-fn condition_text(condition: FfiCondition, name: &str) -> String {
+fn condition_text(condition: FfiCondition, name: &str, words: &Messages) -> String {
     match condition {
-        FfiCondition::LinkBlackout => format!("No picture from {name}"),
-        FfiCondition::RelayBacklog => "Relayed connection is delayed".to_owned(),
-        FfiCondition::LinkCongestion => "Slow network: lowered quality".to_owned(),
-        FfiCondition::LinkLoss => "Network is losing data".to_owned(),
-        FfiCondition::HostSecureDesktop => format!("{name} is on a sign-in or admin prompt"),
-        FfiCondition::EncoderSlow => format!("{name} can’t encode fast enough"),
-        FfiCondition::DecoderSlow => "This computer can’t decode fast enough".to_owned(),
-        FfiCondition::DecoderRecovering => "Picture recovering from a decoding error".to_owned(),
-        FfiCondition::EncoderSoftware => format!("{name} is encoding in software"),
-        FfiCondition::DecoderSoftware => "This computer is decoding in software".to_owned(),
-        FfiCondition::RelayPath => "Connected through a relay".to_owned(),
+        FfiCondition::LinkBlackout => words.picture_link_blackout(name),
+        FfiCondition::RelayBacklog => words.picture_relay_backlog(),
+        FfiCondition::LinkCongestion => words.picture_link_congestion(),
+        FfiCondition::LinkLoss => words.picture_link_loss(),
+        FfiCondition::HostSecureDesktop => words.picture_host_secure_desktop(name),
+        FfiCondition::EncoderSlow => words.picture_encoder_slow(name),
+        FfiCondition::DecoderSlow => words.picture_decoder_slow(),
+        FfiCondition::DecoderRecovering => words.picture_decoder_recovering(),
+        FfiCondition::EncoderSoftware => words.picture_encoder_software(name),
+        FfiCondition::DecoderSoftware => words.picture_decoder_software(),
+        FfiCondition::RelayPath => words.picture_relay_path(),
     }
 }
 
@@ -138,16 +157,22 @@ mod tests {
         status.media.conditions = vec![FfiCondition::RelayPath, FfiCondition::DecoderSoftware];
         status.media.limit = FfiRateLimit::Encoder;
         status.media.received_kbps = 800;
+        let words = crate::language::english_catalog();
+        let rows: Vec<_> = status
+            .details("Studio Mac", &words)
+            .into_iter()
+            .map(|(label, value)| (label, value.replace(['\u{2068}', '\u{2069}'], "")))
+            .collect();
         assert_eq!(
-            (status.details("Studio Mac"), status.condition("Studio Mac")),
+            (rows, status.condition("Studio Mac", &words)),
             (
                 vec![
-                    ("Path", "Through a relay".to_owned()),
-                    ("Frame rate", "60 fps".to_owned()),
-                    ("Round trip", "18 ms".to_owned()),
-                    ("Bandwidth", "800 kb/s".to_owned()),
-                    ("Codec", "HEVC · software".to_owned()),
-                    ("Quality", "Limited by Studio Mac".to_owned()),
+                    ("Path".to_owned(), "Through a relay".to_owned()),
+                    ("Frame rate".to_owned(), "60 fps".to_owned()),
+                    ("Round trip".to_owned(), "18 ms".to_owned()),
+                    ("Bandwidth".to_owned(), "800 kb/s".to_owned()),
+                    ("Codec".to_owned(), "HEVC · software".to_owned()),
+                    ("Quality".to_owned(), "Limited by Studio Mac".to_owned()),
                 ],
                 Some("This computer is decoding in software".to_owned()),
             )

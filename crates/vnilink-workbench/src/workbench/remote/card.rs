@@ -27,42 +27,47 @@ const CARD_WIDTH: Pixels = px(400.);
 impl RemoteTab {
     pub(super) fn card(&self, phase: &Phase, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.device.name.as_ref();
+        let words = crate::language::messages(cx);
         let close = || {
-            TextButton::new("remote-close", "Close tab", ButtonKind::Secondary)
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseTab), cx))
+            TextButton::new(
+                "remote-close",
+                words.desktop_close_tab(),
+                ButtonKind::Secondary,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseTab), cx))
         };
-        let cancel = |label: &'static str| {
+        let cancel = |label: String| {
             TextButton::new("remote-cancel", label, ButtonKind::Secondary)
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseTab), cx))
         };
         let (title, body, buttons): (String, String, Vec<TextButton>) = match phase {
             Phase::Connecting => (
-                format!("Connecting to {name}…"),
-                "This can take a few seconds.".to_owned(),
-                vec![cancel("Cancel")],
+                words.desktop_connecting(name),
+                words.desktop_connecting_help(),
+                vec![cancel(words.desktop_cancel())],
             ),
             Phase::Waiting => (
-                format!("Waiting for {name}"),
-                format!(
-                    "Someone at {name} needs to accept this computer. Unanswered requests are \
-                     declined after 2 minutes."
-                ),
-                vec![cancel("Cancel")],
+                words.desktop_waiting(name),
+                words.desktop_waiting_help(name),
+                vec![cancel(words.desktop_cancel())],
             ),
             Phase::Reconnecting => (
-                format!("Reconnecting to {name}…"),
-                "The connection dropped. Keys and the pointer stay here until it’s back."
-                    .to_owned(),
+                words.desktop_reconnecting(name),
+                words.desktop_reconnecting_help(),
                 vec![
-                    TextButton::new("remote-disconnect", "Disconnect", ButtonKind::Secondary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |session, cx| session.disconnect(cx));
-                        })),
+                    TextButton::new(
+                        "remote-disconnect",
+                        words.desktop_disconnect(),
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session
+                            .update(cx, |session, cx| session.disconnect(cx));
+                    })),
                 ],
             ),
             Phase::Ended(ending) => {
-                let wording = ending.wording(name);
+                let wording = ending.wording(name, words);
                 let mut buttons = vec![close()];
                 if let Some(retry) = wording.retry {
                     buttons.push(
@@ -84,7 +89,8 @@ impl RemoteTab {
     /// Asks before restarting or shutting down the other computer.
     pub(super) fn confirm_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.device.name.as_ref();
-        let action = |id: &'static str, label: &'static str, kind, action| {
+        let words = crate::language::messages(cx);
+        let action = |id: &'static str, label: String, kind, action| {
             TextButton::new(id, label, kind).on_click(cx.listener(move |this, _, window, cx| {
                 this.confirming = false;
                 window.focus(&this.focus, cx);
@@ -94,32 +100,32 @@ impl RemoteTab {
             }))
         };
         let buttons = vec![
-            TextButton::new("remote-confirm-cancel", "Cancel", ButtonKind::Secondary).on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.confirming = false;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }),
-            ),
+            TextButton::new(
+                "remote-confirm-cancel",
+                words.desktop_cancel(),
+                ButtonKind::Secondary,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.confirming = false;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            })),
             action(
                 "remote-shut-down",
-                "Shut Down",
+                words.desktop_shut_down(),
                 ButtonKind::Danger,
                 FfiSystemAction::Shutdown,
             ),
             action(
                 "remote-restart",
-                "Restart",
+                words.desktop_restart(),
                 ButtonKind::Primary,
                 FfiSystemAction::Restart,
             ),
         ];
         self.card_with(
-            format!("Restart or shut down {name}?"),
-            format!(
-                "Anything unsaved there may be lost. Someone at {name} is told first and can \
-                 cancel."
-            ),
+            words.desktop_confirm_power(name),
+            words.desktop_confirm_power_help(name),
             buttons,
             cx,
         )

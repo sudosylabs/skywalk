@@ -30,7 +30,7 @@ pub(super) struct FieldEdit {
 impl FieldEdit {
     pub(super) fn control(
         position: RowId,
-        label: &'static str,
+        label: String,
         kind: FieldKind,
         window: &mut Window,
         cx: &mut Context<SettingsPage>,
@@ -38,7 +38,8 @@ impl FieldEdit {
         let field = cx.new(|cx| {
             let field = TextField::new(label, window, cx);
             match kind {
-                FieldKind::Number(unit) => field.with_unit(unit),
+                FieldKind::Number(unit) => field
+                    .with_unit(unit.map(|unit| unit.label(crate::language::messages(cx)).into())),
                 FieldKind::ComputerName => field.with_width(px(240.)),
             }
         });
@@ -70,12 +71,10 @@ impl SettingsPage {
         let saved = Settings::global(cx).update(cx, |settings, cx| settings.update(change, cx));
         self.refusals[section] = None;
         cx.spawn(async move |this, cx| {
-            let refusal = saved
-                .await
-                .err()
-                .map(|error| SharedString::from(error.message()));
+            let failure = saved.await.err();
             this.update(cx, |this, cx| {
-                this.refusals[section] = refusal;
+                this.refusals[section] =
+                    failure.map(|error| error.message(crate::language::messages(cx)).into());
                 cx.notify();
             })
             .ok();
@@ -95,9 +94,10 @@ impl SettingsPage {
         let written = Engine::global(cx).update(cx, |engine, cx| engine.change_kept(change, cx));
         self.refusals[section] = None;
         cx.spawn(async move |this, cx| {
-            let refusal = written.await.err().map(kept_refusal);
+            let failure = written.await.err();
             this.update(cx, |this, cx| {
-                this.refusals[section] = refusal;
+                this.refusals[section] =
+                    failure.map(|error| kept_refusal(error, crate::language::messages(cx)));
                 cx.notify();
             })
             .ok();
@@ -167,7 +167,8 @@ impl SettingsPage {
                 cx.notify();
             }
             Some(refusal) if finished => {
-                self.refusals[section] = Some(refusal.into());
+                self.refusals[section] =
+                    Some(refusal.message(crate::language::messages(cx)).into());
                 cx.notify();
             }
             Some(_) => {}
@@ -176,14 +177,15 @@ impl SettingsPage {
 }
 
 /// Why the engine did not keep a change, as the settings page says it.
-pub(super) fn kept_refusal(error: vnilink::Error) -> SharedString {
+pub(super) fn kept_refusal(
+    error: vnilink::Error,
+    words: &crate::language::Messages,
+) -> SharedString {
     match error {
-        vnilink::Error::Busy => {
-            "Terminals are open on this computer. Change this once they close.".into()
-        }
+        vnilink::Error::Busy => words.settings_error_terminal_busy().into(),
         // The page checks a relay's address before it is added, so the engine refuses only one
         // that is listed already under another spelling.
-        vnilink::Error::InvalidRelayUrl { .. } => "This relay is already listed.".into(),
-        _ => "VniLink couldn’t save this change. The engine log says why.".into(),
+        vnilink::Error::InvalidRelayUrl { .. } => words.settings_error_relay_exists().into(),
+        _ => words.settings_error_engine_save().into(),
     }
 }

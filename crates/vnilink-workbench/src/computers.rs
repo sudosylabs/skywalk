@@ -56,25 +56,25 @@ impl Presence {
         }
     }
 
-    pub fn status(self) -> &'static str {
+    pub fn status(self, words: &crate::language::Messages) -> String {
         match self {
-            Self::Connected => "Connected",
-            Self::Connecting => "Connecting…",
-            Self::Reconnecting => "Reconnecting…",
-            Self::AwaitingApproval => "Waiting to be allowed",
-            Self::NotAccepting => "Not accepting connections",
-            Self::Offline => "Offline",
+            Self::Connected => words.devices_presence_connected(),
+            Self::Connecting => words.devices_presence_connecting(),
+            Self::Reconnecting => words.devices_presence_reconnecting(),
+            Self::AwaitingApproval => words.devices_presence_waiting_to_be_allowed(),
+            Self::NotAccepting => words.devices_presence_not_accepting_connections(),
+            Self::Offline => words.devices_presence_offline(),
         }
     }
 
     /// What a card says where its screen would be, when the presence explains why there is
     /// no picture.
-    pub fn screen_note(self) -> Option<&'static str> {
+    pub fn screen_note(self, words: &crate::language::Messages) -> Option<String> {
         match self {
             Self::Connected | Self::Connecting | Self::Reconnecting => None,
-            Self::AwaitingApproval => Some("Its person has not allowed this computer yet."),
-            Self::NotAccepting => Some("Its person turned off connections to it."),
-            Self::Offline => Some("It may be asleep, off, or not running VniLink."),
+            Self::AwaitingApproval => Some(words.devices_presence_pending_help()),
+            Self::NotAccepting => Some(words.devices_presence_disabled_help()),
+            Self::Offline => Some(words.devices_presence_offline_help()),
         }
     }
 }

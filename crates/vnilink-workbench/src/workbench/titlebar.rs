@@ -8,7 +8,7 @@
 //! The titlebar: the open tabs, the search field, and on Windows and Linux the window's own
 //! controls. It is also where the window is dragged from.
 //!
-//! The tabs are one tab list ("Open views") with Home first: one tab stop, the arrow keys move
+//! The tabs are one tab list (crate::language::messages(cx).tabs_open_views()) with Home first: one tab stop, the arrow keys move
 //! between tabs and Enter opens one, as gpui-base's tab list provides.
 
 use gpui_kit::{
@@ -124,9 +124,10 @@ impl Titlebar {
                             .when_some(presence, |tab, tone| tab.child(presence_dot(tone, cx)))
                             .child(
                                 Button::new(("close", id.as_u64()))
-                                    .accessibility_label(SharedString::from(format!(
-                                        "Close {label}"
-                                    )))
+                                    .accessibility_label(SharedString::from(
+                                        crate::language::messages(cx)
+                                            .tabs_close_title(label.as_ref()),
+                                    ))
                                     .tab_stop(false)
                                     .flex()
                                     .flex_none()
@@ -153,7 +154,7 @@ impl Titlebar {
             })
             .collect();
         Tabs::new("open-views")
-            .aria_label("Open views")
+            .aria_label(crate::language::messages(cx).tabs_open_views())
             .flex()
             .items_center()
             .gap(space::S1)
@@ -168,33 +169,32 @@ impl Titlebar {
         let theme = Theme::get(cx);
         let colors = theme.colors.clone();
         let maximized = window.is_maximized();
-        let control =
-            |id: &'static str, icon: Icon, label: &'static str, area: WindowControlArea| {
-                let hover = match area {
-                    WindowControlArea::Close => gpui_kit::rgb(0xc42b1c).into(),
-                    _ => colors.hover,
-                };
-                Button::new(id)
-                    .accessibility_label(label)
-                    .tab_stop(false)
-                    .window_control_area(area)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(46.))
-                    .h(size::TITLEBAR)
-                    .hover(|style| style.bg(hover))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        match area {
-                            WindowControlArea::Min => window.minimize_window(),
-                            WindowControlArea::Max => window.zoom_window(),
-                            WindowControlArea::Close => window.remove_window(),
-                            WindowControlArea::Drag => {}
-                        }
-                    })
-                    .child(icon.render(px(12.), colors.text_secondary))
+        let control = |id: &'static str, icon: Icon, label: String, area: WindowControlArea| {
+            let hover = match area {
+                WindowControlArea::Close => gpui_kit::rgb(0xc42b1c).into(),
+                _ => colors.hover,
             };
+            Button::new(id)
+                .accessibility_label(label)
+                .tab_stop(false)
+                .window_control_area(area)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(46.))
+                .h(size::TITLEBAR)
+                .hover(|style| style.bg(hover))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    match area {
+                        WindowControlArea::Min => window.minimize_window(),
+                        WindowControlArea::Max => window.zoom_window(),
+                        WindowControlArea::Close => window.remove_window(),
+                        WindowControlArea::Drag => {}
+                    }
+                })
+                .child(icon.render(px(12.), colors.text_secondary))
+        };
         div()
             .flex()
             .flex_none()
@@ -202,7 +202,7 @@ impl Titlebar {
             .child(control(
                 "minimize",
                 Icon::Minimize,
-                "Minimize",
+                crate::language::messages(cx).tabs_minimize(),
                 WindowControlArea::Min,
             ))
             .child(control(
@@ -212,13 +212,17 @@ impl Titlebar {
                 } else {
                     Icon::Maximize
                 },
-                if maximized { "Restore" } else { "Maximize" },
+                if maximized {
+                    crate::language::messages(cx).tabs_restore()
+                } else {
+                    crate::language::messages(cx).tabs_maximize()
+                },
                 WindowControlArea::Max,
             ))
             .child(control(
                 "close-window",
                 Icon::Close,
-                "Close",
+                crate::language::messages(cx).tabs_close(),
                 WindowControlArea::Close,
             ))
     }

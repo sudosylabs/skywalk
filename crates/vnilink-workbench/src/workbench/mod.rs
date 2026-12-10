@@ -135,9 +135,12 @@ impl Workbench {
         self.asking = Some(request);
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Allow {from} to use this computer?"),
-            Some("It asks to use what this computer shares. Unless you allow it, it is declined."),
-            &["Decline", "Allow"],
+            &crate::language::messages(cx).consent_request(from.as_ref()),
+            Some(&crate::language::messages(cx).consent_help()),
+            &[
+                crate::language::messages(cx).consent_decline().as_str(),
+                crate::language::messages(cx).consent_allow().as_str(),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {

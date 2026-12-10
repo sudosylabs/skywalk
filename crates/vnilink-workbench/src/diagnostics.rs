@@ -117,9 +117,9 @@ pub fn export(window: &mut Window, cx: &mut App) {
                     // Nothing waits for the answer: the prompt only tells.
                     drop(window.prompt(
                         PromptLevel::Critical,
-                        "VniLink couldn’t save its diagnostics.",
+                        &crate::language::messages(cx).diagnostics_save_failed(),
                         Some(&error.to_string()),
-                        &["OK"],
+                        &[crate::language::messages(cx).diagnostics_ok().as_str()],
                         cx,
                     ));
                 }
@@ -137,9 +137,9 @@ pub fn open_logs_folder(window: &mut Window, cx: &mut App) {
             // Nothing waits for the answer: the prompt only tells.
             drop(window.prompt(
                 PromptLevel::Info,
-                "VniLink isn’t writing a log file.",
-                Some("Its recent events are still in an export of its diagnostics."),
-                &["OK"],
+                &crate::language::messages(cx).diagnostics_no_log(),
+                Some(&crate::language::messages(cx).diagnostics_no_log_help()),
+                &[crate::language::messages(cx).diagnostics_ok().as_str()],
                 cx,
             ));
         }
@@ -155,9 +155,9 @@ fn not_collected(window: &mut Window, cx: &mut App) {
     // Nothing waits for the answer: the prompt only tells.
     drop(window.prompt(
         PromptLevel::Critical,
-        "VniLink couldn’t collect its diagnostics.",
-        Some("The connection engine isn’t answering. Try again after it restarts."),
-        &["OK"],
+        &crate::language::messages(cx).diagnostics_collect_failed(),
+        Some(&crate::language::messages(cx).diagnostics_collect_help()),
+        &[crate::language::messages(cx).diagnostics_ok().as_str()],
         cx,
     ));
 }

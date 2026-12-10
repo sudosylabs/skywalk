@@ -91,7 +91,7 @@ mod tests {
         std::fs::write(&path, old).unwrap();
         cx.update(|cx| {
             init(cx);
-            crate::language::init(cx);
+            cx.set_global(crate::language::system_language());
             let settings = Settings::load(path.clone());
             assert_eq!(settings.get().appearance.theme, Theme::Dark);
             assert!(settings.error().is_none());

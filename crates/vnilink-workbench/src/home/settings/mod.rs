@@ -30,6 +30,7 @@ pub use self::{media::MediaKind, page::SettingsPage};
 use super::pages::PageId;
 use crate::{
     engine::{Kept, Relay, RelayToken, Secret},
+    language::{Label, Messages},
     platform::Platform,
     settings::{
         UserSettings,
@@ -43,13 +44,13 @@ use crate::{
 pub struct Page {
     /// What the whole page needs said first, such as whose computer it acts on; `None` when its
     /// title says it.
-    pub description: Option<&'static str>,
+    pub description: Option<Label>,
     pub sections: Vec<Section>,
 }
 
 pub struct Section {
-    pub title: Option<&'static str>,
-    pub description: Option<&'static str>,
+    pub title: Option<Label>,
+    pub description: Option<Label>,
     pub rows: Vec<Row>,
 }
 
@@ -57,15 +58,15 @@ type Get<T> = Rc<dyn Fn(&UserSettings) -> T>;
 type Set<T> = Rc<dyn Fn(&mut UserSettings, T)>;
 type Change = Box<dyn FnOnce(&mut UserSettings)>;
 /// Parses a field before its update is queued against the latest committed settings.
-type Parse = Rc<dyn Fn(&str) -> Result<Change, String>>;
+type Parse = Rc<dyn Fn(&str) -> Result<Change, InputError>>;
 type KeptGet<T> = Rc<dyn Fn(&Kept) -> T>;
 type KeptSet<T> = Rc<dyn Fn(&mut Kept, T)>;
 /// Reads what was typed into what the engine keeps, or says why it is refused.
-type KeptParse = Rc<dyn Fn(&mut Kept, &str) -> Result<(), String>>;
+type KeptParse = Rc<dyn Fn(&mut Kept, &str) -> Result<(), InputError>>;
 
 pub struct Row {
-    pub title: &'static str,
-    pub help: Option<&'static str>,
+    pub title: Label,
+    pub help: Option<Label>,
     pub kind: RowKind,
     /// Whether the row can be changed with the settings as they are; always, when `None`.
     pub enabled: Option<fn(&UserSettings) -> bool>,
@@ -79,12 +80,12 @@ pub enum RowKind {
     Choice {
         style: ChoiceStyle,
         /// Each choice's label and the line explaining it.
-        options: Vec<(&'static str, Option<&'static str>)>,
+        options: Vec<(Label, Option<Label>)>,
         get: Get<usize>,
         set: Set<usize>,
     },
     Number {
-        unit: Option<&'static str>,
+        unit: Option<Unit>,
         get: Get<String>,
         parse: Parse,
     },
@@ -131,11 +132,33 @@ pub enum RowKind {
     AddRelay,
 }
 
+/// Unit displayed beside a numeric settings field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    KilobitsPerSecond,
+    FramesPerSecond,
+    Pixels,
+    Gibibytes,
+    Minutes,
+}
+
+impl Unit {
+    pub fn label(self, words: &Messages) -> String {
+        match self {
+            Self::KilobitsPerSecond => words.settings_unit_kbit(),
+            Self::FramesPerSecond => words.settings_unit_fps(),
+            Self::Pixels => words.settings_unit_pixels(),
+            Self::Gibibytes => words.settings_unit_gib(),
+            Self::Minutes => words.settings_unit_minutes(),
+        }
+    }
+}
+
 /// What a settings field shows beside its editable text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
     /// A number, in `unit` when it has one.
-    Number(Option<&'static str>),
+    Number(Option<Unit>),
     /// This computer's name; empty shows the system's.
     ComputerName,
 }
@@ -170,35 +193,61 @@ pub enum ChoiceStyle {
     List,
 }
 
+/// A field refused the proposed value before a settings write.
+#[derive(Debug)]
+pub enum InputError {
+    Range(OutOfRange),
+    TerminalLimit(u16),
+    WholeNumber,
+    Number,
+    ShorterName,
+    NameCharacters,
+    RelayLimit,
+    RelayExists,
+    RelayAddress,
+    RelayToken,
+}
+
+impl InputError {
+    fn message(self, words: &Messages) -> String {
+        match self {
+            Self::Range(range) => range.message(words),
+            Self::TerminalLimit(count) => words.settings_error_terminal_limit(count.to_string()),
+            Self::WholeNumber => words.settings_error_whole_number(),
+            Self::Number => words.settings_error_number(),
+            Self::ShorterName => words.settings_error_shorter_name(),
+            Self::NameCharacters => words.settings_error_name_characters(),
+            Self::RelayLimit => words.settings_error_relay_limit(),
+            Self::RelayExists => words.settings_error_relay_exists(),
+            Self::RelayAddress => words.settings_error_relay_address(),
+            Self::RelayToken => words.settings_error_relay_token(),
+        }
+    }
+}
+
 /// A value typed into a field.
 pub trait Typed: Sized + Display {
-    fn parse(text: &str) -> Result<Self, String>;
+    fn parse(text: &str) -> Result<Self, InputError>;
 }
 
 impl<const MIN: u32, const MAX: u32> Typed for Bounded<MIN, MAX> {
-    fn parse(text: &str) -> Result<Self, String> {
-        let number: u32 = text
-            .trim()
-            .parse()
-            .map_err(|_| "Enter a whole number.".to_owned())?;
-        Self::try_from(number).map_err(|error: OutOfRange| error.to_string())
+    fn parse(text: &str) -> Result<Self, InputError> {
+        let number: u32 = text.trim().parse().map_err(|_| InputError::WholeNumber)?;
+        Self::try_from(number).map_err(InputError::Range)
     }
 }
 
 impl Typed for Gibibytes {
-    fn parse(text: &str) -> Result<Self, String> {
-        let number: f64 = text
-            .trim()
-            .parse()
-            .map_err(|_| "Enter a number.".to_owned())?;
-        Self::try_from(number).map_err(|error| error.to_string())
+    fn parse(text: &str) -> Result<Self, InputError> {
+        let number: f64 = text.trim().parse().map_err(|_| InputError::Number)?;
+        Self::try_from(number).map_err(InputError::Range)
     }
 }
 
 impl Row {
     fn switch(
-        title: &'static str,
-        help: Option<&'static str>,
+        title: Label,
+        help: Option<Label>,
         get: fn(&UserSettings) -> bool,
         set: fn(&mut UserSettings, bool),
     ) -> Self {
@@ -214,8 +263,8 @@ impl Row {
     }
 
     fn choice<T: Choice>(
-        title: &'static str,
-        help: Option<&'static str>,
+        title: Label,
+        help: Option<Label>,
         style: ChoiceStyle,
         get: fn(&UserSettings) -> T,
         set: fn(&mut UserSettings, T),
@@ -243,9 +292,9 @@ impl Row {
     }
 
     fn number<T: Typed + 'static>(
-        title: &'static str,
-        help: Option<&'static str>,
-        unit: Option<&'static str>,
+        title: Label,
+        help: Option<Label>,
+        unit: Option<Unit>,
         get: fn(&UserSettings) -> T,
         set: fn(&mut UserSettings, T),
     ) -> Self {
@@ -264,7 +313,7 @@ impl Row {
         }
     }
 
-    fn unavailable(title: &'static str, help: Option<&'static str>) -> Self {
+    fn unavailable(title: Label, help: Option<Label>) -> Self {
         Self {
             title,
             help,
@@ -274,8 +323,8 @@ impl Row {
     }
 
     fn kept_switch(
-        title: &'static str,
-        help: Option<&'static str>,
+        title: Label,
+        help: Option<Label>,
         get: impl Fn(&Kept) -> bool + 'static,
         set: impl Fn(&mut Kept, bool) + 'static,
     ) -> Self {
@@ -292,11 +341,11 @@ impl Row {
     /// A number the engine keeps, read as `T` and refused by `set` when it does not fit the
     /// rest of what the engine keeps.
     fn kept_number<T: Typed + 'static>(
-        title: &'static str,
-        help: Option<&'static str>,
-        unit: Option<&'static str>,
+        title: Label,
+        help: Option<Label>,
+        unit: Option<Unit>,
         get: impl Fn(&Kept) -> T + 'static,
-        set: impl Fn(&mut Kept, T) -> Result<(), String> + 'static,
+        set: impl Fn(&mut Kept, T) -> Result<(), InputError> + 'static,
     ) -> Self {
         Self::other(
             title,
@@ -309,7 +358,7 @@ impl Row {
         )
     }
 
-    fn other(title: &'static str, help: Option<&'static str>, kind: RowKind) -> Self {
+    fn other(title: Label, help: Option<Label>, kind: RowKind) -> Self {
         Self {
             title,
             help,
@@ -325,7 +374,7 @@ impl Row {
 }
 
 impl Section {
-    fn new(title: Option<&'static str>, description: Option<&'static str>, rows: Vec<Row>) -> Self {
+    fn new(title: Option<Label>, description: Option<Label>, rows: Vec<Row>) -> Self {
         Self {
             title,
             description,
@@ -342,17 +391,13 @@ pub fn page(id: PageId) -> Option<Page> {
         PageId::Connection => Page {
             description: None,
             sections: vec![Section::new(
-                Some("Relay servers"),
-                Some(
-                    "Your computers meet through a relay when they can’t reach each other directly. With none listed, VniLink’s public relays are used.",
-                ),
+                Some(Messages::settings_relay_servers),
+                Some(Messages::settings_relay_servers_help),
                 vec![
-                    Row::other("Relays", None, RowKind::Relays),
+                    Row::other(Messages::settings_relays, None, RowKind::Relays),
                     Row::other(
-                        "Add a relay",
-                        Some(
-                            "Up to eight. Use HTTPS, or HTTP for a loopback address. A relay you run may also need its token.",
-                        ),
+                        Messages::settings_add_a_relay,
+                        Some(Messages::settings_add_relay_help),
                         RowKind::AddRelay,
                     ),
                 ],
@@ -362,28 +407,24 @@ pub fn page(id: PageId) -> Option<Page> {
         PageId::RemoteDesktop => remote_desktop(),
         PageId::Keyboard => keyboard(),
         PageId::Terminal => Page {
-            description: Some(
-                "What paired computers get when they open a terminal on this computer.",
-            ),
+            description: Some(Messages::settings_terminal_page_help),
             sections: vec![
                 Section::new(
                     None,
                     None,
                     vec![Row::other(
-                        "Shell",
-                        Some(
-                            "Paired computers can’t choose another. A change waits until no terminal is open here.",
-                        ),
+                        Messages::settings_shell,
+                        Some(Messages::settings_shell_help),
                         RowKind::Shell,
                     )],
                 ),
                 Section::new(
-                    Some("Limits"),
-                    Some("Can’t change while a terminal is open here."),
+                    Some(Messages::settings_limits),
+                    Some(Messages::settings_terminal_limits_help),
                     vec![
                         Row::kept_number(
-                            "Terminals at once",
-                            Some("Across all paired computers."),
+                            Messages::settings_terminals_at_once,
+                            Some(Messages::settings_terminals_at_once_help),
                             None,
                             |kept| Sessions::new(kept.terminal.max_sessions),
                             |kept, at_once: Sessions| {
@@ -395,15 +436,14 @@ pub fn page(id: PageId) -> Option<Page> {
                             },
                         ),
                         Row::kept_number(
-                            "Per computer",
+                            Messages::settings_per_computer,
                             None,
                             None,
                             |kept| Sessions::new(kept.terminal.max_sessions_per_peer),
                             |kept, per_computer: Sessions| {
                                 if per_computer.count() > kept.terminal.max_sessions {
-                                    return Err(format!(
-                                        "Enter at most {}, the terminals at once.",
-                                        kept.terminal.max_sessions
+                                    return Err(InputError::TerminalLimit(
+                                        kept.terminal.max_sessions,
                                     ));
                                 }
                                 kept.terminal.max_sessions_per_peer = per_computer.count();
@@ -415,22 +455,24 @@ pub fn page(id: PageId) -> Option<Page> {
             ],
         },
         PageId::Audio => Page {
-            description: Some(
-                "The camera and sound this computer shares. Paired computers also need them turned on in Access & Security.",
-            ),
+            description: Some(Messages::settings_audio_page_help),
             sections: vec![Section::new(
                 None,
                 None,
                 vec![
                     Row::other(
-                        "Camera",
-                        Some("The cameras paired computers can view."),
+                        Messages::settings_camera,
+                        Some(Messages::settings_camera_help),
                         RowKind::Media(MediaKind::Camera),
                     ),
-                    Row::other("Microphone", None, RowKind::Media(MediaKind::Microphone)),
                     Row::other(
-                        "System audio",
-                        Some("Your own speakers keep playing."),
+                        Messages::settings_microphone,
+                        None,
+                        RowKind::Media(MediaKind::Microphone),
+                    ),
+                    Row::other(
+                        Messages::settings_system_audio,
+                        Some(Messages::settings_system_audio_help),
                         RowKind::Media(MediaKind::SystemAudio),
                     ),
                 ],
@@ -444,16 +486,14 @@ pub fn page(id: PageId) -> Option<Page> {
 fn general() -> Page {
     let keep_running = match Platform::CURRENT {
         Platform::MacOs => Row::switch(
-            "Keep running when the window is closed",
-            Some(
-                "VniLink stays in the Dock, so paired computers can still connect. Click its icon to open the window again.",
-            ),
+            Messages::settings_keep_running_when_the_window_is_closed,
+            Some(Messages::settings_background_macos_help),
             |settings| settings.general.run_in_background,
             |settings, on| settings.general.run_in_background = on,
         ),
         Platform::Windows | Platform::Linux => Row::unavailable(
-            "Keep running when the window is closed",
-            Some("The GPUI workbench has no tray icon yet, so closing its window quits it."),
+            Messages::settings_keep_running_when_the_window_is_closed,
+            Some(Messages::settings_background_unavailable_help),
         ),
     };
     Page {
@@ -463,10 +503,8 @@ fn general() -> Page {
                 None,
                 None,
                 vec![Row::other(
-                    "Computer name",
-                    Some(
-                        "What your paired computers call this one. Leave it empty to use the name from your system settings.",
-                    ),
+                    Messages::settings_computer_name,
+                    Some(Messages::settings_computer_name_help),
                     RowKind::KeptField {
                         field: FieldKind::ComputerName,
                         get: Rc::new(|kept| kept.name.clone().unwrap_or_default()),
@@ -482,20 +520,24 @@ fn general() -> Page {
                 None,
                 vec![
                     Row::switch(
-                        "Accept connections from paired computers",
-                        Some("When off, connected computers are disconnected."),
+                        Messages::settings_accept_connections_from_paired_computers,
+                        Some(Messages::settings_accept_connections_help),
                         |settings| settings.general.accept_connections,
                         |settings, on| settings.general.accept_connections = on,
                     ),
-                    Row::other("Start when you sign in", None, RowKind::SignIn),
+                    Row::other(
+                        Messages::settings_start_when_you_sign_in,
+                        None,
+                        RowKind::SignIn,
+                    ),
                     keep_running,
                 ],
             ),
             Section::new(
-                Some("Appearance"),
+                Some(Messages::settings_appearance),
                 None,
                 vec![Row::choice::<Theme>(
-                    "Theme",
+                    Messages::settings_theme,
                     None,
                     ChoiceStyle::Segmented,
                     |settings| settings.appearance.theme,
@@ -503,21 +545,19 @@ fn general() -> Page {
                 )],
             ),
             Section::new(
-                Some("Diagnostics"),
+                Some(Messages::settings_diagnostics),
                 None,
                 vec![
                     Row::choice::<LogLevel>(
-                        "Engine log",
-                        Some(
-                            "What VniLink records in its engine log. Higher levels help explain a problem and take more space.",
-                        ),
+                        Messages::settings_engine_log,
+                        Some(Messages::settings_engine_log_help),
                         ChoiceStyle::List,
                         |settings| settings.diagnostics.engine_log,
                         |settings, level| settings.diagnostics.engine_log = level,
                     ),
                     Row::choice::<LogLevel>(
-                        "Application log",
-                        Some("What VniLink records about its windows and settings."),
+                        Messages::settings_application_log,
+                        Some(Messages::settings_application_log_help),
                         ChoiceStyle::List,
                         |settings| settings.diagnostics.application_log,
                         |settings, level| settings.diagnostics.application_log = level,
@@ -542,11 +582,11 @@ fn access() -> Page {
         )
     };
     let mut sections = vec![Section::new(
-        Some("Sharing with paired computers"),
-        Some("Applies to every paired computer. Turning something off ends its use right away."),
+        Some(Messages::settings_sharing_with_paired_computers),
+        Some(Messages::settings_sharing_help),
         vec![
             sharing(
-                "Screen viewing and remote control",
+                Messages::settings_screen_viewing_and_remote_control,
                 None,
                 |policy: &SharingPolicy| policy.view && policy.control,
                 |on| SharingPolicyUpdate {
@@ -556,7 +596,7 @@ fn access() -> Page {
                 },
             ),
             sharing(
-                "Files",
+                Messages::settings_files,
                 None,
                 |policy| policy.files,
                 |on| SharingPolicyUpdate {
@@ -565,7 +605,7 @@ fn access() -> Page {
                 },
             ),
             sharing(
-                "Terminal",
+                Messages::settings_terminal,
                 None,
                 |policy| policy.terminal,
                 |on| SharingPolicyUpdate {
@@ -574,7 +614,7 @@ fn access() -> Page {
                 },
             ),
             sharing(
-                "Camera",
+                Messages::settings_camera,
                 None,
                 |policy| policy.camera,
                 |on| SharingPolicyUpdate {
@@ -583,14 +623,12 @@ fn access() -> Page {
                 },
             ),
             Row::unavailable(
-                "Microphone",
-                Some("Remote microphone listening is unavailable in this version."),
+                Messages::settings_microphone,
+                Some(Messages::settings_microphone_unavailable_help),
             ),
             sharing(
-                "System audio",
-                Some(
-                    "Turns on with screen viewing. Turn it off to share the picture without sound.",
-                ),
+                Messages::settings_system_audio,
+                Some(Messages::settings_audio_sharing_help),
                 |policy| policy.system_audio,
                 |on| SharingPolicyUpdate {
                     system_audio: Some(on),
@@ -598,11 +636,11 @@ fn access() -> Page {
                 },
             ),
             Row::unavailable(
-                "Clipboard",
-                Some("Desktop clipboard sync is unavailable in this version."),
+                Messages::settings_clipboard,
+                Some(Messages::settings_clipboard_unavailable_help),
             ),
             sharing(
-                "Allow recording of shared screens and cameras",
+                Messages::settings_allow_recording_of_shared_screens_and_cameras,
                 None,
                 |policy| policy.recording,
                 |on| SharingPolicyUpdate {
@@ -611,8 +649,8 @@ fn access() -> Page {
                 },
             ),
             sharing(
-                "System actions",
-                Some("Only the actions turned on under Remote actions."),
+                Messages::settings_system_actions,
+                Some(Messages::settings_system_actions_help),
                 |policy| policy.system_actions,
                 |on| SharingPolicyUpdate {
                     system_actions: Some(on),
@@ -620,10 +658,8 @@ fn access() -> Page {
                 },
             ),
             sharing(
-                "Allow access without asking",
-                Some(
-                    "Paired computers use what’s shared without anyone here accepting them. When off, this computer asks each time one starts.",
-                ),
+                Messages::settings_allow_access_without_asking,
+                Some(Messages::settings_unattended_help),
                 |policy| policy.unattended,
                 |on| SharingPolicyUpdate {
                     unattended: Some(on),
@@ -643,39 +679,39 @@ fn access() -> Page {
         .collect();
     if !permissions.is_empty() {
         sections.push(Section::new(
-            Some("Permissions on this computer"),
-            Some("What your system lets VniLink do. Allowing something here doesn’t share it."),
+            Some(Messages::settings_permissions_on_this_computer),
+            Some(Messages::settings_permissions_help),
             permissions,
         ));
     }
     sections.push(Section::new(
-        Some("Remote actions"),
-        Some("Used when System actions is on."),
+        Some(Messages::settings_remote_actions),
+        Some(Messages::settings_remote_actions_help),
         vec![
             action(
-                "Lock this computer",
+                Messages::settings_lock_this_computer,
                 None,
                 |policy: &SystemPolicy| policy.allow_lock,
                 |policy: &mut SystemPolicy, on| policy.allow_lock = on,
                 |support: &SystemSupport| support.lock,
             ),
             action(
-                "Restart",
+                Messages::settings_restart,
                 None,
                 |policy| policy.allow_restart,
                 |policy, on| policy.allow_restart = on,
                 |support| support.restart,
             ),
             action(
-                "Shut down",
+                Messages::settings_shut_down,
                 None,
                 |policy| policy.allow_shutdown,
                 |policy, on| policy.allow_shutdown = on,
                 |support| support.shutdown,
             ),
             action(
-                "Privacy mode",
-                Some("Blanks this display for people nearby during a remote session."),
+                Messages::settings_privacy_mode,
+                Some(Messages::settings_privacy_mode_help),
                 |policy| policy.allow_privacy,
                 |policy, on| policy.allow_privacy = on,
                 |support| support.privacy,
@@ -689,38 +725,36 @@ fn access() -> Page {
 }
 
 /// A permission's title and what it lets paired computers do, as the system's settings name it.
-fn permission_row(permission: OsPermission) -> (&'static str, &'static str) {
+fn permission_row(permission: OsPermission) -> (Label, Label) {
     match permission {
         OsPermission::ScreenRecording => (
-            "Screen Recording",
-            "Lets paired computers see this screen and hear its sound. macOS may ask you to reopen VniLink after you allow it.",
+            Messages::settings_screen_recording,
+            Messages::settings_screen_recording_help,
         ),
         OsPermission::Accessibility => (
-            "Accessibility",
-            "Lets paired computers move the pointer and type here.",
+            Messages::settings_accessibility,
+            Messages::settings_accessibility_help,
         ),
         OsPermission::Camera => (
-            "Camera",
-            "Lets paired computers view the cameras you share.",
+            Messages::settings_camera,
+            Messages::settings_camera_permission_help,
         ),
         OsPermission::Microphone => (
-            "Microphone",
-            "Lets paired computers hear the microphone you share.",
+            Messages::settings_microphone,
+            Messages::settings_microphone_permission_help,
         ),
     }
 }
 
 fn remote_desktop() -> Page {
     Page {
-        description: Some(
-            "Defaults for the remote desktop sessions you start. The other computer may lower them.",
-        ),
+        description: Some(Messages::settings_desktop_page_help),
         sections: vec![
             Section::new(
-                Some("Picture"),
+                Some(Messages::settings_picture),
                 None,
                 vec![Row::choice::<PictureSize>(
-                    "Picture size",
+                    Messages::settings_picture_size,
                     None,
                     ChoiceStyle::List,
                     |settings| settings.remote_desktop.picture_size,
@@ -728,13 +762,11 @@ fn remote_desktop() -> Page {
                 )],
             ),
             Section::new(
-                Some("Stream limits"),
-                Some(
-                    "The most bandwidth, frame rate and picture size a stream may use. A stream uses what its picture and the connection allow, up to these limits.",
-                ),
+                Some(Messages::settings_stream_limits),
+                Some(Messages::settings_stream_limits_help),
                 vec![
                     Row::choice::<Bandwidth>(
-                        "Bandwidth",
+                        Messages::settings_bandwidth,
                         None,
                         ChoiceStyle::List,
                         |settings| settings.remote_desktop.limits.bandwidth(),
@@ -750,9 +782,9 @@ fn remote_desktop() -> Page {
                         },
                     ),
                     Row::number(
-                        "Most bandwidth",
+                        Messages::settings_most_bandwidth,
                         None,
-                        Some("kbit/s"),
+                        Some(Unit::KilobitsPerSecond),
                         |settings| settings.remote_desktop.limits.bandwidth_kbps,
                         |settings, kbps| settings.remote_desktop.limits.bandwidth_kbps = kbps,
                     )
@@ -760,36 +792,34 @@ fn remote_desktop() -> Page {
                         settings.remote_desktop.limits.bandwidth() == Bandwidth::Maximum
                     }),
                     Row::number(
-                        "Frame rate",
+                        Messages::settings_frame_rate,
                         None,
-                        Some("fps"),
+                        Some(Unit::FramesPerSecond),
                         |settings| settings.remote_desktop.limits.frame_rate,
                         |settings, rate| settings.remote_desktop.limits.frame_rate = rate,
                     ),
                     Row::number(
-                        "Width",
+                        Messages::settings_width,
                         None,
-                        Some("px"),
+                        Some(Unit::Pixels),
                         |settings| settings.remote_desktop.limits.width,
                         |settings, width| settings.remote_desktop.limits.width = width,
                     ),
                     Row::number(
-                        "Height",
+                        Messages::settings_height,
                         None,
-                        Some("px"),
+                        Some(Unit::Pixels),
                         |settings| settings.remote_desktop.limits.height,
                         |settings, height| settings.remote_desktop.limits.height = height,
                     ),
                 ],
             ),
             Section::new(
-                Some("Video codec"),
+                Some(Messages::settings_video_codec),
                 None,
                 vec![Row::choice::<Codec>(
-                    "Codec",
-                    Some(
-                        "Automatic picks one both computers support. Another choice connects only to computers that can send it.",
-                    ),
+                    Messages::settings_codec,
+                    Some(Messages::settings_codec_help),
                     ChoiceStyle::List,
                     |settings| settings.remote_desktop.codec,
                     |settings, codec| settings.remote_desktop.codec = codec,
@@ -801,22 +831,22 @@ fn remote_desktop() -> Page {
 
 fn keyboard() -> Page {
     Page {
-        description: Some("How your keyboard and mouse work on the computers you control."),
+        description: Some(Messages::settings_keyboard_page_help),
         sections: vec![
             Section::new(
-                Some("Keyboard"),
+                Some(Messages::settings_keyboard),
                 None,
                 vec![
                     Row::choice::<Typing>(
-                        "Typing",
+                        Messages::settings_typing,
                         None,
                         ChoiceStyle::List,
                         |settings| settings.input.typing,
                         |settings, typing| settings.input.typing = typing,
                     ),
                     Row::choice::<SwapModifiers>(
-                        "Swap Control and Command",
-                        Some("A remote desktop’s menu changes it for one computer."),
+                        Messages::settings_swap_control_and_command,
+                        Some(Messages::settings_swap_modifiers_help),
                         ChoiceStyle::List,
                         |settings| settings.input.swap_modifiers,
                         |settings, swap| settings.input.swap_modifiers = swap,
@@ -824,18 +854,22 @@ fn keyboard() -> Page {
                 ],
             ),
             Section::new(
-                Some("Mouse"),
+                Some(Messages::settings_mouse),
                 None,
                 vec![
-                    Row::other("Pointer speed", None, RowKind::PointerSpeed),
+                    Row::other(
+                        Messages::settings_pointer_speed,
+                        None,
+                        RowKind::PointerSpeed,
+                    ),
                     Row::switch(
-                        "Reverse scrolling",
+                        Messages::settings_reverse_scrolling,
                         None,
                         |settings| settings.input.reverse_scrolling,
                         |settings, on| settings.input.reverse_scrolling = on,
                     ),
                     Row::switch(
-                        "Swap left and right buttons",
+                        Messages::settings_swap_left_and_right_buttons,
                         None,
                         |settings| settings.input.swap_mouse_buttons,
                         |settings, on| settings.input.swap_mouse_buttons = on,
@@ -853,45 +887,47 @@ fn recording() -> Page {
             Section::new(
                 None,
                 None,
-                vec![Row::other("Folder", None, RowKind::RecordingFolder)],
+                vec![Row::other(
+                    Messages::settings_folder,
+                    None,
+                    RowKind::RecordingFolder,
+                )],
             ),
             Section::new(
-                Some("Files"),
-                Some("A recording is split into files when one reaches either limit."),
+                Some(Messages::settings_files),
+                Some(Messages::settings_recording_files_help),
                 vec![
                     Row::number(
-                        "File size",
+                        Messages::settings_file_size,
                         None,
-                        Some("GiB"),
+                        Some(Unit::Gibibytes),
                         |settings| settings.recording.file_size,
                         |settings, size| settings.recording.file_size = size,
                     ),
                     Row::number(
-                        "File length",
+                        Messages::settings_file_length,
                         None,
-                        Some("min"),
+                        Some(Unit::Minutes),
                         |settings| settings.recording.file_minutes,
                         |settings, minutes| settings.recording.file_minutes = minutes,
                     ),
                 ],
             ),
             Section::new(
-                Some("Cleanup"),
-                Some(
-                    "The oldest files of a recording are deleted past either limit. Nothing else in the folder is touched.",
-                ),
+                Some(Messages::settings_cleanup),
+                Some(Messages::settings_recording_cleanup_help),
                 vec![
                     Row::number(
-                        "Files per recording",
+                        Messages::settings_files_per_recording,
                         None,
                         None,
                         |settings| settings.recording.files_per_recording,
                         |settings, files| settings.recording.files_per_recording = files,
                     ),
                     Row::number(
-                        "Size per recording",
+                        Messages::settings_size_per_recording,
                         None,
-                        Some("GiB"),
+                        Some(Unit::Gibibytes),
                         |settings| settings.recording.size_per_recording,
                         |settings, size| settings.recording.size_per_recording = size,
                     ),
@@ -924,21 +960,21 @@ fn power() -> Page {
             None,
             vec![
                 Row::kept_switch(
-                    "Keep this computer awake",
+                    Messages::settings_keep_this_computer_awake,
                     None,
                     move |kept| policy(kept).0,
                     move |kept, on| *scope_mut(&mut kept.power, incoming).0 = on,
                 ),
                 Row::kept_switch(
-                    "Keep the display on",
+                    Messages::settings_keep_the_display_on,
                     None,
                     move |kept| policy(kept).1,
                     move |kept, on| *scope_mut(&mut kept.power, incoming).1 = on,
                 ),
                 Row::kept_number(
-                    "End idle sessions after",
-                    Some("0 never ends them."),
-                    Some("min"),
+                    Messages::settings_end_idle_sessions_after,
+                    Some(Messages::settings_idle_time_help),
+                    Some(Unit::Minutes),
                     move |kept| IdleMinutes::from_secs(policy(kept).2),
                     move |kept, minutes: IdleMinutes| {
                         *scope_mut(&mut kept.power, incoming).2 = minutes.secs();
@@ -951,14 +987,14 @@ fn power() -> Page {
     Page {
         description: None,
         sections: vec![
-            scope("While sharing this computer", true),
-            scope("While controlling another computer", false),
+            scope(Messages::settings_while_sharing_this_computer, true),
+            scope(Messages::settings_while_controlling_another_computer, false),
             Section::new(
-                Some("When remote control ends"),
+                Some(Messages::settings_when_remote_control_ends),
                 None,
                 vec![Row::kept_switch(
-                    "Lock this computer",
-                    Some("Only after the other computer used control, not after viewing."),
+                    Messages::settings_lock_this_computer,
+                    Some(Messages::settings_lock_after_control_help),
                     |kept| kept.power.lock_after_control,
                     |kept, on| kept.power.lock_after_control = on,
                 )],
@@ -1010,7 +1046,7 @@ impl Display for Sessions {
 }
 
 impl Typed for Sessions {
-    fn parse(text: &str) -> Result<Self, String> {
+    fn parse(text: &str) -> Result<Self, InputError> {
         Typed::parse(text).map(Self)
     }
 }
@@ -1036,22 +1072,22 @@ impl Display for IdleMinutes {
 }
 
 impl Typed for IdleMinutes {
-    fn parse(text: &str) -> Result<Self, String> {
+    fn parse(text: &str) -> Result<Self, InputError> {
         Typed::parse(text).map(Self)
     }
 }
 
 /// The name typed for this computer: `None` when empty, to use the system's.
-fn computer_name(text: &str) -> Result<Option<String>, String> {
+fn computer_name(text: &str) -> Result<Option<String>, InputError> {
     let name = text.trim();
     if name.is_empty() {
         return Ok(None);
     }
     if name.len() > COMPUTER_NAME_BYTES {
-        return Err("Use a shorter name.".to_owned());
+        return Err(InputError::ShorterName);
     }
     if name.chars().any(char::is_control) {
-        return Err("Use letters, numbers, spaces and punctuation.".to_owned());
+        return Err(InputError::NameCharacters);
     }
     Ok(Some(name.to_owned()))
 }
@@ -1061,17 +1097,16 @@ const COMPUTER_NAME_BYTES: usize = 128;
 
 /// The relay at the address `text`, reached with `token` when one is typed, to add to `relays`;
 /// or why it can't be added.
-pub fn relay_to_add(text: &str, token: &str, relays: &[Relay]) -> Result<Relay, String> {
+pub fn relay_to_add(text: &str, token: &str, relays: &[Relay]) -> Result<Relay, InputError> {
     let url = text.trim();
     let token = token.trim();
     if relays.len() >= RELAYS {
-        return Err("Remove a relay first: up to eight can be listed.".to_owned());
+        return Err(InputError::RelayLimit);
     }
     if relays.iter().any(|relay| relay.url == url) {
-        return Err("This relay is already listed.".to_owned());
+        return Err(InputError::RelayExists);
     }
-    let relay = CustomRelay::new(url)
-        .map_err(|_| "Enter an HTTPS address, or HTTP for a loopback address.".to_owned())?;
+    let relay = CustomRelay::new(url).map_err(|_| InputError::RelayAddress)?;
     if token.is_empty() {
         return Ok(Relay {
             url: url.to_owned(),
@@ -1080,7 +1115,7 @@ pub fn relay_to_add(text: &str, token: &str, relays: &[Relay]) -> Result<Relay, 
     }
     relay
         .with_auth_token(token)
-        .map_err(|_| "Enter the token without spaces.".to_owned())?;
+        .map_err(|_| InputError::RelayToken)?;
     Ok(Relay {
         url: url.to_owned(),
         token: RelayToken::New(Secret::new(token)),

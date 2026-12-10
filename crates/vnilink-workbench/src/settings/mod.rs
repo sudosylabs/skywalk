@@ -44,12 +44,10 @@ pub enum SaveError {
 
 impl SaveError {
     /// What the person who made the change is told.
-    pub fn message(&self) -> &'static str {
+    pub fn message(&self, words: &crate::language::Messages) -> String {
         match self {
-            Self::Unreadable => {
-                "Settings could not be loaded. Correct settings.json and restart VniLink before changing them."
-            }
-            Self::Write => "The change could not be saved.",
+            Self::Unreadable => words.settings_error_unreadable(),
+            Self::Write => words.settings_error_save_failed(),
         }
     }
 }
@@ -103,6 +101,7 @@ impl Settings {
     /// Sets defaults from a fresh folder as the app's settings, for a test.
     #[cfg(test)]
     pub fn set_for_test(cx: &mut App) {
+        crate::language::english(cx);
         let folder = tempfile::tempdir().expect("a temporary folder").keep();
         let settings = cx.new(|_| Self::load(folder.join("settings.json")));
         Self::set_global(settings, cx);

@@ -33,6 +33,7 @@ use super::{ChoiceStyle, FieldKind, MediaKind, Page, Row, RowKind, Section};
 use crate::{
     engine::{Engine, RelayToken, Shells},
     home::PanelHeader,
+    language::messages,
     permissions::Permissions,
     settings::{Settings, UserSettings, model::PointerSpeed},
     sign_in::{self, SignIn},
@@ -70,7 +71,7 @@ enum Control {
 }
 
 pub struct SettingsPage {
-    title: &'static str,
+    title: SharedString,
     page: Page,
     controls: Vec<Vec<Control>>,
     /// Why a section's last change was not saved.
@@ -91,7 +92,7 @@ impl Focusable for SettingsPage {
 impl SettingsPage {
     pub fn new(
         page: Page,
-        title: &'static str,
+        title: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -174,8 +175,11 @@ impl SettingsPage {
                 let list = cx.new(|cx| {
                     Dropdown::new(
                         format!("list-{section}-{row}"),
-                        definition.title,
-                        options.iter().map(|(label, _)| *label),
+                        (definition.title)(messages(cx)),
+                        options
+                            .iter()
+                            .map(|(label, _)| label(messages(cx)))
+                            .collect::<Vec<_>>(),
                         cx,
                     )
                 });
@@ -190,7 +194,7 @@ impl SettingsPage {
                 let list = cx.new(|cx| {
                     Dropdown::new(
                         format!("list-{section}-{row}"),
-                        definition.title,
+                        (definition.title)(messages(cx)),
                         std::iter::empty::<SharedString>(),
                         cx,
                     )
@@ -205,7 +209,7 @@ impl SettingsPage {
                 let list = cx.new(|cx| {
                     Dropdown::new(
                         format!("list-{section}-{row}"),
-                        definition.title,
+                        (definition.title)(messages(cx)),
                         std::iter::empty::<SharedString>(),
                         cx,
                     )
@@ -218,26 +222,35 @@ impl SettingsPage {
             }
             RowKind::Number { unit, .. } => FieldEdit::control(
                 position,
-                definition.title,
+                (definition.title)(messages(cx)),
                 FieldKind::Number(*unit),
                 window,
                 cx,
             ),
-            RowKind::KeptField { field, .. } => {
-                FieldEdit::control(position, definition.title, *field, window, cx)
-            }
+            RowKind::KeptField { field, .. } => FieldEdit::control(
+                position,
+                (definition.title)(messages(cx)),
+                *field,
+                window,
+                cx,
+            ),
             RowKind::AddRelay => {
                 let address = cx.new(|cx| {
-                    let mut field =
-                        TextField::new(definition.title, window, cx).with_width(px(320.));
+                    let mut field = TextField::new((definition.title)(messages(cx)), window, cx)
+                        .with_width(px(320.));
                     field.set_placeholder("https://relay.example.com", window, cx);
                     field
                 });
                 let token = cx.new(|cx| {
-                    let mut field = TextField::new("Relay token", window, cx)
-                        .with_width(px(160.))
-                        .masked(window, cx);
-                    field.set_placeholder("Token (optional)", window, cx);
+                    let mut field =
+                        TextField::new(messages(cx).settings_control_relay_token(), window, cx)
+                            .with_width(px(160.))
+                            .masked(window, cx);
+                    field.set_placeholder(
+                        messages(cx).settings_control_token_placeholder(),
+                        window,
+                        cx,
+                    );
                     field
                 });
                 // Leaving the address for the token must not add the relay yet: only Return
@@ -333,7 +346,9 @@ impl SettingsPage {
                         });
                     }
                     (Control::List(list), RowKind::Media(kind)) => {
-                        let shown = media.as_ref().map(|media| kind.list(media, &settings));
+                        let shown = media
+                            .as_ref()
+                            .map(|media| kind.list(media, &settings, messages(cx)));
                         list.update(cx, |list, cx| {
                             match shown {
                                 Some(shown) => {
@@ -346,7 +361,7 @@ impl SettingsPage {
                         });
                     }
                     (Control::List(list), RowKind::Shell) => {
-                        let options = shell_options(shells.as_ref());
+                        let options = shell_options(shells.as_ref(), cx);
                         let selected = match &settings.terminal.shell {
                             None => Some(0),
                             Some(id) => shells.as_ref().and_then(|shells| {
@@ -421,7 +436,7 @@ impl SettingsPage {
         let relay = match super::relay_to_add(&text, &token.read(cx).text(cx), &kept.relays) {
             Ok(relay) => relay,
             Err(refusal) => {
-                self.refusals[section] = Some(refusal.into());
+                self.refusals[section] = Some(refusal.message(messages(cx)).into());
                 cx.notify();
                 return;
             }
@@ -431,8 +446,9 @@ impl SettingsPage {
         });
         self.refusals[section] = None;
         cx.spawn_in(window, async move |this, cx| {
-            let refusal = written.await.err().map(kept_refusal);
+            let failure = written.await.err();
             this.update_in(cx, |this, window, cx| {
+                let refusal = failure.map(|error| kept_refusal(error, messages(cx)));
                 if refusal.is_none() {
                     for field in [&address, &token] {
                         field.update(cx, |field, cx| field.replace("", window, cx));
@@ -470,8 +486,11 @@ impl SettingsPage {
             this.update(cx, |this, cx| {
                 let (changed, now) = result;
                 this.sign_in = Some(now);
-                this.refusals[section] = (!changed)
-                    .then(|| "This computer did not let VniLink change when it starts.".into());
+                this.refusals[section] = (!changed).then(|| {
+                    messages(cx)
+                        .settings_control_start_at_sign_in_failed()
+                        .into()
+                });
                 cx.notify();
             })
             .ok();
@@ -535,7 +554,7 @@ impl SettingsPage {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(messages(cx).settings_control_choose_folder().into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = chosen.await else {
@@ -567,7 +586,10 @@ impl Render for SettingsPage {
         let colors = theme.colors.clone();
         let radius = theme.radius.lg;
         let store = Settings::global(cx);
-        let unreadable = store.read(cx).error().map(|error| error.message());
+        let unreadable = store
+            .read(cx)
+            .error()
+            .map(|error| error.message(messages(cx)));
         let settings = store.read(cx).get().clone();
         let page = cx.entity().downgrade();
         let sections: Vec<AnyElement> = (0..self.page.sections.len())
@@ -581,7 +603,7 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .size_full()
-            .child(PanelHeader::new(self.title))
+            .child(PanelHeader::new(self.title.clone()))
             .child(
                 div()
                     .id("settings-scroll")
@@ -604,7 +626,7 @@ impl Render for SettingsPage {
                                     div()
                                         .text_size(text::BODY)
                                         .text_color(colors.text_muted)
-                                        .child(description),
+                                        .child(description(messages(cx))),
                                 )
                             })
                             .when_some(unreadable, |content, message| {
@@ -642,7 +664,7 @@ impl SettingsPage {
             .or_else(|| {
                 engine_unread(section, cx)
                     .or_else(|| relays_wait(section, cx))
-                    .or_else(|| self.sign_in_note(section))
+                    .or_else(|| self.sign_in_note(section, cx))
                     .map(|status| (status.into(), colors.text_faint))
             });
         let rows: Vec<AnyElement> = section
@@ -667,7 +689,7 @@ impl SettingsPage {
                     div()
                         .text_size(text::SECTION)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
+                        .child(title(messages(cx))),
                 )
             })
             .when_some(section.description, |section, description| {
@@ -675,7 +697,7 @@ impl SettingsPage {
                     div()
                         .text_size(text::SMALL)
                         .text_color(colors.text_muted)
-                        .child(description),
+                        .child(description(messages(cx))),
                 )
             })
             .when(!rows.is_empty(), |section| {
@@ -734,13 +756,13 @@ impl SettingsPage {
                     } else {
                         colors.text
                     })
-                    .child(definition.title),
+                    .child((definition.title)(messages(cx))),
             )
             .children(definition.help.into_iter().chain(chosen).map(|line| {
                 div()
                     .text_size(text::SMALL)
                     .text_color(colors.text_muted)
-                    .child(line)
+                    .child(line(messages(cx)))
             }));
         let id = format!("row-{section}-{row}");
         let control: Option<AnyElement> = match (&definition.kind, &self.controls[section][row]) {
@@ -749,7 +771,7 @@ impl SettingsPage {
                 Some(
                     Toggle::new(
                         SharedString::from(id.clone()),
-                        definition.title,
+                        (definition.title)(messages(cx)),
                         get(settings),
                     )
                     .disabled(disabled)
@@ -773,8 +795,8 @@ impl SettingsPage {
                 Some(
                     Segmented::new(
                         id.clone(),
-                        definition.title,
-                        options.iter().map(|(label, _)| *label),
+                        (definition.title)(messages(cx)),
+                        options.iter().map(|(label, _)| label(messages(cx))),
                         get(settings),
                     )
                     .on_change(move |index, _, cx| {
@@ -802,7 +824,7 @@ impl SettingsPage {
                 Some(
                     Toggle::new(
                         SharedString::from(id.clone()),
-                        definition.title,
+                        (definition.title)(messages(cx)),
                         access.is_some_and(|access| get(&access.sharing)),
                     )
                     .disabled(access.is_none())
@@ -827,7 +849,7 @@ impl SettingsPage {
                         div()
                             .text_size(text::SMALL)
                             .text_color(colors.text_muted)
-                            .child("Not available on this computer")
+                            .child(messages(cx).settings_control_unsupported())
                             .into_any_element(),
                     ),
                     _ => {
@@ -835,7 +857,7 @@ impl SettingsPage {
                         Some(
                             Toggle::new(
                                 SharedString::from(id.clone()),
-                                definition.title,
+                                (definition.title)(messages(cx)),
                                 access.is_some_and(|access| get(&access.remote_actions)),
                             )
                             .disabled(access.is_none())
@@ -861,7 +883,7 @@ impl SettingsPage {
                 Some(
                     Toggle::new(
                         SharedString::from(id.clone()),
-                        definition.title,
+                        (definition.title)(messages(cx)),
                         state.is_on(),
                     )
                     .disabled(disabled || state == SignIn::Unsupported)
@@ -879,7 +901,7 @@ impl SettingsPage {
                 Some(
                     Toggle::new(
                         SharedString::from(id.clone()),
-                        definition.title,
+                        (definition.title)(messages(cx)),
                         kept.as_ref().is_some_and(|kept| get(kept)),
                     )
                     .disabled(kept.is_none())
@@ -918,7 +940,7 @@ impl SettingsPage {
                             .child(
                                 TextButton::new(
                                     SharedString::from(format!("{id}-add")),
-                                    "Add",
+                                    messages(cx).settings_control_add(),
                                     ButtonKind::Secondary,
                                 )
                                 .disabled(Engine::global(cx).read(cx).kept().is_none())
@@ -952,7 +974,7 @@ impl SettingsPage {
 
 /// Why a section of what the engine keeps shows nothing yet; `None` once it does, and for
 /// other sections.
-fn engine_unread(section: &Section, cx: &App) -> Option<&'static str> {
+fn engine_unread(section: &Section, cx: &App) -> Option<String> {
     if !section.rows.iter().any(|row| row.kind.reads_engine()) {
         return None;
     }
@@ -962,20 +984,20 @@ fn engine_unread(section: &Section, cx: &App) -> Option<&'static str> {
         None
     } else if engine.has_failed() {
         Some(if shares {
-            "This computer’s installation could not be opened, so what it shares can’t be shown."
+            messages(cx).settings_control_sharing_unavailable()
         } else {
-            "This computer’s installation could not be opened, so these settings can’t be shown."
+            messages(cx).settings_control_settings_unavailable()
         })
     } else if shares {
-        Some("Reading what this computer shares…")
+        Some(messages(cx).settings_control_reading_sharing())
     } else {
-        Some("Reading this computer’s settings…")
+        Some(messages(cx).settings_control_reading_settings())
     }
 }
 
 impl SettingsPage {
     /// What keeps the sign-in switch from doing what it shows, under its section.
-    fn sign_in_note(&self, section: &Section) -> Option<&'static str> {
+    fn sign_in_note(&self, section: &Section, cx: &App) -> Option<String> {
         if !section
             .rows
             .iter()
@@ -984,19 +1006,15 @@ impl SettingsPage {
             return None;
         }
         match self.sign_in? {
-            SignIn::AwaitingApproval => Some(
-                "VniLink starts at sign-in once you allow it in System Settings, under General › Login Items.",
-            ),
-            SignIn::Unsupported => {
-                Some("Only VniLink installed as an application can start when you sign in.")
-            }
+            SignIn::AwaitingApproval => Some(messages(cx).settings_control_allow_login_item()),
+            SignIn::Unsupported => Some(messages(cx).settings_control_install_to_start()),
             SignIn::On | SignIn::Off => None,
         }
     }
 }
 
 /// That changed relays are used once VniLink restarts, under the section that lists them.
-fn relays_wait(section: &Section, cx: &App) -> Option<&'static str> {
+fn relays_wait(section: &Section, cx: &App) -> Option<String> {
     let lists = section
         .rows
         .iter()
@@ -1008,17 +1026,19 @@ fn relays_wait(section: &Section, cx: &App) -> Option<&'static str> {
         .read(cx)
         .kept()
         .is_some_and(|kept| kept.relays_wait_for_restart);
-    waits.then_some("Restart VniLink to use the changed relays.")
+    waits.then_some(messages(cx).settings_control_restart_relays())
 }
 
 /// The options of the shell list: Automatic, naming its shell, then each shell.
-fn shell_options(shells: Option<&Shells>) -> Vec<SharedString> {
+fn shell_options(shells: Option<&Shells>, cx: &App) -> Vec<SharedString> {
     let Some(shells) = shells else {
         return Vec::new();
     };
     let automatic = match shells.automatic() {
-        Some(shell) => format!("Automatic ({})", shell.label).into(),
-        None => "Automatic".into(),
+        Some(shell) => messages(cx)
+            .settings_automatic_shell(shell.label.as_ref())
+            .into(),
+        None => messages(cx).settings_automatic().into(),
     };
     std::iter::once(automatic)
         .chain(shells.shells.iter().map(|shell| shell.label.clone()))
@@ -1049,7 +1069,7 @@ fn relays(id: &str, section: usize, page: WeakEntity<SettingsPage>, cx: &App) ->
                 div()
                     .text_size(text::BODY)
                     .text_color(colors.text_secondary)
-                    .child("VniLink’s public relays"),
+                    .child(messages(cx).settings_control_public_relays()),
             )
             .into_any_element();
     }
@@ -1078,14 +1098,14 @@ fn relays(id: &str, section: usize, page: WeakEntity<SettingsPage>, cx: &App) ->
                                 div()
                                     .text_size(text::SMALL)
                                     .text_color(colors.text_secondary)
-                                    .child("Uses a token"),
+                                    .child(messages(cx).settings_control_uses_token()),
                             )
                         }),
                 )
                 .child(
                     TextButton::new(
                         SharedString::from(format!("{id}-remove-{index}")),
-                        "Remove",
+                        messages(cx).settings_control_remove(),
                         ButtonKind::Ghost,
                     )
                     .on_click(move |_, _, cx| {
@@ -1103,11 +1123,17 @@ fn permission_status(id: &str, permission: OsPermission, cx: &App) -> Option<Any
     let colors = &Theme::get(cx).colors;
     let status = Permissions::global(cx).read(cx).status(permission)?;
     let (tone, label, action) = match status {
-        OsPermissionStatus::Allowed => (Tone::Ok, "Allowed", None),
-        OsPermissionStatus::NotAllowed => {
-            (Tone::Waiting, "Not allowed", Some("Open System Settings"))
-        }
-        OsPermissionStatus::NotRequested => (Tone::Idle, "Not requested", Some("Request access")),
+        OsPermissionStatus::Allowed => (Tone::Ok, messages(cx).settings_control_allowed(), None),
+        OsPermissionStatus::NotAllowed => (
+            Tone::Waiting,
+            messages(cx).settings_control_not_allowed(),
+            Some(messages(cx).settings_control_open_system_settings()),
+        ),
+        OsPermissionStatus::NotRequested => (
+            Tone::Idle,
+            messages(cx).settings_control_not_requested(),
+            Some(messages(cx).settings_control_request_access()),
+        ),
     };
     Some(
         div()
@@ -1168,7 +1194,7 @@ fn pointer_speed(
         .child(
             Slider::new(slider)
                 .track_focus(focus)
-                .accessibility_label("Pointer speed")
+                .accessibility_label(messages(cx).settings_pointer_speed())
                 .flex()
                 .items_center()
                 .w(px(200.))
@@ -1211,7 +1237,7 @@ fn pointer_speed(
                 .w(px(40.))
                 .text_size(text::SMALL)
                 .text_color(colors.text_muted)
-                .child(format!("{}%", settings.input.pointer_speed)),
+                .child(messages(cx).settings_percent(settings.input.pointer_speed.to_string())),
         )
         .into_any_element()
 }
@@ -1228,7 +1254,7 @@ fn folder(
         .recording
         .destination()
         .map(|folder| folder.display().to_string())
-        .unwrap_or_else(|| "No folder".to_owned());
+        .unwrap_or_else(|| messages(cx).settings_control_no_folder());
     let choose = page.clone();
     let reset = page.clone();
     div()
@@ -1247,25 +1273,33 @@ fn folder(
         )
         .when(settings.recording.folder.is_some(), |row| {
             row.child(
-                TextButton::new("folder-default", "Use default", ButtonKind::Ghost)
-                    .disabled(disabled)
-                    .on_click(move |_, _, cx| {
-                        reset
-                            .update(cx, |page, cx| {
-                                page.save(section, |settings| settings.recording.folder = None, cx)
-                            })
-                            .ok();
-                    }),
+                TextButton::new(
+                    "folder-default",
+                    messages(cx).settings_control_use_default(),
+                    ButtonKind::Ghost,
+                )
+                .disabled(disabled)
+                .on_click(move |_, _, cx| {
+                    reset
+                        .update(cx, |page, cx| {
+                            page.save(section, |settings| settings.recording.folder = None, cx)
+                        })
+                        .ok();
+                }),
             )
         })
         .child(
-            TextButton::new("folder-choose", "Choose…", ButtonKind::Secondary)
-                .disabled(disabled)
-                .on_click(move |_, _, cx| {
-                    choose
-                        .update(cx, |page, cx| page.choose_folder(section, cx))
-                        .ok();
-                }),
+            TextButton::new(
+                "folder-choose",
+                messages(cx).settings_control_choose(),
+                ButtonKind::Secondary,
+            )
+            .disabled(disabled)
+            .on_click(move |_, _, cx| {
+                choose
+                    .update(cx, |page, cx| page.choose_folder(section, cx))
+                    .ok();
+            }),
         )
         .into_any_element()
 }
@@ -1284,7 +1318,7 @@ mod tests {
         theme::Scheme,
     };
 
-    fn field_position(page: &SettingsPage, title: &str) -> RowId {
+    fn field_position(page: &SettingsPage, title: &str, cx: &App) -> RowId {
         page.page
             .sections
             .iter()
@@ -1292,7 +1326,7 @@ mod tests {
             .find_map(|(section, rows)| {
                 rows.rows
                     .iter()
-                    .position(|row| row.title == title)
+                    .position(|row| (row.title)(messages(cx)) == title)
                     .map(|row| RowId { section, row })
             })
             .expect("a row with that title")
@@ -1302,7 +1336,7 @@ mod tests {
     fn type_in(page: &Entity<SettingsPage>, title: &str, text: &str, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             page.update(cx, |page, cx| {
-                let position = field_position(page, title);
+                let position = field_position(page, title, cx);
                 let RowId { section, row } = position;
                 let Control::Field(FieldEdit { field, .. }) = &page.controls[section][row] else {
                     panic!("{title} is not typed");
@@ -1317,13 +1351,15 @@ mod tests {
     /// Turns the Access & Security row titled `title` to `on`, as its switch does.
     fn share(page: &Entity<SettingsPage>, title: &str, on: bool, cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
-            let set = page.read_with(cx, |page, _| {
+            let set = page.read_with(cx, |page, cx| {
                 page.page
                     .sections
                     .iter()
                     .flat_map(|section| &section.rows)
                     .find_map(|row| match row.kind {
-                        RowKind::Sharing { set, .. } if row.title == title => Some(set),
+                        RowKind::Sharing { set, .. } if (row.title)(messages(cx)) == title => {
+                            Some(set)
+                        }
                         _ => None,
                     })
                     .expect("a sharing row with that title")
@@ -1344,7 +1380,7 @@ mod tests {
         });
         let (page, cx) = cx.add_window_view(|window, cx| {
             let definition = settings::page(PageId::Access).expect("a settings page");
-            SettingsPage::new(definition, "Access & Security", window, cx)
+            SettingsPage::new(definition, "Access & Security".into(), window, cx)
         });
         let sharing = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
@@ -1369,6 +1405,7 @@ mod tests {
     fn access_lists_the_permissions_this_system_asks_for_except_the_microphone(
         cx: &mut TestAppContext,
     ) {
+        cx.update(crate::language::english);
         let definition = settings::page(PageId::Access).expect("a settings page");
         let permissions: Vec<OsPermission> = definition
             .sections
@@ -1388,10 +1425,16 @@ mod tests {
         let titles: Vec<_> = definition
             .sections
             .iter()
-            .filter_map(|section| section.title)
+            .filter_map(|section| {
+                section
+                    .title
+                    .map(|label| cx.update(|cx| label(messages(cx))))
+            })
             .collect();
         assert_eq!(
-            titles.contains(&"Permissions on this computer"),
+            titles
+                .iter()
+                .any(|title| title == "Permissions on this computer"),
             !expected.is_empty(),
             "a system that asks for nothing has no permissions section"
         );
@@ -1408,7 +1451,7 @@ mod tests {
         });
         let (page, cx) = cx.add_window_view(|window, cx| {
             let definition = settings::page(PageId::Terminal).expect("a settings page");
-            SettingsPage::new(definition, "Terminal", window, cx)
+            SettingsPage::new(definition, "Terminal".into(), window, cx)
         });
         let limits = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
@@ -1422,7 +1465,10 @@ mod tests {
 
         type_in(&page, "Per computer", "20", cx);
         assert_eq!(limits(cx), (16, 16));
-        assert_eq!(refusal(cx).as_deref(), Some("Enter a value from 1 to 16."));
+        assert_eq!(
+            refusal(cx).as_deref(),
+            Some("Enter a value from \u{2068}1\u{2069} to \u{2068}16\u{2069}.")
+        );
 
         type_in(&page, "Terminals at once", "4", cx);
         assert_eq!(
@@ -1436,7 +1482,7 @@ mod tests {
         assert_eq!(limits(cx), (4, 4));
         assert_eq!(
             refusal(cx).as_deref(),
-            Some("Enter at most 4, the terminals at once.")
+            Some("Enter at most \u{2068}4\u{2069}, the terminals at once.")
         );
     }
 
@@ -1450,7 +1496,7 @@ mod tests {
         });
         let (page, cx) = cx.add_window_view(|window, cx| {
             let definition = settings::page(PageId::Connection).expect("a settings page");
-            SettingsPage::new(definition, "Connection", window, cx)
+            SettingsPage::new(definition, "Connection".into(), window, cx)
         });
         // Each relay as the list shows it, with whether it has a token.
         let relays = |cx: &mut VisualTestContext| {
@@ -1544,7 +1590,7 @@ mod tests {
         });
         let (page, cx) = cx.add_window_view(|window, cx| {
             let definition = settings::page(PageId::Recording).expect("a settings page");
-            SettingsPage::new(definition, "Recording", window, cx)
+            SettingsPage::new(definition, "Recording".into(), window, cx)
         });
         let refusals =
             |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.refusals.clone());
@@ -1563,7 +1609,7 @@ mod tests {
         assert_eq!(minutes(cx), 60);
         assert_eq!(
             refusals(cx)[1].as_deref(),
-            Some("Enter a value from 1 to 1440.")
+            Some("Enter a value from \u{2068}1\u{2069} to \u{2068}1440\u{2069}.")
         );
 
         type_in(&page, "File length", " 90 ", cx);
@@ -1573,7 +1619,9 @@ mod tests {
         type_in(&page, "File size", "1.25", cx);
         assert_eq!(
             refusals(cx)[1].as_deref(),
-            Some("Enter a value from 0.1 to 1024, with at most one decimal place.")
+            Some(
+                "Enter a value from \u{2068}0.1\u{2069} to \u{2068}1024\u{2069}, with at most one decimal place."
+            )
         );
     }
 
@@ -1583,16 +1631,17 @@ mod tests {
         let path = folder.path().join("settings.json");
         cx.update(|cx| {
             gpui_kit::init(cx);
+            crate::language::english(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             let store = cx.new(|_| Settings::load(path.clone()));
             Settings::set_global(store, cx);
         });
         let (page, cx) = cx.add_window_view(|window, cx| {
             let definition = settings::page(PageId::Recording).expect("a settings page");
-            SettingsPage::new(definition, "Recording", window, cx)
+            SettingsPage::new(definition, "Recording".into(), window, cx)
         });
         let field = cx.update(|window, cx| {
-            let RowId { section, row } = field_position(page.read(cx), "File length");
+            let RowId { section, row } = field_position(page.read(cx), "File length", cx);
             let Control::Field(edit) = &page.read(cx).controls[section][row] else {
                 panic!("file length takes typed input");
             };

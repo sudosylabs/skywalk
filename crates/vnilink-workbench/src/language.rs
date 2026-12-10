@@ -17,30 +17,51 @@ mod catalog {
     include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 }
 
-pub(crate) use catalog::L10nLanguage as Messages;
+pub use catalog::L10nLanguage as Messages;
+
+/// A catalog entry used by a static page or settings definition.
+pub type Label = fn(&Messages) -> String;
 
 impl Global for Messages {}
 
 /// Selects the display language once, before the menus and first window are built.
-pub fn init(cx: &mut App) {
+pub fn system_language() -> Messages {
     let preferred = sys_locale::get_locales().collect::<Vec<_>>().join(",");
-    cx.set_global(catalog::L10n::langneg(&preferred).load());
+    catalog::L10n::langneg(&preferred).load()
 }
 
-pub(crate) fn messages(cx: &App) -> &Messages {
+pub fn messages(cx: &App) -> &Messages {
     cx.global::<Messages>()
 }
 
 #[cfg(test)]
 pub(crate) fn english(cx: &mut App) {
-    cx.set_global(catalog::L10n::En.load());
+    cx.set_global(english_catalog());
+}
+
+#[cfg(test)]
+pub(crate) fn english_catalog() -> Messages {
+    catalog::L10n::En.load()
 }
 
 #[cfg(test)]
 pub(crate) fn polish_fixture() -> Messages {
-    // This fixture exercises pairing. Other features can add English messages independently.
-    Messages::new("pl", include_str!("../tests/fixtures/pairing-pl.ftl"))
-        .expect("the Polish pairing catalog is valid Fluent")
+    // Exercise a translated feature alongside the rest of the English workbench.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut catalog = String::new();
+    for file in std::fs::read_dir(root.join("locales/en")).unwrap() {
+        let file = file.unwrap();
+        let translated = root.join("tests/fixtures/pl").join(file.file_name());
+        let path = if translated.exists() {
+            translated
+        } else {
+            file.path()
+        };
+        catalog.push_str(&std::fs::read_to_string(path).unwrap());
+        catalog.push('\n');
+    }
+    Messages::new_external("pl", catalog)
+        .expect("the test language satisfies the workbench catalog")
 }
 
 #[cfg(test)]

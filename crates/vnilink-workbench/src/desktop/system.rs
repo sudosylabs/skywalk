@@ -14,63 +14,62 @@ pub fn outcome(
     request: SystemRequest,
     result: &Result<SystemAnswer, FfiError>,
     name: &str,
+    words: &crate::language::Messages,
 ) -> String {
-    let action_words = |action| match action {
-        FfiSystemAction::Lock => ("lock", "locked"),
-        FfiSystemAction::Restart => ("restart", "restarting"),
-        FfiSystemAction::Shutdown => ("shut down", "shutting down"),
-    };
     match (request, result) {
-        (SystemRequest::Privacy(_), Ok(SystemAnswer::Privacy(true))) => format!(
-            "Privacy mode on: the screen of {name} is blank there and its keyboard and mouse are \
-             blocked."
-        ),
-        (SystemRequest::Privacy(_), Ok(_)) => "Privacy mode off.".to_owned(),
+        (SystemRequest::Privacy(_), Ok(SystemAnswer::Privacy(true))) => {
+            words.system_privacy_on(name)
+        }
+        (SystemRequest::Privacy(_), Ok(_)) => words.system_privacy_off(),
         (SystemRequest::Action(action), Ok(SystemAnswer::Operation(operation))) => {
-            let (verb, doing) = action_words(action);
+            let action = action_id(action);
             match operation.state {
-                FfiOperationState::Scheduled => format!(
-                    "{name} will {verb} in {} seconds. Someone there can cancel it.",
-                    operation.notice_remaining_ms.div_ceil(1000)
+                FfiOperationState::Scheduled => words.system_scheduled(
+                    action,
+                    name,
+                    operation.notice_remaining_ms.div_ceil(1000),
                 ),
-                FfiOperationState::Refused => format!("Someone at {name} refused to {verb} it."),
-                FfiOperationState::Cancelled => format!("The {verb} of {name} was cancelled."),
+                FfiOperationState::Refused => words.system_refused(action, name),
+                FfiOperationState::Cancelled => words.system_cancelled(action, name),
                 FfiOperationState::Failed if operation.detail.is_empty() => {
-                    format!("{name} couldn’t {verb}.")
+                    words.system_failed(action, name)
                 }
                 FfiOperationState::Failed => {
-                    format!("{name} couldn’t {verb}: {}", operation.detail)
+                    words.system_failed_detail(action, name, &operation.detail)
                 }
-                FfiOperationState::Admitted | FfiOperationState::Executed => match action {
-                    FfiSystemAction::Lock => format!("{name} is locked."),
-                    _ => format!("{name} is {doing}."),
-                },
+                FfiOperationState::Admitted | FfiOperationState::Executed => {
+                    words.system_executed(action, name)
+                }
             }
         }
         (SystemRequest::Privacy(_), Err(error)) => match error {
             FfiError::NotAdmitted | FfiError::Unauthorized | FfiError::Declined => {
-                format!("{name} doesn’t let this computer use privacy mode.")
+                words.system_privacy_denied(name)
             }
-            FfiError::Unanswered => format!("Nobody at {name} answered."),
-            FfiError::Unsupported { .. } => format!("{name} can’t blank its screen."),
-            _ => "Privacy mode couldn’t be changed.".to_owned(),
+            FfiError::Unanswered => words.desktop_unanswered_title(name),
+            FfiError::Unsupported { .. } => words.system_privacy_unsupported(name),
+            _ => words.system_privacy_failed(),
         },
         (SystemRequest::Action(action), Err(error)) => {
-            let (verb, _) = action_words(action);
-            let done = match action {
-                FfiSystemAction::Lock => "locked",
-                FfiSystemAction::Restart => "restarted",
-                FfiSystemAction::Shutdown => "shut down",
-            };
+            let action = action_id(action);
             match error {
                 FfiError::NotAdmitted | FfiError::Unauthorized | FfiError::Declined => {
-                    format!("{name} doesn’t let this computer {verb} it.")
+                    words.system_denied(action, name)
                 }
-                FfiError::Unanswered => format!("Nobody at {name} answered."),
-                FfiError::Unsupported { .. } => format!("{name} can’t be {done} from here."),
-                _ => format!("{name} couldn’t be {done}."),
+                FfiError::Unanswered => words.desktop_unanswered_title(name),
+                FfiError::Unsupported { .. } => words.system_unsupported(action, name),
+                _ => words.system_unavailable(action, name),
             }
         }
         (SystemRequest::Action(_), Ok(SystemAnswer::Privacy(_))) => String::new(),
+    }
+}
+
+/// Selector used by the catalog for complete sentences about an operation.
+fn action_id(action: FfiSystemAction) -> &'static str {
+    match action {
+        FfiSystemAction::Lock => "lock",
+        FfiSystemAction::Restart => "restart",
+        FfiSystemAction::Shutdown => "shutdown",
     }
 }
