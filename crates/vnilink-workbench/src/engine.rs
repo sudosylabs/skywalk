@@ -504,6 +504,14 @@ impl Engine {
         }
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn loopback(core: Arc<VnilinkCore>) -> Self {
+        Self {
+            status: Status::Open(core),
+            ..Self::sample(Sample::List)
+        }
+    }
+
     pub fn set_global(engine: Entity<Self>, cx: &mut App) {
         cx.set_global(GlobalEngine(engine));
     }

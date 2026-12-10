@@ -17,6 +17,8 @@ crate-type = ["rlib"]
 [features]
 # Developer-only installation reset binary. Normal application builds omit it.
 reset-installation = []
+# Loopback fixture for native workbench integration tests.
+test-probes = []
 
 [dependencies]
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }

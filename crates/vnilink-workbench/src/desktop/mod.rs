@@ -866,6 +866,85 @@ async fn open(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn closing_during_connection_handoff_cannot_open_a_desktop(cx: &mut gpui_kit::TestAppContext) {
+        close_during_handoff(cx).expect("the loopback desktop fixture completes");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn close_during_handoff(cx: &mut gpui_kit::TestAppContext) -> Result<(), FfiError> {
+        use crate::computers::{Presence, Screen};
+        let host = VnilinkCore::create_loopback_for_test()?;
+        let controller = Arc::new(VnilinkCore::create_loopback_for_test()?);
+        host.start_hosting()?;
+        controller.accept_invitation(host.create_invitation(60)?)?;
+        host.accept_invitation(controller.create_invitation(60)?)?;
+        let device = Device {
+            id: host.endpoint_id().into(),
+            name: "Test computer".into(),
+            os: "".into(),
+            presence: Presence::Connected,
+            screen: Screen::None,
+        };
+        let open = |cx: &mut App| cx.new(|cx| DesktopSession::new(device.clone(), cx));
+        let session = cx.update(|cx| {
+            let engine = cx.new(|_| Engine::loopback(controller.clone()));
+            Engine::set_global(engine, cx);
+            open(cx)
+        });
+
+        let executor = cx.executor();
+        while controller.controller_sessions()?.is_empty() {
+            assert!(executor.tick(), "the desktop starts its connection");
+        }
+        assert!(
+            cx.read(|cx| session.read(cx).connection.is_none()),
+            "the view has not received the connection yet"
+        );
+        drop(session);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert!(
+            controller.controller_services()?.is_empty(),
+            "a closed desktop cannot acquire a service"
+        );
+        let reopened = cx.update(open);
+        while cx.read(|cx| reopened.read(cx).connection.is_none()) {
+            assert!(
+                executor.tick(),
+                "the reopened desktop receives its connection"
+            );
+        }
+        assert_eq!(
+            controller.controller_sessions()?.len(),
+            1,
+            "reopening uses a single connection to the paired computer"
+        );
+        let connection = cx.read(|cx| reopened.read(cx).connection.expect("a resumed connection"));
+        drop(reopened);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert!(
+            controller.controller_services()?.is_empty(),
+            "closing again leaves no desktop service"
+        );
+        assert!(
+            match controller.controller_session(connection) {
+                Ok(info) => matches!(
+                    info.phase,
+                    FfiSessionPhase::Stopping | FfiSessionPhase::Closed
+                ),
+                Err(FfiError::NoSession) => true,
+                Err(error) => return Err(error),
+            },
+            "closing the reopened view releases its connection"
+        );
+        controller.shutdown();
+        host.shutdown();
+        Ok(())
+    }
+
     #[test]
     fn engine_answers_become_the_endings_the_tab_explains() {
         let errors = [

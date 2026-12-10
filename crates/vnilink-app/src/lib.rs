@@ -183,10 +183,12 @@ impl VnilinkCore {
     /// Temporary loopback-only fixture; never exposed through the desktop
     /// bridge. Paired computers use what it shares without anyone accepting
     /// them, as a test of services needs.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     pub fn create_loopback_for_test() -> Result<Self, FfiError> {
+        let local = CustomRelay::new("http://127.0.0.1:9").map_err(map_error)?;
         let core = Core::start(CoreConfig {
             listen: Listen::Loopback,
+            relay: RelaySettings::custom(vec![local]).map_err(map_error)?,
             ..CoreConfig::default()
         })
         .map_err(map_error)?;
