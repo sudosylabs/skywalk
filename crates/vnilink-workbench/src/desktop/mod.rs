@@ -749,7 +749,7 @@ impl DesktopSession {
 
     fn end(&mut self, ending: Ending, cx: &mut Context<Self>) {
         if let Ending::Failed = ending {
-            tracing::warn!(device = %self.device.id, "the desktop ended for an unexpected reason");
+            tracing::warn!("the desktop ended for an unexpected reason");
         }
         self.phase = Phase::Ended(ending);
         self.connecting = None;
@@ -817,8 +817,8 @@ async fn open(
             .map_err(failed)?;
         match info.phase {
             FfiSessionPhase::Active => break info.generation,
-            FfiSessionPhase::Failed { message } => {
-                tracing::info!(%message, "the connection for the desktop failed");
+            FfiSessionPhase::Failed { .. } => {
+                tracing::info!("the connection for the desktop failed");
                 return Err(Ending::Unreachable);
             }
             FfiSessionPhase::Stopping | FfiSessionPhase::Closed => {

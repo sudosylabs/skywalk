@@ -306,6 +306,18 @@ pub fn tail(max_bytes: usize) -> io::Result<String> {
     }
 }
 
+/// VniLink's own events from the local log tail, for a shareable diagnostic report.
+/// A library warning may name a network endpoint. An incomplete line has no
+/// reliable target, so it too stays in the local file.
+pub fn export_tail(max_bytes: usize) -> io::Result<Vec<serde_json::Value>> {
+    let tail = tail(max_bytes)?;
+    Ok(tail
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["target"].as_str().is_some_and(ours))
+        .collect())
+}
+
 /// The log's clock: milliseconds since it was installed, as each event's
 /// `ms` says, so a caller can take the events after a moment of its own.
 pub fn now_ms() -> u64 {

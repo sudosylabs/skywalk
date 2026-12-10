@@ -67,7 +67,7 @@ async fn saved_levels_control_the_log_and_diagnostic_export(cx: &mut TestAppCont
             |values| {
                 values.diagnostics.application_log = LogLevel::Off;
                 values.diagnostics.engine_log_filter =
-                    Some("vnilink::files=trace,vnilink_workbench=trace".into());
+                    Some("warn,vnilink::files=trace,vnilink_workbench=trace".into());
             },
             cx,
         )
@@ -85,6 +85,14 @@ async fn saved_levels_control_the_log_and_diagnostic_export(cx: &mut TestAppCont
         exported_probes(2),
         [expected(&["files"]), expected(&["files", "camera"])]
     );
+    // Transport warnings can carry addresses. They help on the local machine,
+    // while the report a person can share keeps only VniLink's own events.
+    tracing::warn!(target: "iroh::socket", "connection to 192.0.2.47 failed");
+    assert_eq!(
+        vnilink_log::tail(LOG_TAIL).unwrap().contains("192.0.2.47"),
+        !environment_off
+    );
+    assert!(!collect("{}").to_string().contains("192.0.2.47"));
 
     let save = settings.update(cx, |settings, cx| {
         settings.update(

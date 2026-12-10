@@ -166,10 +166,10 @@ fn not_collected(window: &mut Window, cx: &mut App) {
 fn collect(snapshot: &str) -> Value {
     // The log is a help, not a requirement: an export without it still explains the engine.
     let log = vnilink_log::log_file().map(|file| {
-        let events = vnilink_log::tail(LOG_TAIL).unwrap_or_default();
+        let events = vnilink_log::export_tail(LOG_TAIL).unwrap_or_default();
         json!({
             "path": home_as_tilde(&file, dirs::home_dir().as_deref()),
-            "events": json_lines(&events),
+            "events": events,
         })
     });
     json!({
