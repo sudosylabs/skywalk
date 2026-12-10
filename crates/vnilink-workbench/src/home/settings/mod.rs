@@ -138,7 +138,7 @@ pub enum RowKind {
     },
 }
 
-/// Unit displayed beside a numeric settings field.
+/// The unit written inside a numeric settings field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     KilobitsPerSecond,

@@ -38,8 +38,10 @@ impl FieldEdit {
         let field = cx.new(|cx| {
             let field = TextField::new(label, window, cx);
             match kind {
-                FieldKind::Number(unit) => field
-                    .with_unit(unit.map(|unit| unit.label(crate::language::messages(cx)).into())),
+                FieldKind::Number(unit) => field.number(
+                    unit.map(|unit| unit.label(crate::language::messages(cx)).into()),
+                    cx,
+                ),
                 FieldKind::ComputerName => field.with_width(px(240.)),
             }
         });

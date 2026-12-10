@@ -5,12 +5,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! A one-line text field, 28 px tall, with an optional unit after it. gpui-base's input owns
+//! A one-line text field, 28 px tall. A number field writes its unit inside, at the start, and
+//! its number at the end. gpui-base's input owns
 //! the editing, selection, IME and the text read by screen readers; this view draws the box.
 
 use gpui_kit::{
     AppContext as _, Context, EventEmitter, IntoElement, ParentElement, Pixels, Render,
-    SharedString, Styled, Subscription, Window,
+    SharedString, Styled, Subscription, TextAlign, Window,
     accesskit::Role,
     base::input::{Input, InputAccessibility, InputEvent, InputState},
     div,
@@ -32,6 +33,8 @@ pub enum FieldEvent {
 
 pub struct TextField {
     input: gpui_kit::Entity<InputState>,
+    /// For a number: its unit, written quietly inside the field before the number; empty for a
+    /// count.
     unit: Option<SharedString>,
     placeholder: SharedString,
     width: Pixels,
@@ -84,10 +87,13 @@ impl TextField {
         }
     }
 
-    /// Writes `unit` after the field. A field without one keeps the space empty, so fields in a
-    /// column of rows line up whichever have units.
-    pub fn with_unit(mut self, unit: Option<SharedString>) -> Self {
+    /// Makes it a number field: `unit` inside it at the start and the number at the end, as
+    /// wide as every number field, so a column of them lines up.
+    pub fn number(mut self, unit: Option<SharedString>, cx: &mut Context<Self>) -> Self {
         self.unit = Some(unit.unwrap_or_default());
+        self.width = px(96.);
+        self.input
+            .update(cx, |input, cx| input.set_text_align(TextAlign::Right, cx));
         self
     }
 
@@ -171,38 +177,34 @@ impl Render for TextField {
         let colors = &theme.colors;
         let high_contrast = theme.is_high_contrast();
         let ring = theme.field_outline(colors.panel, self.focused);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S2)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w(self.width)
-                    .h(size::CONTROL)
-                    .px(space::S2H)
-                    .rounded(theme.radius.md)
-                    .bg(colors.field)
-                    .shadow(ring)
-                    .text_size(text::BODY)
-                    .text_color(if self.disabled && high_contrast {
-                        colors.disabled
-                    } else {
-                        colors.text
-                    })
-                    .when(self.disabled && !high_contrast, |field| field.opacity(0.45))
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.input))),
-            )
-            .when_some(self.unit.clone(), |row, unit| {
-                row.child(
-                    div()
-                        .w(px(40.))
-                        .text_size(text::SMALL)
-                        .text_color(colors.text_muted)
-                        .child(unit),
-                )
-            })
+        div().flex().flex_none().items_center().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .w(self.width)
+                .h(size::CONTROL)
+                .px(space::S2H)
+                .rounded(theme.radius.md)
+                .bg(colors.field)
+                .shadow(ring)
+                .text_size(text::BODY)
+                .text_color(if self.disabled && high_contrast {
+                    colors.disabled
+                } else {
+                    colors.text
+                })
+                .when(self.disabled && !high_contrast, |field| field.opacity(0.45))
+                .when_some(self.unit.clone(), |field, unit| {
+                    field.child(
+                        div()
+                            .flex_none()
+                            .text_size(text::SMALL)
+                            .text_color(colors.text_muted)
+                            .child(unit),
+                    )
+                })
+                .child(div().flex_1().min_w_0().child(Input::new(&self.input))),
+        )
     }
 }
