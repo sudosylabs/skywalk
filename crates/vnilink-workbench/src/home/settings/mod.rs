@@ -55,8 +55,9 @@ pub struct Section {
 
 type Get<T> = Rc<dyn Fn(&UserSettings) -> T>;
 type Set<T> = Rc<dyn Fn(&mut UserSettings, T)>;
-/// Reads what was typed into the settings, or says why it is refused.
-type Parse = Rc<dyn Fn(&mut UserSettings, &str) -> Result<(), String>>;
+type Change = Box<dyn FnOnce(&mut UserSettings)>;
+/// Parses a field before its update is queued against the latest committed settings.
+type Parse = Rc<dyn Fn(&str) -> Result<Change, String>>;
 type KeptGet<T> = Rc<dyn Fn(&Kept) -> T>;
 type KeptSet<T> = Rc<dyn Fn(&mut Kept, T)>;
 /// Reads what was typed into what the engine keeps, or says why it is refused.
@@ -85,8 +86,7 @@ pub enum RowKind {
     Number {
         unit: Option<&'static str>,
         get: Get<String>,
-        /// Reads what was typed; refuses it with a message.
-        set: Parse,
+        parse: Parse,
     },
     PointerSpeed,
     RecordingFolder,
@@ -117,7 +117,7 @@ pub enum RowKind {
     },
     /// Text typed into what the engine keeps of this computer's settings.
     KeptField {
-        field: KeptFieldKind,
+        field: FieldKind,
         get: KeptGet<String>,
         /// Reads what was typed; refuses it with a message.
         set: KeptParse,
@@ -131,9 +131,9 @@ pub enum RowKind {
     AddRelay,
 }
 
-/// What a field over what the engine keeps holds.
+/// What a settings field shows beside its editable text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeptFieldKind {
+pub enum FieldKind {
     /// A number, in `unit` when it has one.
     Number(Option<&'static str>),
     /// This computer's name; empty shows the system's.
@@ -256,9 +256,9 @@ impl Row {
             kind: RowKind::Number {
                 unit,
                 get: Rc::new(move |settings| get(settings).to_string()),
-                set: Rc::new(move |settings, text| {
-                    set(settings, T::parse(text)?);
-                    Ok(())
+                parse: Rc::new(move |text| {
+                    let value = T::parse(text)?;
+                    Ok(Box::new(move |settings| set(settings, value)))
                 }),
             },
         }
@@ -302,7 +302,7 @@ impl Row {
             title,
             help,
             RowKind::KeptField {
-                field: KeptFieldKind::Number(unit),
+                field: FieldKind::Number(unit),
                 get: Rc::new(move |kept| get(kept).to_string()),
                 set: Rc::new(move |kept, text| set(kept, T::parse(text)?)),
             },
@@ -468,7 +468,7 @@ fn general() -> Page {
                         "What your paired computers call this one. Leave it empty to use the name from your system settings.",
                     ),
                     RowKind::KeptField {
-                        field: KeptFieldKind::ComputerName,
+                        field: FieldKind::ComputerName,
                         get: Rc::new(|kept| kept.name.clone().unwrap_or_default()),
                         set: Rc::new(|kept, text| {
                             kept.name = computer_name(text)?;

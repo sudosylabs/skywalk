@@ -14,12 +14,12 @@
 //! the engine or the system keeps follows [`Engine`] or [`Permissions`] as well; their switches
 //! change the engine at once, and a permission's button asks the system.
 
-use std::time::Duration;
+mod edit;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     base::slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack},
     div,
     prelude::FluentBuilder as _,
@@ -28,9 +28,10 @@ use gpui_kit::{
 
 use vnilink_app::{OsPermission, OsPermissionStatus};
 
-use super::{ChoiceStyle, KeptFieldKind, MediaKind, Page, Row, RowKind, Section};
+use self::edit::{FieldEdit, kept_refusal};
+use super::{ChoiceStyle, FieldKind, MediaKind, Page, Row, RowKind, Section};
 use crate::{
-    engine::{Engine, Kept, RelayToken, Shells},
+    engine::{Engine, RelayToken, Shells},
     home::PanelHeader,
     permissions::Permissions,
     settings::{Settings, UserSettings, model::PointerSpeed},
@@ -45,18 +46,18 @@ use crate::{
 /// The widest the settings column grows; wider windows centre it.
 const COLUMN: gpui_kit::Pixels = px(680.);
 
-/// How long typing pauses before what was typed is saved.
-const TYPING_PAUSE: Duration = Duration::from_millis(500);
+/// A row in the page definition. Sections and rows stay in order for the page's lifetime.
+#[derive(Clone, Copy)]
+struct RowId {
+    section: usize,
+    row: usize,
+}
 
 /// A row's control that keeps state between renders.
 enum Control {
     None,
     List(Entity<Dropdown>),
-    Field {
-        field: Entity<TextField>,
-        /// Saves after typing pauses; replaced by each edit.
-        pending: Option<Task<()>>,
-    },
+    Field(FieldEdit),
     Slider {
         state: Entity<SliderState>,
         focus: FocusHandle,
@@ -136,7 +137,7 @@ impl SettingsPage {
                     .enumerate()
                     .map(|(row, definition)| {
                         let (control, subscription) =
-                            Self::control(section, row, definition, window, cx);
+                            Self::control(RowId { section, row }, definition, window, cx);
                         subscriptions.extend(subscription);
                         control
                     })
@@ -158,12 +159,12 @@ impl SettingsPage {
     }
 
     fn control(
-        section: usize,
-        row: usize,
+        position: RowId,
         definition: &Row,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Control, Vec<Subscription>) {
+        let RowId { section, row } = position;
         match &definition.kind {
             RowKind::Choice {
                 style: ChoiceStyle::List,
@@ -183,26 +184,6 @@ impl SettingsPage {
                         this.choose(section, row, *index, cx);
                     });
                 (Control::List(list), vec![subscription])
-            }
-            RowKind::Number { unit, .. } => {
-                let field =
-                    cx.new(|cx| TextField::new(definition.title, window, cx).with_unit(*unit));
-                let subscription = cx.subscribe_in(
-                    &field,
-                    window,
-                    move |this, _, event: &FieldEvent, window, cx| match event {
-                        FieldEvent::Edited => this.save_after_pause(section, row, window, cx),
-                        FieldEvent::Committed => this.save_typed(section, row, true, cx),
-                        FieldEvent::Submitted => {}
-                    },
-                );
-                (
-                    Control::Field {
-                        field,
-                        pending: None,
-                    },
-                    vec![subscription],
-                )
             }
             RowKind::Media(kind) => {
                 let kind = *kind;
@@ -235,30 +216,15 @@ impl SettingsPage {
                     });
                 (Control::List(list), vec![subscription])
             }
-            RowKind::KeptField { field: kind, .. } => {
-                let field = cx.new(|cx| {
-                    let field = TextField::new(definition.title, window, cx);
-                    match kind {
-                        KeptFieldKind::Number(unit) => field.with_unit(*unit),
-                        KeptFieldKind::ComputerName => field.with_width(px(240.)),
-                    }
-                });
-                let subscription = cx.subscribe_in(
-                    &field,
-                    window,
-                    move |this, _, event: &FieldEvent, window, cx| match event {
-                        FieldEvent::Edited => this.save_after_pause(section, row, window, cx),
-                        FieldEvent::Committed => this.save_typed(section, row, true, cx),
-                        FieldEvent::Submitted => {}
-                    },
-                );
-                (
-                    Control::Field {
-                        field,
-                        pending: None,
-                    },
-                    vec![subscription],
-                )
+            RowKind::Number { unit, .. } => FieldEdit::control(
+                position,
+                definition.title,
+                FieldKind::Number(*unit),
+                window,
+                cx,
+            ),
+            RowKind::KeptField { field, .. } => {
+                FieldEdit::control(position, definition.title, *field, window, cx)
             }
             RowKind::AddRelay => {
                 let address = cx.new(|cx| {
@@ -359,7 +325,7 @@ impl SettingsPage {
                             list.set_disabled(disabled, cx);
                         });
                     }
-                    (Control::Field { field, .. }, RowKind::Number { get, .. }) => {
+                    (Control::Field(FieldEdit { field, .. }), RowKind::Number { get, .. }) => {
                         let value = get(&settings);
                         field.update(cx, |field, cx| {
                             field.show(value, window, cx);
@@ -398,18 +364,18 @@ impl SettingsPage {
                         });
                     }
                     (
-                        Control::Field { field, .. },
+                        Control::Field(FieldEdit { field, .. }),
                         RowKind::KeptField {
                             field: kind, get, ..
                         },
                     ) => {
                         let value = kept.as_ref().map(|kept| get(kept)).unwrap_or_default();
                         let placeholder = match kind {
-                            KeptFieldKind::ComputerName => kept
+                            FieldKind::ComputerName => kept
                                 .as_ref()
                                 .and_then(|kept| kept.system_name.clone())
                                 .unwrap_or_default(),
-                            KeptFieldKind::Number(_) => String::new(),
+                            FieldKind::Number(_) => String::new(),
                         };
                         field.update(cx, |field, cx| {
                             field.show(value, window, cx);
@@ -427,52 +393,6 @@ impl SettingsPage {
                 }
             }
         }
-        cx.notify();
-    }
-
-    /// Saves `change`, and shows in `section` why it was not saved, if it was not.
-    fn save(
-        &mut self,
-        section: usize,
-        change: impl FnOnce(&mut UserSettings) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let saved = Settings::global(cx).update(cx, |settings, cx| settings.update(change, cx));
-        self.refusals[section] = None;
-        cx.spawn(async move |this, cx| {
-            let refusal = saved
-                .await
-                .err()
-                .map(|error| SharedString::from(error.message()));
-            this.update(cx, |this, cx| {
-                this.refusals[section] = refusal;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Asks the engine for `change` to what it keeps, and shows in `section` why it was not
-    /// made, if it was not.
-    fn save_kept(
-        &mut self,
-        section: usize,
-        change: impl FnOnce(&mut Kept) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let written = Engine::global(cx).update(cx, |engine, cx| engine.change_kept(change, cx));
-        self.refusals[section] = None;
-        cx.spawn(async move |this, cx| {
-            let refusal = written.await.err().map(kept_refusal);
-            this.update(cx, |this, cx| {
-                this.refusals[section] = refusal;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
         cx.notify();
     }
 
@@ -610,79 +530,6 @@ impl SettingsPage {
         self.save(section, move |settings| set(settings, on), cx);
     }
 
-    fn save_after_pause(
-        &mut self,
-        section: usize,
-        row: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Control::Field { pending, .. } = &mut self.controls[section][row] else {
-            return;
-        };
-        *pending = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(TYPING_PAUSE).await;
-            this.update(cx, |this, cx| this.save_typed(section, row, false, cx))
-                .ok();
-        }));
-    }
-
-    /// Saves what is typed in a field. `finished` says the person is done typing, so a value the
-    /// setting refuses is explained; after a pause it is left until they are.
-    fn save_typed(&mut self, section: usize, row: usize, finished: bool, cx: &mut Context<Self>) {
-        let Control::Field { field, pending } = &mut self.controls[section][row] else {
-            return;
-        };
-        *pending = None;
-        let text = field.read(cx).text(cx).to_string();
-        let refused = match &self.page.sections[section].rows[row].kind {
-            RowKind::Number { get, set, .. } => {
-                let mut next = Settings::global(cx).read(cx).get().clone();
-                if get(&next) == text.trim() {
-                    None
-                } else {
-                    match set(&mut next, &text) {
-                        Ok(()) => {
-                            let set = set.clone();
-                            self.save(section, move |settings| _ = set(settings, &text), cx);
-                            return;
-                        }
-                        Err(refusal) => Some(refusal),
-                    }
-                }
-            }
-            RowKind::KeptField { get, set, .. } => {
-                let Some(mut next) = Engine::global(cx).read(cx).kept().cloned() else {
-                    return;
-                };
-                if get(&next) == text.trim() {
-                    None
-                } else {
-                    match set(&mut next, &text) {
-                        Ok(()) => {
-                            let set = set.clone();
-                            self.save_kept(section, move |kept| _ = set(kept, &text), cx);
-                            return;
-                        }
-                        Err(refusal) => Some(refusal),
-                    }
-                }
-            }
-            _ => return,
-        };
-        match refused {
-            None => {
-                self.refusals[section] = None;
-                cx.notify();
-            }
-            Some(refusal) if finished => {
-                self.refusals[section] = Some(refusal.into());
-                cx.notify();
-            }
-            Some(_) => {}
-        }
-    }
-
     fn choose_folder(&mut self, section: usize, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -804,7 +651,11 @@ impl SettingsPage {
             .enumerate()
             .map(|(row, definition)| {
                 let disabled = locked || !is_enabled(definition, settings);
-                self.render_row(index, row, definition, settings, disabled, page, window, cx)
+                let position = RowId {
+                    section: index,
+                    row,
+                };
+                self.render_row(position, definition, settings, disabled, page, window, cx)
             })
             .collect();
         div()
@@ -848,8 +699,7 @@ impl SettingsPage {
     #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
-        section: usize,
-        row: usize,
+        position: RowId,
         definition: &Row,
         settings: &UserSettings,
         disabled: bool,
@@ -858,6 +708,7 @@ impl SettingsPage {
         cx: &App,
     ) -> AnyElement {
         let colors = &Theme::get(cx).colors;
+        let RowId { section, row } = position;
         // A list says what its chosen option does under the row's title.
         let chosen = match &definition.kind {
             RowKind::Choice {
@@ -934,7 +785,7 @@ impl SettingsPage {
                 )
             }
             (RowKind::Choice { .. }, Control::List(list)) => Some(list.clone().into_any_element()),
-            (RowKind::Number { .. }, Control::Field { field, .. }) => {
+            (RowKind::Number { .. }, Control::Field(FieldEdit { field, .. })) => {
                 Some(field.clone().into_any_element())
             }
             (RowKind::PointerSpeed, Control::Slider { state, focus }) => Some(pointer_speed(
@@ -1042,7 +893,7 @@ impl SettingsPage {
                     .into_any_element(),
                 )
             }
-            (RowKind::KeptField { .. }, Control::Field { field, .. }) => {
+            (RowKind::KeptField { .. }, Control::Field(FieldEdit { field, .. })) => {
                 Some(field.clone().into_any_element())
             }
             (RowKind::Shell | RowKind::Media(_), Control::List(list)) => {
@@ -1247,19 +1098,6 @@ fn relays(id: &str, section: usize, page: WeakEntity<SettingsPage>, cx: &App) ->
         .into_any_element()
 }
 
-/// Why the engine did not keep a change, as the settings page says it.
-fn kept_refusal(error: vnilink::Error) -> SharedString {
-    match error {
-        vnilink::Error::Busy => {
-            "Terminals are open on this computer. Change this once they close.".into()
-        }
-        // The page checks a relay's address before it is added, so the engine refuses only one
-        // that is listed already under another spelling.
-        vnilink::Error::InvalidRelayUrl { .. } => "This relay is already listed.".into(),
-        _ => "VniLink couldn’t save this change. The engine log says why.".into(),
-    }
-}
-
 /// What the system says of `permission`, and the button that asks for it.
 fn permission_status(id: &str, permission: OsPermission, cx: &App) -> Option<AnyElement> {
     let colors = &Theme::get(cx).colors;
@@ -1434,6 +1272,8 @@ fn folder(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -1444,27 +1284,31 @@ mod tests {
         theme::Scheme,
     };
 
+    fn field_position(page: &SettingsPage, title: &str) -> RowId {
+        page.page
+            .sections
+            .iter()
+            .enumerate()
+            .find_map(|(section, rows)| {
+                rows.rows
+                    .iter()
+                    .position(|row| row.title == title)
+                    .map(|row| RowId { section, row })
+            })
+            .expect("a row with that title")
+    }
+
     /// Types `text` in the row titled `title` and leaves the field.
     fn type_in(page: &Entity<SettingsPage>, title: &str, text: &str, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             page.update(cx, |page, cx| {
-                let (section, row) = page
-                    .page
-                    .sections
-                    .iter()
-                    .enumerate()
-                    .find_map(|(section, rows)| {
-                        rows.rows
-                            .iter()
-                            .position(|row| row.title == title)
-                            .map(|row| (section, row))
-                    })
-                    .expect("a row with that title");
-                let Control::Field { field, .. } = &page.controls[section][row] else {
+                let position = field_position(page, title);
+                let RowId { section, row } = position;
+                let Control::Field(FieldEdit { field, .. }) = &page.controls[section][row] else {
                     panic!("{title} is not typed");
                 };
                 field.update(cx, |field, cx| field.show(text.to_owned(), window, cx));
-                page.save_typed(section, row, true, cx);
+                page.save_typed(position, true, cx);
             })
         });
         cx.run_until_parked();
@@ -1731,5 +1575,58 @@ mod tests {
             refusals(cx)[1].as_deref(),
             Some("Enter a value from 0.1 to 1024, with at most one decimal place.")
         );
+    }
+
+    #[gpui::test]
+    fn pressing_enter_saves_the_latest_draft_before_its_timer(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("a temporary settings profile");
+        let path = folder.path().join("settings.json");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            let store = cx.new(|_| Settings::load(path.clone()));
+            Settings::set_global(store, cx);
+        });
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let definition = settings::page(PageId::Recording).expect("a settings page");
+            SettingsPage::new(definition, "Recording", window, cx)
+        });
+        let field = cx.update(|window, cx| {
+            let RowId { section, row } = field_position(page.read(cx), "File length");
+            let Control::Field(edit) = &page.read(cx).controls[section][row] else {
+                panic!("file length takes typed input");
+            };
+            let field = edit.field.clone();
+            field.update(cx, |field, cx| {
+                field.replace("", window, cx);
+                field.focus(window, cx);
+            });
+            field
+        });
+        cx.simulate_input("9");
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.simulate_input("0");
+        let draft = cx.update(|_, cx| field.read(cx).text(cx));
+        assert_eq!(draft.as_ref(), "90", "both keystrokes reach the field");
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        let saved_minutes = || {
+            Settings::load(path.clone())
+                .get()
+                .recording
+                .file_minutes
+                .get()
+        };
+        assert_eq!(saved_minutes(), 60, "the newer edit restarts the delay");
+
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            saved_minutes(),
+            90,
+            "Enter saves the newer value immediately"
+        );
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(saved_minutes(), 90, "the old timer cannot change the value");
     }
 }
