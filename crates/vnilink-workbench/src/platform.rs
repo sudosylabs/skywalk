@@ -43,7 +43,7 @@ impl Platform {
     /// edge by [`crate::workbench::titlebar`].
     pub fn leading_inset(self) -> Pixels {
         match self {
-            Self::MacOs => px(78.),
+            Self::MacOs => px(88.),
             Self::Windows | Self::Linux => px(8.),
         }
     }

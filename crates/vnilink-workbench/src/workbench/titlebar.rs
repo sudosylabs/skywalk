@@ -104,9 +104,11 @@ impl Titlebar {
                         tabs.update(cx, |tabs, cx| tabs.select(id, window, cx));
                     })
                     .when(permanent, |tab| {
-                        tab.w(size::CONTROL)
-                            .justify_center()
+                        // Home cannot close, so it is only as wide as its name.
+                        tab.gap(space::S1H)
+                            .px(space::S2H)
                             .child(icon.render(size::ICON_TAB, foreground))
+                            .child(label.clone())
                     })
                     .when(!permanent, |tab| {
                         tab.w(size::TAB_WIDTH)
