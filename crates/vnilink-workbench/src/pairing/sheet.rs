@@ -519,6 +519,9 @@ impl Render for PairingSheet {
                             .when_some(help, |heading, help| {
                                 heading.child(
                                     div()
+                                        .id("pairing-instructions")
+                                        .role(Role::Label)
+                                        .aria_value(help.clone())
                                         .text_size(text::SMALL)
                                         .line_height(gpui_kit::relative(1.5))
                                         .text_color(colors.text_muted)
@@ -588,7 +591,7 @@ fn shown_code(check: &str, cx: &App) -> impl IntoElement {
     div()
         .id("shown-code")
         .role(Role::Label)
-        .aria_label(messages(cx).pair_spoken_code(spoken))
+        .aria_value(messages(cx).pair_spoken_code(spoken))
         .flex()
         .justify_center()
         .gap(space::S1H)
@@ -651,6 +654,7 @@ fn waiting(what: String, cx: &App) -> impl IntoElement {
     div()
         .id("waiting")
         .role(Role::Status)
+        .aria_label(what.clone())
         .text_center()
         .text_size(text::SMALL)
         .text_color(Theme::get(cx).colors.text_muted)
@@ -673,7 +677,49 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     #[gpui::test]
-    fn the_translated_spoken_code_keeps_its_leading_zeroes(cx: &mut TestAppContext) {
+    fn pair_can_be_pressed_only_while_six_digits_are_entered(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(Pairing::new);
+            Pairing::set_global(pairing, cx);
+        });
+        let (_, cx) = cx.add_window_view(PairingSheet::new);
+        cx.simulate_accessibility_activation();
+        cx.update(|_, cx| {
+            Pairing::global(cx).update(cx, |pairing, cx| {
+                pairing.show_sample(super::super::Sample::Enter, cx)
+            });
+        });
+        let can_press_pair = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            let tree =
+                cx.update(|window, _| window.debug_a11y_tree_json().expect("a pairing tree"));
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let button = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == "Pair")
+                .expect("the invitation offers a Pair button");
+            button["aria"]["on_action"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+        };
+        assert!(!can_press_pair(cx), "Pair starts disabled");
+        cx.simulate_keystrokes("0 1 2 3 4");
+        assert!(!can_press_pair(cx), "five digits leave Pair disabled");
+        cx.simulate_keystrokes("5");
+        assert!(can_press_pair(cx), "the sixth digit enables Pair");
+        cx.simulate_keystrokes("backspace");
+        assert!(!can_press_pair(cx), "deleting a digit disables Pair again");
+    }
+
+    #[gpui::test]
+    fn confirmation_exposes_the_translated_instructions_digits_and_status(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
@@ -696,11 +742,27 @@ mod tests {
         cx.run_until_parked();
         let tree = cx.update(|window, _| window.debug_a11y_tree_json().expect("a pairing tree"));
         let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-        assert!(
-            tree["nodes"].as_object().unwrap().values().any(|node| {
-                node["aria"]["label"] == "\u{2068}0 0 4 2 8 1\u{2069} — kod tego komputera"
-            }),
-            "the label reads all six digits in order"
-        );
+        for (role, property, message) in [
+            (
+                "Label",
+                "value",
+                "Odczytaj cyfry drugiej osobie, aby mogła zatwierdzić ten komputer.",
+            ),
+            (
+                "Label",
+                "value",
+                "\u{2068}0 0 4 2 8 1\u{2069} — kod tego komputera",
+            ),
+            ("Status", "label", "Oczekiwanie na zatwierdzenie…"),
+        ] {
+            assert!(
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|node| node["aria"]["role"] == role && node["aria"][property] == message),
+                "the confirmation sheet exposes {role} {message:?}"
+            );
+        }
     }
 }
