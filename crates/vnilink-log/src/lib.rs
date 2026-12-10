@@ -15,10 +15,13 @@
 //! `vnilink::files=debug,vnilink::camera=trace`, or `off`), chooses what
 //! the log file and standard error take. It comes from [`LOG_ENV`] when
 //! set, else from the application's setting ([`set_filter`]), else
-//! [`DEFAULT_FILTER`], and changes while the engine runs.
+//! [`DEFAULT_FILTER`], and changes while the engine runs. The desktop uses
+//! [`set_desktop_filter`] to choose a separate level for its window and settings events.
 //!
 //! The flight recorder keeps VniLink's own events from debug level, plus
-//! whatever more the filter asks for, and nothing when the filter is `off`.
+//! whatever more the filter asks for, and nothing from the engine when its filter is
+//! `off`. Workbench events follow the application level in both the file and recorder.
+//! A valid [`LOG_ENV`] overrides both preferences.
 //! Libraries' events (iroh's, which can name endpoints and addresses) reach
 //! the log file at warning level and above only, and are never recorded for
 //! export.
@@ -39,12 +42,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+use tracing::level_filters::LevelFilter;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::filter::FilterExt;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
-use tracing_subscriber::{reload, EnvFilter};
+use tracing_subscriber::reload;
 
 pub use filter::{FilterSource, FilterState, InvalidFilter, DEFAULT_FILTER, MAX_FILTER_BYTES};
 pub use recorder::MAX_EXPORT_BYTES;
@@ -56,7 +59,7 @@ pub const LOG_DIR_ENV: &str = "VNILINK_LOG_DIR";
 /// `1` also writes the filtered events, readably, to standard error.
 pub const LOG_STDERR_ENV: &str = "VNILINK_LOG_STDERR";
 
-type Reload = Box<dyn Fn(EnvFilter) -> bool + Send + Sync>;
+type Reload = Box<dyn Fn(&filter::Filters) -> bool + Send + Sync>;
 
 struct Log {
     started: Instant,
@@ -64,9 +67,7 @@ struct Log {
     file: Mutex<Option<file::LogFile>>,
     recorder: Mutex<recorder::Recorder>,
     filter: Mutex<filter::Filters>,
-    /// The output's filter, and the recorder's two: VniLink's own events
-    /// and, on top, a copy of the output's.
-    reload: OnceLock<[Reload; 3]>,
+    reload: OnceLock<[Reload; 2]>,
 }
 
 fn log() -> &'static Log {
@@ -208,12 +209,11 @@ pub fn install() {
         let filters = lock(&log.filter);
         let (output, output_handle) = reload::Layer::new(filters.output());
         let (recorded, recorded_handle) = reload::Layer::new(filters.recorded());
-        let (also, also_handle) = reload::Layer::new(filters.output());
         let rejected = filters.rejected_environment();
         drop(filters);
         let subscriber = tracing_subscriber::registry()
             .with(Output.with_filter(output))
-            .with(Recording.with_filter(recorded.or(also)));
+            .with(Recording.with_filter(recorded));
         let installed = tracing::subscriber::set_global_default(subscriber).is_ok();
         if installed && rejected {
             tracing::warn!(
@@ -222,9 +222,10 @@ pub fn install() {
             );
         }
         [
-            Box::new(move |filter| output_handle.reload(filter).is_ok()) as Reload,
-            Box::new(move |filter| recorded_handle.reload(filter).is_ok()),
-            Box::new(move |filter| also_handle.reload(filter).is_ok()),
+            Box::new(move |filters: &filter::Filters| {
+                output_handle.reload(filters.output()).is_ok()
+            }) as Reload,
+            Box::new(move |filters| recorded_handle.reload(filters.recorded()).is_ok()),
         ]
     });
 }
@@ -232,26 +233,41 @@ pub fn install() {
 /// Applies the application's filter setting; `None` or empty asks for the
 /// default. While [`LOG_ENV`] is set it wins, and the setting waits.
 pub fn set_filter(setting: Option<&str>) -> Result<FilterState, InvalidFilter> {
+    apply_filter(setting, None)
+}
+
+/// Applies the desktop's engine directives and its separate workbench level to the
+/// file and flight recorder. A valid process-wide environment filter still wins.
+pub fn set_desktop_filter(
+    engine: Option<&str>,
+    application: LevelFilter,
+) -> Result<FilterState, InvalidFilter> {
+    apply_filter(engine, Some(application))
+}
+
+fn apply_filter(
+    setting: Option<&str>,
+    application: Option<LevelFilter>,
+) -> Result<FilterState, InvalidFilter> {
     let log = log();
     let mut filters = lock(&log.filter);
-    filters.set(setting)?;
-    if let Some([output, recorded, also]) = log.reload.get() {
-        output(filters.output());
-        recorded(filters.recorded());
-        also(filters.output());
+    filters.set(setting, application)?;
+    if let Some(handles) = log.reload.get() {
+        for reload in handles {
+            reload(&filters);
+        }
     }
     let state = filters.state();
     drop(filters);
     tracing::info!(
         target: "vnilink::log",
-        filter = state.directives.as_str(),
         source = state.source.as_str(),
         "filter applied"
     );
     Ok(state)
 }
 
-/// The filter in force and where it came from.
+/// The engine directives in force and where they came from.
 pub fn filter() -> FilterState {
     lock(&log().filter).state()
 }

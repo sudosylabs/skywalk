@@ -9,7 +9,13 @@
 //! the application's setting or the default, and the recorder's filter that
 //! follows from it.
 
-use tracing_subscriber::EnvFilter;
+use tracing::{level_filters::LevelFilter, Subscriber};
+use tracing_subscriber::{
+    filter::{filter_fn, FilterExt},
+    layer::Filter,
+    registry::LookupSpan,
+    EnvFilter,
+};
 
 /// VniLink's information and libraries' warnings.
 pub const DEFAULT_FILTER: &str = "warn,vnilink=info";
@@ -64,6 +70,7 @@ pub(crate) struct Filters {
     environment: Option<String>,
     rejected_environment: bool,
     setting: Option<String>,
+    application: Option<LevelFilter>,
 }
 
 fn parse(directives: &str) -> Result<EnvFilter, InvalidFilter> {
@@ -86,6 +93,7 @@ impl Filters {
             environment: environment.map(str::to_owned),
             rejected_environment: value.is_some() && environment.is_none(),
             setting: None,
+            application: None,
         }
     }
 
@@ -93,12 +101,17 @@ impl Filters {
         self.rejected_environment
     }
 
-    pub(crate) fn set(&mut self, setting: Option<&str>) -> Result<(), InvalidFilter> {
+    pub(crate) fn set(
+        &mut self,
+        setting: Option<&str>,
+        application: Option<LevelFilter>,
+    ) -> Result<(), InvalidFilter> {
         let setting = given(setting);
         if let Some(setting) = setting {
             parse(setting)?;
         }
         self.setting = setting.map(str::to_owned);
+        self.application = application;
         Ok(())
     }
 
@@ -114,22 +127,52 @@ impl Filters {
     /// The log file's and standard error's filter. Unless it is `off`, it
     /// always lets the engine's span through, so every line says which
     /// engine recorded it whichever areas the filter chooses.
-    pub(crate) fn output(&self) -> EnvFilter {
+    fn engine_output(&self) -> EnvFilter {
         let directives = self.state().directives;
-        if directives.trim() == "off" {
+        if directives.eq_ignore_ascii_case("off") {
             return EnvFilter::new("off");
         }
-        parse(&format!("{directives},{ENGINE}=error"))
-            .unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER))
+        EnvFilter::new(format!("{directives},{ENGINE}=error"))
     }
 
-    /// What the flight recorder keeps besides what [`Self::output`] lets
-    /// through: VniLink's debug events, or nothing for `off`.
-    pub(crate) fn recorded(&self) -> EnvFilter {
-        if self.state().directives.trim() == "off" {
+    pub(crate) fn output<S>(&self) -> impl Filter<S>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
+        self.with_application(self.engine_output())
+    }
+
+    /// The recorder also keeps engine debug events while engine logging is on.
+    pub(crate) fn recorded<S>(&self) -> impl Filter<S>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
+        let extra = if self.state().directives.eq_ignore_ascii_case("off") {
             EnvFilter::new("off")
         } else {
             EnvFilter::new(RECORDED)
-        }
+        };
+        self.with_application(extra.or(self.engine_output()))
     }
+
+    /// The desktop chooses its verbosity independently. A process-wide environment
+    /// filter or a standalone engine keeps the original target-by-target behavior.
+    fn with_application<S>(&self, engine: impl Filter<S>) -> impl Filter<S> {
+        let level = self.application.filter(|_| self.environment.is_none());
+        engine
+            .and(filter_fn(move |meta| {
+                level.is_none() || !workbench(meta.target())
+            }))
+            .or(filter_fn(move |meta| {
+                level.is_some_and(|level| workbench(meta.target()) && *meta.level() <= level)
+            }))
+    }
+}
+
+/// Explicit workbench targets and Rust's default target for a workbench module.
+fn workbench(target: &str) -> bool {
+    let root = target
+        .strip_prefix("vnilink::workbench")
+        .or_else(|| target.strip_prefix("vnilink_workbench"));
+    root.is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("::"))
 }

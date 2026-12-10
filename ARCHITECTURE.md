@@ -52,6 +52,11 @@ One signed `.vnl` file introduces two computers. Iroh carries the authenticated 
 - A job is bound to a Files service and generation (`service_jobs::JobOwner`). A job whose service is gone is orphaned, and `Core::files_service_resume_orphans` adopts and resumes it once the host confirms and the rebinding is saved.
 - Bytes move over the `vnilink/files/1` connection (`transfer::FILES_ALPN`), one stream per file, in `SEGMENT_LEN` BLAKE3 segments, each sent raw or as zstd blocks by what its first block gives (`transfer::codec`; the hash covers the file's bytes); a mismatched segment is fetched once more, then the job fails. A served file must match the scan's id, size and modification time (`jobs::open_served_file`), and `ServeGate` bounds concurrent serving. `transfer::window::Window` paces the receiver.
 
+## Local diagnostics
+
+- The workbench applies its saved log preferences before opening the engine. `diagnostics::follow_log_settings` follows committed changes for the lifetime of the app. In `vnilink-log`, the application level controls workbench events in the log file and flight recorder. The engine filter controls engine output, with additional engine debug records kept for diagnostics while engine logging is on. A valid `VNILINK_LOG` takes precedence over both preferences.
+- Live stream measurements feed adaptation in the engine. Export Diagnostics writes a report to the file the person chooses.
+
 ## Verification
 
 - Unit tests sit beside their module. A service's behaviour across two engines belongs in its `vnilink-testkit` suite (`cargo test -p vnilink-testkit --test <service>`), its speed in the matching bench (`cargo bench -p vnilink-testkit --bench <service>`).

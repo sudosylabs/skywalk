@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! What a person sends with a report: Export Diagnostics… and Open Logs Folder.
+//! Applies the local log preferences and handles Export Diagnostics… and Open Logs Folder.
 //!
 //! An export is one JSON file. It holds the engine's diagnostic snapshot (stages, phases,
 //! counts, conditions and the last end), its flight recorder's recent events, and the end
@@ -17,13 +17,67 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use gpui_kit::{App, AppContext, PromptLevel, Window};
+use gpui_kit::{App, AppContext, Entity, PromptLevel, Subscription, Window};
 use serde_json::{Value, json};
+use tracing::level_filters::LevelFilter;
 
 use crate::engine::Engine;
+use crate::settings::{
+    Settings, SettingsChanged,
+    model::{Diagnostics, LogLevel},
+};
 
 /// The most of this run's log file an export carries.
 const LOG_TAIL: usize = 256 * 1024;
+
+/// Applies the saved levels before the engine starts and follows successful changes
+/// for the lifetime of the application, including when its last window is closed.
+pub fn follow_log_settings(settings: &Entity<Settings>, cx: &mut App) -> Subscription {
+    let mut previous = settings.read(cx).get().diagnostics.clone();
+    apply_log_settings(&previous);
+    cx.subscribe(settings, move |settings, _: &SettingsChanged, cx| {
+        let current = &settings.read(cx).get().diagnostics;
+        if *current != previous {
+            apply_log_settings(current);
+            previous.clone_from(current);
+        }
+    })
+}
+
+fn apply_log_settings(settings: &Diagnostics) {
+    let application = level(settings.application_log);
+    let advanced = settings
+        .engine_log_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(filter) = advanced
+        && vnilink_log::set_desktop_filter(Some(filter), application).is_ok()
+    {
+        return;
+    }
+    let engine = match settings.engine_log {
+        LogLevel::Info => None,
+        LogLevel::Off => Some("off".to_owned()),
+        other => Some(format!("warn,vnilink={}", level(other))),
+    };
+    vnilink_log::set_desktop_filter(engine.as_deref(), application)
+        .expect("the built-in log levels are valid");
+    if advanced.is_some() {
+        tracing::warn!(target: "vnilink::workbench", "the engine log filter is invalid, using the selected level");
+    }
+}
+
+fn level(choice: LogLevel) -> LevelFilter {
+    match choice {
+        LogLevel::Off => LevelFilter::OFF,
+        LogLevel::Error => LevelFilter::ERROR,
+        LogLevel::Warn => LevelFilter::WARN,
+        LogLevel::Info => LevelFilter::INFO,
+        LogLevel::Debug => LevelFilter::DEBUG,
+        LogLevel::Trace => LevelFilter::TRACE,
+    }
+}
 
 /// Asks where to save the diagnostics, then writes them there.
 pub fn export(window: &mut Window, cx: &mut App) {
@@ -169,39 +223,4 @@ fn file_time(time: SystemTime) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn the_file_is_named_for_the_moment_in_utc_and_the_log_path_hides_home() {
-        let moment = UNIX_EPOCH + Duration::from_secs(1_796_725_805);
-        assert_eq!(
-            (
-                file_time(moment),
-                file_time(UNIX_EPOCH + Duration::from_secs(951_825_600)),
-                home_as_tilde(
-                    Path::new("/home/someone/.local/state/VniLink/logs/run.log"),
-                    Some(Path::new("/home/someone"))
-                ),
-                home_as_tilde(
-                    Path::new("/var/log/run.log"),
-                    Some(Path::new("/home/someone"))
-                ),
-                json_lines("{\"a\":1}\n\nnot json\n"),
-            ),
-            (
-                "2026-12-08T10-30-05Z".to_owned(),
-                "2000-02-29T12-00-00Z".to_owned(),
-                // `~` is joined with the platform's separator, `\` on Windows.
-                format!(
-                    "~{}.local/state/VniLink/logs/run.log",
-                    std::path::MAIN_SEPARATOR
-                ),
-                "/var/log/run.log".to_owned(),
-                vec![json!({ "a": 1 }), Value::String("not json".to_owned())],
-            )
-        );
-    }
-}
+mod tests;

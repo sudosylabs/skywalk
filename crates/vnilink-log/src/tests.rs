@@ -83,7 +83,7 @@ fn the_environment_wins_over_the_setting_and_a_bad_one_is_refused() {
     let mut filters = Filters::from_environment(None);
     assert_eq!(filters.state().source, FilterSource::Default);
     assert_eq!(filters.state().directives, DEFAULT_FILTER);
-    filters.set(Some("vnilink::files=debug")).unwrap();
+    filters.set(Some("vnilink::files=debug"), None).unwrap();
     assert_eq!(
         filters.state(),
         FilterState {
@@ -91,9 +91,9 @@ fn the_environment_wins_over_the_setting_and_a_bad_one_is_refused() {
             source: FilterSource::Setting
         }
     );
-    assert_eq!(filters.set(Some("vnilink=loud")), Err(InvalidFilter));
+    assert_eq!(filters.set(Some("vnilink=loud"), None), Err(InvalidFilter));
     assert_eq!(
-        filters.set(Some(&"a".repeat(MAX_FILTER_BYTES + 1))),
+        filters.set(Some(&"a".repeat(MAX_FILTER_BYTES + 1)), None),
         Err(InvalidFilter)
     );
     assert_eq!(
@@ -101,11 +101,11 @@ fn the_environment_wins_over_the_setting_and_a_bad_one_is_refused() {
         FilterSource::Setting,
         "a refused filter changes nothing"
     );
-    filters.set(Some("  ")).unwrap();
+    filters.set(Some("  "), None).unwrap();
     assert_eq!(filters.state().source, FilterSource::Default);
 
     let mut filters = Filters::from_environment(Some("vnilink=trace"));
-    filters.set(Some("off")).unwrap();
+    filters.set(Some("off"), None).unwrap();
     assert_eq!(filters.state().source, FilterSource::Environment);
     assert_eq!(filters.state().directives, "vnilink=trace");
 

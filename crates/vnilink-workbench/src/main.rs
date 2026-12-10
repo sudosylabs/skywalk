@@ -47,6 +47,7 @@ use vnilink_workbench::{
     app,
     computers::{Devices, Sample},
     desktop::Phase,
+    diagnostics,
     engine::Engine,
     home::pages::PageId,
     icons::Assets,
@@ -217,6 +218,7 @@ fn main() {
         gpui_kit::init(cx);
         let platform = Platform::CURRENT;
         let settings = cx.new(|_| Settings::load(settings_path));
+        diagnostics::follow_log_settings(&settings, cx).detach();
         Settings::set_global(settings.clone(), cx);
         let engine = match options.sample {
             Some(sample) => cx.new(|_| Engine::sample(sample)),

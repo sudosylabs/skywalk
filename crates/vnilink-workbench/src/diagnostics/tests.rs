@@ -1,0 +1,162 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+use std::{fs, process::Command, time::Duration};
+
+use super::*;
+use crate::settings::SaveError;
+use gpui_kit::TestAppContext;
+
+#[gpui::test]
+async fn saved_levels_control_the_log_and_diagnostic_export(cx: &mut TestAppContext) {
+    // The subscriber and its environment belong to a process. Isolate both from
+    // parallel GPUI tests and run the same profile with an environment override.
+    const CHILD: &str = "VNILINK_TEST_LOG_SETTINGS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        for environment_off in [false, true] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "diagnostics::tests::saved_levels_control_the_log_and_diagnostic_export",
+                ])
+                .env(CHILD, "1")
+                .env_remove(vnilink_log::LOG_ENV)
+                .env_remove(vnilink_log::LOG_DIR_ENV);
+            if environment_off {
+                child.env(vnilink_log::LOG_ENV, "off");
+            }
+            let result = child.output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        return;
+    }
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    fs::write(&path, r#"{"diagnostics":{"engine-log":"off","application-log":"debug","engine-log-filter":"vnilink=invalid"}}"#).unwrap();
+    vnilink_log::install();
+    vnilink_log::write_to(&folder.path().join("logs")).unwrap();
+    let settings = cx.new(|_| Settings::load(path.clone()));
+    let _subscription = cx.update(|cx| follow_log_settings(&settings, cx));
+    let environment_off = std::env::var_os(vnilink_log::LOG_ENV).is_some();
+    let expected = |markers: &[&str]| {
+        if environment_off {
+            vec![]
+        } else {
+            markers.iter().map(ToString::to_string).collect()
+        }
+    };
+
+    // Invalid advanced directives fall back to the chosen levels.
+    assert_eq!(
+        exported_probes(1),
+        [expected(&["app", "module"]), expected(&["app", "module"])]
+    );
+    let save = settings.update(cx, |settings, cx| {
+        settings.update(
+            |values| {
+                values.diagnostics.application_log = LogLevel::Off;
+                values.diagnostics.engine_log_filter =
+                    Some("vnilink::files=trace,vnilink_workbench=trace".into());
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(save.await, Ok(()));
+    assert_eq!(
+        Settings::load(path.clone())
+            .get()
+            .diagnostics
+            .application_log,
+        LogLevel::Off
+    );
+    assert_eq!(
+        exported_probes(2),
+        [expected(&["files"]), expected(&["files", "camera"])]
+    );
+
+    let save = settings.update(cx, |settings, cx| {
+        settings.update(
+            |values| {
+                values.diagnostics.engine_log_filter = None;
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(save.await, Ok(()));
+    // A directory in place of the settings file makes the next rename fail.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let refused = settings.update(cx, |settings, cx| {
+        settings.update(
+            |values| {
+                values.diagnostics.application_log = LogLevel::Debug;
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(refused.await, Err(SaveError::Write));
+    assert_eq!(exported_probes(3), [Vec::<String>::new(), vec![]]);
+}
+
+/// Only this round's events from each part of the actual export.
+fn exported_probes(round: u64) -> [Vec<String>; 2] {
+    tracing::debug!(target: "vnilink::workbench", round, probe = "app");
+    tracing::debug!(round, probe = "module");
+    tracing::trace!(target: "vnilink::files", round, probe = "files");
+    tracing::debug!(target: "vnilink::camera", round, probe = "camera");
+    let report = collect("{}");
+    [&report["engineLog"]["events"], &report["recorder"]].map(|events| {
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["round"] == round)
+            .map(|event| event["probe"].as_str().unwrap().to_owned())
+            .collect()
+    })
+}
+
+#[test]
+fn the_file_is_named_for_the_moment_in_utc_and_the_log_path_hides_home() {
+    let moment = UNIX_EPOCH + Duration::from_secs(1_796_725_805);
+    assert_eq!(
+        (
+            file_time(moment),
+            file_time(UNIX_EPOCH + Duration::from_secs(951_825_600)),
+            home_as_tilde(
+                Path::new("/home/someone/.local/state/VniLink/logs/run.log"),
+                Some(Path::new("/home/someone"))
+            ),
+            home_as_tilde(
+                Path::new("/var/log/run.log"),
+                Some(Path::new("/home/someone"))
+            ),
+            json_lines("{\"a\":1}\n\nnot json\n"),
+        ),
+        (
+            "2026-12-08T10-30-05Z".to_owned(),
+            "2000-02-29T12-00-00Z".to_owned(),
+            // `~` is joined with the platform's separator, `\` on Windows.
+            format!(
+                "~{}.local/state/VniLink/logs/run.log",
+                std::path::MAIN_SEPARATOR
+            ),
+            "/var/log/run.log".to_owned(),
+            vec![json!({ "a": 1 }), Value::String("not json".to_owned())],
+        )
+    );
+}
