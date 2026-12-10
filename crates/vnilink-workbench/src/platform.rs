@@ -49,11 +49,11 @@ impl Platform {
     }
 
     /// The command that shows a saved file in the system's file manager.
-    pub fn reveal_label(self) -> &'static str {
+    pub(crate) fn reveal_label(self, words: &crate::language::Messages) -> String {
         match self {
-            Self::MacOs => "Show in Finder",
-            Self::Windows => "Show in File Explorer",
-            Self::Linux => "Show in folder",
+            Self::MacOs => words.pair_reveal_mac(),
+            Self::Windows => words.pair_reveal_windows(),
+            Self::Linux => words.pair_reveal_linux(),
         }
     }
 

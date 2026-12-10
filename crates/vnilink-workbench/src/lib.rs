@@ -38,6 +38,7 @@ pub mod home;
 #[cfg(target_os = "macos")]
 pub mod hosting;
 pub mod icons;
+pub mod language;
 pub mod pairing;
 pub mod permissions;
 pub mod platform;

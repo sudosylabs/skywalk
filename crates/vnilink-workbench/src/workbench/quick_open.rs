@@ -77,19 +77,19 @@ impl Command {
         Self::OpenLogsFolder,
     ];
 
-    fn keywords(self) -> &'static str {
+    fn keywords(self, words: &crate::language::Messages) -> SharedString {
         match self {
-            Self::PairComputer | Self::OpenInvitation => "connect computer",
-            Self::ExportDiagnostics | Self::OpenLogsFolder => "",
+            Self::PairComputer | Self::OpenInvitation => words.pair_search_keywords().into(),
+            Self::ExportDiagnostics | Self::OpenLogsFolder => "".into(),
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, words: &crate::language::Messages) -> SharedString {
         match self {
-            Self::PairComputer => "Pair a computer…",
-            Self::OpenInvitation => "Open an invitation…",
-            Self::ExportDiagnostics => "Export diagnostics…",
-            Self::OpenLogsFolder => "Open logs folder",
+            Self::PairComputer => words.pair_search_start().into(),
+            Self::OpenInvitation => words.pair_open().into(),
+            Self::ExportDiagnostics => "Export diagnostics…".into(),
+            Self::OpenLogsFolder => "Open logs folder".into(),
         }
     }
 }
@@ -101,7 +101,7 @@ struct Pick {
     /// What the result belongs to or does, quieter beside it.
     detail: SharedString,
     /// Words that find it besides its label.
-    keywords: &'static str,
+    keywords: SharedString,
     target: Target,
 }
 
@@ -382,14 +382,15 @@ fn picks(query: &str, cx: &App) -> Vec<Pick> {
         all.extend(devices.iter().map(|device| Pick {
             label: device.name.clone(),
             detail: "Connect".into(),
-            keywords: "connect computer",
+            keywords: "connect computer".into(),
             target: Target::Computer(device.clone()),
         }));
     }
+    let messages = crate::language::messages(cx);
     all.extend(Command::ALL.into_iter().map(|command| Pick {
-        label: command.label().into(),
+        label: command.label(messages),
         detail: "Command".into(),
-        keywords: command.keywords(),
+        keywords: command.keywords(messages),
         target: Target::Command(command),
     }));
     for page in PAGES {
@@ -400,7 +401,7 @@ fn picks(query: &str, cx: &App) -> Vec<Pick> {
         all.push(Pick {
             label: page.title.into(),
             detail: detail.into(),
-            keywords: "",
+            keywords: "".into(),
             target: Target::Page(page.id),
         });
     }
@@ -417,7 +418,7 @@ fn picks(query: &str, cx: &App) -> Vec<Pick> {
                     .map(|row| Pick {
                         label: row.title.into(),
                         detail: page.title.into(),
-                        keywords: "",
+                        keywords: "".into(),
                         target: Target::Page(page.id),
                     }),
             );
@@ -473,6 +474,8 @@ mod tests {
 
     fn workbench(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
         cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             crate::settings::Settings::set_for_test(cx);
             let engine = cx.new(|_| Engine::sample(Sample::List));
@@ -510,6 +513,18 @@ mod tests {
             labels("tudio", cx).is_empty(),
             "words match from their start"
         );
+    }
+
+    #[gpui::test]
+    fn a_translated_search_keyword_opens_pairing_with_enter(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        cx.update(|window, cx| {
+            cx.set_global(crate::language::polish_fixture());
+            workbench.update(cx, |workbench, cx| workbench.search("połącz", window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| Pairing::global(cx).read(cx).is_shown()));
     }
 
     #[gpui::test]

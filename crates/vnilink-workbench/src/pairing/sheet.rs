@@ -25,6 +25,7 @@ use super::{CODE_DIGITS, Ended, Pairing, Problem, Step};
 use crate::{
     engine::Engine,
     icons::Icon,
+    language::messages,
     settings::Settings,
     theme::{Theme, inset_ring, size, space, text},
     ui::{ButtonKind, TextButton},
@@ -141,6 +142,7 @@ impl PairingSheet {
     /// The card for the step pairing is at.
     fn card(&self, cx: &mut Context<Self>) -> Card {
         let pairing = self.pairing.read(cx);
+        let words = messages(cx);
         let busy = pairing.is_busy();
         let complete = self.code_is_complete(cx);
         let sheet = cx.entity().downgrade();
@@ -160,7 +162,7 @@ impl PairingSheet {
                     .ok();
             }
         };
-        let close = |label: &'static str| {
+        let close = |label: String| {
             TextButton::new("close", label, ButtonKind::Secondary)
                 .on_click(act(|pairing, cx| pairing.hide(cx)))
         };
@@ -168,35 +170,36 @@ impl PairingSheet {
         match pairing.step().clone() {
             Step::Choosing => Card {
                 icon: Some(Icon::Devices),
-                title: "Pair a computer".into(),
-                help: Some(
-                    "One computer makes an invitation; the other opens it. Do this on both computers."
-                        .into(),
-                ),
+                title: words.pair_title().into(),
+                help: Some(words.pair_choose_help().into()),
                 body: None,
                 actions: vec![
-                    close("Cancel").into_any_element(),
-                    TextButton::new("open", "Open an invitation…", ButtonKind::Secondary)
+                    close(words.pair_cancel()).into_any_element(),
+                    TextButton::new("open", words.pair_open(), ButtonKind::Secondary)
                         .disabled(busy)
                         .on_click(act(|pairing, cx| pairing.choose_invitation(cx)))
                         .into_any_element(),
-                    TextButton::new("invite", "Invite", ButtonKind::Primary)
+                    TextButton::new("invite", words.pair_invite(), ButtonKind::Primary)
                         .disabled(busy)
                         .on_click(act(|pairing, cx| pairing.invite(cx)))
                         .into_any_element(),
                 ],
                 extra: (pairing.problem() == Some(Problem::NotHosting)).then(|| {
-                    TextButton::new("accept", "Accept connections", ButtonKind::Secondary)
-                        .on_click(|_, _, cx| accept_connections(cx))
-                        .into_any_element()
+                    TextButton::new(
+                        "accept",
+                        words.pair_accept_connections(),
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(|_, _, cx| accept_connections(cx))
+                    .into_any_element()
                 }),
             },
             Step::Creating => Card {
                 icon: Some(Icon::OpenInvitation),
-                title: "Invite another computer".into(),
-                help: Some("Making an invitation…".into()),
+                title: words.pair_invitation_title().into(),
+                help: Some(words.pair_creating().into()),
                 body: None,
-                actions: vec![close("Cancel").into_any_element()],
+                actions: vec![close(words.pair_cancel()).into_any_element()],
                 extra: None,
             },
             Step::Inviting => {
@@ -204,10 +207,10 @@ impl PairingSheet {
                     // The invitation expired a moment ago; the next step says so.
                     return Card {
                         icon: Some(Icon::OpenInvitation),
-                        title: "Invite another computer".into(),
+                        title: words.pair_invitation_title().into(),
                         help: None,
                         body: None,
-                        actions: vec![close("Close").into_any_element()],
+                        actions: vec![close(words.pair_close()).into_any_element()],
                         extra: None,
                     };
                 };
@@ -219,7 +222,7 @@ impl PairingSheet {
                             .into(),
                         TextButton::new(
                             "reveal",
-                            Theme::get(cx).platform.reveal_label(),
+                            Theme::get(cx).platform.reveal_label(words),
                             ButtonKind::Ghost,
                         )
                         .on_click({
@@ -229,73 +232,62 @@ impl PairingSheet {
                         cx,
                     ),
                     None => file_row(
-                        "Not saved yet".into(),
-                        TextButton::new("save", "Save…", ButtonKind::Secondary)
+                        words.pair_file_unsaved().into(),
+                        TextButton::new("save", words.pair_save(), ButtonKind::Secondary)
                             .on_click(act(|pairing, cx| pairing.save(cx))),
                         cx,
                     ),
                 };
                 Card {
                     icon: Some(Icon::OpenInvitation),
-                    title: "Invite another computer".into(),
-                    help: Some(
-                        "Send the file to the other person, then read them these digits. Keep VniLink open."
-                            .into(),
-                    ),
+                    title: words.pair_invitation_title().into(),
+                    help: Some(words.pair_invitation_help().into()),
                     body: Some(
                         div()
                             .flex()
                             .flex_col()
                             .gap(space::S4)
                             .child(file)
-                            .child(shown_code(
-                                "This computer's code",
-                                &invitation.check,
-                                cx,
-                            ))
+                            .child(shown_code(&invitation.check, cx))
                             .child(time_left(invitation.remaining(SystemTime::now()), cx))
                             .into_any_element(),
                     ),
-                    actions: vec![close("Close").into_any_element()],
+                    actions: vec![close(words.pair_close()).into_any_element()],
                     extra: None,
                 }
             }
             Step::Approving { tries_left, .. } => Card {
                 icon: Some(Icon::Computers),
-                title: "Approve the computer asking?".into(),
-                help: Some(
-                    "A computer opened your invitation. Type the six digits shown on it; approve only if they match."
-                        .into(),
-                ),
+                title: words.pair_approve_title().into(),
+                help: Some(words.pair_approve_help().into()),
                 body: Some(
                     div()
                         .flex()
                         .flex_col()
                         .gap(space::S2)
-                        .child(self.code_input("Code shown on the other computer", busy, cx))
+                        .child(self.code_input(words.pair_code_input(), busy, cx))
                         .when_some(tries_left, |body, tries| {
                             body.child(
                                 div()
                                     .text_size(text::SMALL)
                                     .text_color(Theme::get(cx).colors.text_muted)
-                                    .child(match tries {
-                                        1 => "1 try left, then the invitation closes".to_owned(),
-                                        tries => {
-                                            format!("{tries} tries left, then the invitation closes")
-                                        }
-                                    }),
+                                    .child(words.pair_tries(tries)),
                             )
                         })
                         .into_any_element(),
                 ),
                 actions: vec![
-                    TextButton::new("reject", "Reject", ButtonKind::Danger)
+                    TextButton::new("reject", words.pair_reject(), ButtonKind::Danger)
                         .disabled(busy)
                         .on_click(act(|pairing, cx| pairing.reject(cx)))
                         .into_any_element(),
                     TextButton::new(
                         "approve",
-                        if busy { "Approving…" } else { "Approve" },
+                        if busy {
+                            words.pair_approving()
+                        } else {
+                            words.pair_approve()
+                        },
                         ButtonKind::Primary,
                     )
                     .disabled(busy || !complete)
@@ -306,20 +298,21 @@ impl PairingSheet {
             },
             Step::Opened { file } => Card {
                 icon: Some(Icon::OpenInvitation),
-                title: "Enter their code".into(),
-                help: Some(
-                    format!("Ask the person who made {file} for the six digits on their screen.")
-                        .into(),
-                ),
+                title: words.pair_enter_title().into(),
+                help: Some(words.pair_enter_help(file.as_ref()).into()),
                 body: Some(
-                    self.code_input("Code shown on the other computer", busy, cx)
+                    self.code_input(words.pair_code_input(), busy, cx)
                         .into_any_element(),
                 ),
                 actions: vec![
-                    close("Cancel").into_any_element(),
+                    close(words.pair_cancel()).into_any_element(),
                     TextButton::new(
                         "pair",
-                        if busy { "Pairing…" } else { "Pair" },
+                        if busy {
+                            words.pair_pairing()
+                        } else {
+                            words.pair_submit()
+                        },
                         ButtonKind::Primary,
                     )
                     .disabled(busy || !complete)
@@ -330,50 +323,44 @@ impl PairingSheet {
             },
             Step::Confirming { check, .. } => {
                 let turned_away = pairing.problem() == Some(Problem::TurnedAway);
-                let mut actions = vec![close("Close").into_any_element()];
+                let mut actions = vec![close(words.pair_close()).into_any_element()];
                 if turned_away {
                     actions.push(
-                        TextButton::new("retry", "Try again", ButtonKind::Primary)
+                        TextButton::new("retry", words.pair_retry(), ButtonKind::Primary)
                             .on_click(act(|pairing, cx| pairing.retry(cx)))
                             .into_any_element(),
                     );
                 }
                 Card {
                     icon: Some(Icon::Computers),
-                    title: "Confirm on the other computer".into(),
-                    help: Some(
-                        "Read these digits to the other person so they can approve this computer."
-                            .into(),
-                    ),
+                    title: words.pair_confirm_title().into(),
+                    help: Some(words.pair_confirm_help().into()),
                     body: Some(match &check {
                         Some(check) => div()
                             .flex()
                             .flex_col()
                             .gap(space::S3)
-                            .child(shown_code("This computer's code", check, cx))
+                            .child(shown_code(check, cx))
                             .when(!turned_away, |body| {
-                                body.child(waiting("Waiting for them to approve this computer…", cx))
+                                body.child(waiting(words.pair_waiting(), cx))
                             })
                             .into_any_element(),
                         None if turned_away => div().into_any_element(),
-                        None => waiting("Connecting to the other computer…", cx).into_any_element(),
+                        None => waiting(words.pair_connecting(), cx).into_any_element(),
                     }),
                     actions,
                     extra: None,
                 }
             }
             Step::Paired { with } => {
-                let name = Engine::global(cx).read(cx).name_of(&with);
+                let name = Engine::global(cx).read(cx).name_of(&with, cx);
                 Card {
                     icon: Some(Icon::Check),
-                    title: format!("{name} is paired").into(),
-                    help: Some(
-                        "It can use only what Access & Security shares, and asks before each use."
-                            .into(),
-                    ),
+                    title: words.pair_paired(name.as_ref()).into(),
+                    help: Some(words.pair_paired_help().into()),
                     body: None,
                     actions: vec![
-                        TextButton::new("done", "Done", ButtonKind::Primary)
+                        TextButton::new("done", words.pair_done(), ButtonKind::Primary)
                             .on_click(act(|pairing, cx| pairing.hide(cx)))
                             .into_any_element(),
                     ],
@@ -383,23 +370,21 @@ impl PairingSheet {
             Step::Ended(why) => Card {
                 icon: Some(Icon::Warning),
                 title: match why {
-                    Ended::Expired => "Invitation expired",
-                    Ended::Closed => "Invitation closed",
+                    Ended::Expired => words.pair_expired(),
+                    Ended::Closed => words.pair_closed(),
                 }
                 .into(),
                 help: Some(
                     match why {
-                        Ended::Expired => "Its time ran out before the other computer was approved.",
-                        Ended::Closed => {
-                            "Too many wrong digits were typed, so it no longer lets a computer ask."
-                        }
+                        Ended::Expired => words.pair_expired_help(),
+                        Ended::Closed => words.pair_closed_help(),
                     }
                     .into(),
                 ),
                 body: None,
                 actions: vec![
-                    close("Close").into_any_element(),
-                    TextButton::new("again", "New invitation", ButtonKind::Primary)
+                    close(words.pair_close()).into_any_element(),
+                    TextButton::new("again", words.pair_new_invitation(), ButtonKind::Primary)
                         .on_click(act(|pairing, cx| pairing.invite(cx)))
                         .into_any_element(),
                 ],
@@ -409,7 +394,7 @@ impl PairingSheet {
     }
 
     /// Six boxes the person types the other computer's code into.
-    fn code_input(&self, label: &'static str, busy: bool, cx: &App) -> impl IntoElement {
+    fn code_input(&self, label: String, busy: bool, cx: &App) -> impl IntoElement {
         let theme = Theme::get(cx);
         let colors = &theme.colors;
         let code = self.code.read(cx);
@@ -556,7 +541,7 @@ impl Render for PairingSheet {
                                         .text_size(text::SMALL)
                                         .line_height(gpui_kit::relative(1.5))
                                         .text_color(colors.waiting)
-                                        .child(problem.message()),
+                                        .child(problem.message(messages(cx))),
                                 )
                                 .children(extra),
                         )
@@ -592,7 +577,7 @@ fn file_row(name: SharedString, action: TextButton, cx: &App) -> impl IntoElemen
 }
 
 /// Six digits for the person to read out, in two groups of three.
-fn shown_code(label: &'static str, check: &str, cx: &App) -> impl IntoElement {
+fn shown_code(check: &str, cx: &App) -> impl IntoElement {
     let theme = Theme::get(cx);
     let colors = &theme.colors;
     let spoken: String = check
@@ -603,7 +588,7 @@ fn shown_code(label: &'static str, check: &str, cx: &App) -> impl IntoElement {
     div()
         .id("shown-code")
         .role(Role::Label)
-        .aria_label(SharedString::from(format!("{label}: {spoken}")))
+        .aria_label(messages(cx).pair_spoken_code(spoken))
         .flex()
         .justify_center()
         .gap(space::S1H)
@@ -653,12 +638,16 @@ fn time_left(remaining: Duration, cx: &App) -> impl IntoElement {
             div()
                 .text_size(text::LABEL)
                 .text_color(colors.text_muted)
-                .child(format!("{}:{:02} left", seconds / 60, seconds % 60)),
+                .child(messages(cx).pair_time_left(format!(
+                    "{}:{:02}",
+                    seconds / 60,
+                    seconds % 60
+                ))),
         )
 }
 
 /// A line saying what the sheet waits for.
-fn waiting(what: &'static str, cx: &App) -> impl IntoElement {
+fn waiting(what: String, cx: &App) -> impl IntoElement {
     div()
         .id("waiting")
         .role(Role::Status)
@@ -675,4 +664,43 @@ fn accept_connections(cx: &mut App) {
             settings.update(|settings| settings.general.accept_connections = true, cx)
         })
         .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{computers::Sample, platform::Platform, theme::Scheme};
+    use gpui_kit::TestAppContext;
+
+    #[gpui::test]
+    fn the_translated_spoken_code_keeps_its_leading_zeroes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            cx.set_global(crate::language::polish_fixture());
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(Pairing::new);
+            pairing.update(cx, |pairing, _| {
+                pairing.shown = true;
+                pairing.step = Step::Confirming {
+                    with: "laptop".into(),
+                    check: Some("004281".into()),
+                };
+            });
+            Pairing::set_global(pairing, cx);
+        });
+        let (_, cx) = cx.add_window_view(PairingSheet::new);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().expect("a pairing tree"));
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["label"] == "\u{2068}0 0 4 2 8 1\u{2069} — kod tego komputera"
+            }),
+            "the label reads all six digits in order"
+        );
+    }
 }

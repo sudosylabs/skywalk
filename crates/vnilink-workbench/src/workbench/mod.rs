@@ -218,6 +218,7 @@ mod tests {
     #[gpui::test]
     fn close_tab_closes_the_remote_tab_and_returns_to_home(cx: &mut TestAppContext) {
         cx.update(|cx| {
+            crate::language::english(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             crate::settings::Settings::set_for_test(cx);
             cx.bind_keys([KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT))]);
@@ -274,6 +275,7 @@ mod tests {
         let path = folder.path().join("settings.json");
         cx.update(|cx| {
             gpui_kit::init(cx);
+            crate::language::english(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             let settings = cx.new(|_| Settings::load(path.clone()));
             Settings::set_global(settings, cx);
@@ -336,6 +338,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let engine = cx.update(|cx| {
+            crate::language::english(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             crate::settings::Settings::set_for_test(cx);
             let engine = cx.new(|_| Engine::sample(Sample::List));

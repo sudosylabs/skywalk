@@ -124,33 +124,19 @@ pub enum Problem {
 }
 
 impl Problem {
-    pub fn message(self) -> &'static str {
+    fn message(self, words: &crate::language::Messages) -> String {
         match self {
-            Self::NotHosting => "To invite another computer, this one must accept connections.",
-            Self::WrongDigits => "Those digits do not match. Check them with the other person.",
-            Self::Rejected => {
-                "You turned that computer away. It can ask again while this invitation lasts."
-            }
-            Self::StoppedWaiting => {
-                "The other computer stopped waiting. It asks again while this invitation lasts."
-            }
-            Self::TurnedAway => {
-                "The other computer did not let this one in. Check it accepts connections and that the digits were typed there, then try again."
-            }
-            Self::NotSaved => "The invitation could not be saved. Choose another place.",
-            Self::FileTooLarge | Self::NotAnInvitation => {
-                "That file is not a VniLink invitation. Choose the .vnl file the other computer saved."
-            }
-            Self::FileExpired => {
-                "That invitation has expired. Ask the other person to make a new one."
-            }
-            Self::OwnInvitation => {
-                "That invitation is this computer's own. Open it on the other computer."
-            }
-            Self::AlreadyUsed => {
-                "That invitation was already used. Ask the other person to make a new one."
-            }
-            Self::Failed => "Pairing failed. Try again.",
+            Self::NotHosting => words.pair_error_not_hosting(),
+            Self::WrongDigits => words.pair_error_wrong_digits(),
+            Self::Rejected => words.pair_error_rejected(),
+            Self::StoppedWaiting => words.pair_error_stopped_waiting(),
+            Self::TurnedAway => words.pair_error_turned_away(),
+            Self::NotSaved => words.pair_error_not_saved(),
+            Self::FileTooLarge | Self::NotAnInvitation => words.pair_error_invalid_file(),
+            Self::FileExpired => words.pair_error_file_expired(),
+            Self::OwnInvitation => words.pair_error_own_invitation(),
+            Self::AlreadyUsed => words.pair_error_already_used(),
+            Self::Failed => words.pair_error_failed(),
         }
     }
 }
@@ -397,7 +383,10 @@ impl Pairing {
             return;
         };
         let bytes = invitation.bytes.clone();
-        let name = file_name(Engine::global(cx).read(cx).this_computer());
+        let name = file_name(
+            Engine::global(cx).read(cx).this_computer(),
+            &crate::language::messages(cx).pair_file_default(),
+        );
         let folder = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_default();
@@ -444,7 +433,7 @@ impl Pairing {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(crate::language::messages(cx).pair_file_open().into()),
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -777,7 +766,12 @@ impl Pairing {
 }
 
 /// The name an invitation is suggested to be saved by: this computer's, as the other sees it.
-fn file_name(this_computer: &str) -> String {
+fn file_name(this_computer: &str, fallback: &str) -> String {
+    let this_computer = if this_computer.trim().is_empty() {
+        fallback
+    } else {
+        this_computer
+    };
     let name: String = this_computer
         .chars()
         .map(|c| {
@@ -789,11 +783,6 @@ fn file_name(this_computer: &str) -> String {
         })
         .collect();
     let name = name.trim();
-    let name = if name.is_empty() {
-        "VniLink invitation"
-    } else {
-        name
-    };
     format!("{name}.{}", vnilink::PAIRING_FILE_EXTENSION)
 }
 
@@ -1019,8 +1008,14 @@ mod tests {
 
     #[test]
     fn an_invitation_is_saved_by_this_computers_name() {
-        assert_eq!(file_name("Studio Mac"), "Studio Mac.vnl");
-        assert_eq!(file_name("a/b:c"), "a-b-c.vnl");
-        assert_eq!(file_name("  "), "VniLink invitation.vnl");
+        assert_eq!(
+            file_name("Studio Mac", "VniLink invitation"),
+            "Studio Mac.vnl"
+        );
+        assert_eq!(file_name("a/b:c", "VniLink invitation"), "a-b-c.vnl");
+        assert_eq!(
+            file_name("  ", "VniLink invitation"),
+            "VniLink invitation.vnl"
+        );
     }
 }

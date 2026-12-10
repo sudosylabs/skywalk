@@ -11,6 +11,7 @@
 //! because `TaskDialogIndirect` is missing from the default common controls.
 
 fn main() {
+    build_messages();
     let product = concat!(env!("CARGO_MANIFEST_DIR"), "/../../product.json");
     println!("cargo:rerun-if-changed={product}");
     let product: serde_json::Value =
@@ -32,6 +33,23 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_manifest();
     }
+}
+
+/// Generates typed accessors and embeds the catalogs in the workbench executable.
+fn build_messages() {
+    use fluent_typed::{BuildOptions, FtlOutputOptions, LintLevel};
+
+    let out = std::env::var("OUT_DIR").expect("Cargo provides the build output directory");
+    let options = BuildOptions::default()
+        .with_output_file_path(&format!("{out}/messages.rs"))
+        .with_ftl_output(FtlOutputOptions::single_file(&format!(
+            "{out}/messages.ftl"
+        )))
+        .with_prefix("")
+        .with_langneg()
+        .with_lint_level(LintLevel::Deny)
+        .without_format();
+    fluent_typed::try_build_from_locales_folder(options).expect("workbench catalogs are valid");
 }
 
 /// Links the manifest into the program with the target's own tools: MSVC's linker embeds it

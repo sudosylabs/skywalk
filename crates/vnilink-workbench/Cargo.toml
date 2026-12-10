@@ -13,10 +13,12 @@ path = "src/main.rs"
 
 [dependencies]
 dirs = "=5.0.1"
+fluent-typed = { version = "=0.10.1", features = ["langneg"] }
 futures = "=0.3.34"
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
+sys-locale = "=0.3.2"
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 vnilink = { path = "../vnilink" }
 vnilink-app = { path = "../vnilink-app" }
@@ -29,6 +31,7 @@ objc2-service-management = { version = "=0.3.2", default-features = false, featu
 windows-registry = "=0.6.1"
 
 [build-dependencies]
+fluent-typed = { version = "=0.10.1", features = ["build"] }
 serde_json = "=1.0.151"
 
 [dev-dependencies]

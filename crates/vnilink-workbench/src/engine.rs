@@ -788,7 +788,7 @@ impl Engine {
                 endpoint_id,
                 ..
             } => {
-                let from = self.name_of(&endpoint_id);
+                let from = self.name_of(&endpoint_id, cx);
                 cx.emit(EngineEvent::AdmissionRequested {
                     request: request_id,
                     from,
@@ -865,14 +865,14 @@ impl Engine {
     }
 
     /// The name a paired computer is shown by, from the last snapshot.
-    pub fn name_of(&self, endpoint_id: &str) -> SharedString {
+    pub fn name_of(&self, endpoint_id: &str, cx: &App) -> SharedString {
         match &self.devices {
             Devices::Ready(devices) => devices
                 .iter()
                 .find(|device| device.id.as_ref() == endpoint_id)
                 .map(|device| device.name.clone())
-                .unwrap_or_else(|| unnamed(endpoint_id)),
-            Devices::Loading | Devices::Unavailable(_) => unnamed(endpoint_id),
+                .unwrap_or_else(|| unnamed(endpoint_id, cx)),
+            Devices::Loading | Devices::Unavailable(_) => unnamed(endpoint_id, cx),
         }
     }
 
@@ -907,7 +907,7 @@ impl Engine {
                         .pet_name
                         .or(device.hostname)
                         .map(SharedString::from)
-                        .unwrap_or_else(|| unnamed(&device.endpoint_id)),
+                        .unwrap_or_else(|| unnamed(&device.endpoint_id, cx)),
                     os: system_name(device.os).into(),
                     presence: Presence::of(device.presence, awaiting),
                     screen: Screen::None,
@@ -920,7 +920,7 @@ impl Engine {
                 .iter()
                 .find(|device| device.id.as_ref() == peer)
                 .map(|device| device.name.clone())
-                .unwrap_or_else(|| unnamed(peer))
+                .unwrap_or_else(|| unnamed(peer, cx))
         });
         self.devices = Devices::Ready(devices);
         self.hosting = reading.hosting;
@@ -1128,9 +1128,9 @@ fn read(core: &vnilink::Core) -> Result<Reading, vnilink::Error> {
 }
 
 /// The name of a computer that has not said its own: the start of its id.
-fn unnamed(endpoint_id: &str) -> SharedString {
+fn unnamed(endpoint_id: &str, cx: &App) -> SharedString {
     let short: String = endpoint_id.chars().take(8).collect();
-    format!("Computer {short}").into()
+    crate::language::messages(cx).device_unnamed(short).into()
 }
 
 #[cfg(test)]
@@ -1232,6 +1232,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let engine = cx.new(|_| Engine::sample(Sample::Empty));
+        cx.update(crate::language::english);
         engine.update(cx, |engine, cx| {
             engine.awaiting_approval.insert("c0ffee00aa".into());
             engine.publish(
@@ -1265,11 +1266,11 @@ mod tests {
                 vec![
                     "Build box (Linux): Connected".to_owned(),
                     "studio (Linux): Waiting to be allowed".to_owned(),
-                    "Computer d00dd00d (Linux): Connected".to_owned(),
+                    "Computer \u{2068}d00dd00d\u{2069} (Linux): Connected".to_owned(),
                 ],
                 "Atelier".into(),
                 true,
-                Some("Computer d00dd00d".into()),
+                Some("Computer \u{2068}d00dd00d\u{2069}".into()),
             ),
             "a chosen name wins over the hostname, a computer with neither is named by its id, \
              and the computer using this one is named as its card is"

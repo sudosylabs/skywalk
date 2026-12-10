@@ -106,11 +106,15 @@ impl DevicesPage {
             })
             .when(pair, |head| {
                 head.action(
-                    TextButton::new("pair", "Pair a computer", ButtonKind::Secondary)
-                        .disabled(unavailable)
-                        .on_click(|_, _, cx| {
-                            Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))
-                        }),
+                    TextButton::new(
+                        "pair",
+                        crate::language::messages(cx).pair_title(),
+                        ButtonKind::Secondary,
+                    )
+                    .disabled(unavailable)
+                    .on_click(|_, _, cx| {
+                        Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))
+                    }),
                 )
             })
     }
@@ -267,17 +271,18 @@ impl DevicesPage {
         } else {
             colors.text_faint
         };
-        let (icon, title, help, primary, secondary): (Icon, &str, SharedString, Option<&str>, Option<&str>) = match state {
+        let words = crate::language::messages(cx);
+        let (icon, title, help, primary, secondary) = match state {
             Message::Empty => (
                 Icon::Devices,
-                "Bring your computers together",
-                "Pair this computer with another to see it here. One of them makes an invitation; the other opens it.".into(),
-                Some("Invite another computer"),
-                Some("Open an invitation…"),
+                SharedString::from(words.pair_empty_title()),
+                words.pair_empty_help().into(),
+                Some(SharedString::from(words.pair_invitation_title())),
+                Some(SharedString::from(words.pair_open())),
             ),
             Message::Unavailable(reason) => (
                 Icon::Warning,
-                "Devices unavailable",
+                "Devices unavailable".into(),
                 match reason {
                     Unavailable::Locked => "VniLink keeps its key in your keychain, which is locked. Unlock it, then restart VniLink.",
                     Unavailable::Unreadable => "This computer's VniLink data was found but cannot be read. Restart VniLink to try again.",
@@ -285,11 +290,11 @@ impl DevicesPage {
                 }
                 .into(),
                 None,
-                Some("Restart VniLink"),
+                Some("Restart VniLink".into()),
             ),
             Message::NoneOnline(count) => (
                 Icon::Computers,
-                "No computers online",
+                "No computers online".into(),
                 match count {
                     1 => "Your paired computer is offline. It may be asleep, off, or not running VniLink.".into(),
                     _ => SharedString::from(format!(
@@ -297,7 +302,7 @@ impl DevicesPage {
                     )),
                 },
                 None,
-                Some("Show all"),
+                Some("Show all".into()),
             ),
         };
         let page = cx.entity().downgrade();
@@ -549,6 +554,7 @@ mod tests {
     #[gpui::test]
     fn a_computer_opens_in_one_tab_even_when_another_has_its_name(cx: &mut TestAppContext) {
         cx.update(|cx| {
+            crate::language::english(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             crate::settings::Settings::set_for_test(cx);
             let engine = cx.new(|_| Engine::sample(Sample::List));

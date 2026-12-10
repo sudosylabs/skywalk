@@ -85,7 +85,7 @@ impl Global for WindowSetup {}
 pub fn init(follows_theme: bool, cx: &mut App) {
     cx.set_global(WindowSetup { follows_theme });
     cx.bind_keys(key_bindings(Platform::CURRENT));
-    cx.set_menus(menus());
+    cx.set_menus(menus(crate::language::messages(cx)));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -121,7 +121,7 @@ fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
 }
 
 /// The menu bar. macOS shows it; elsewhere the window's own controls stand in.
-fn menus() -> Vec<Menu> {
+fn menus(words: &crate::language::Messages) -> Vec<Menu> {
     vec![
         Menu {
             name: "VniLink".into(),
@@ -141,8 +141,8 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
-                MenuItem::action("Pair a Computer…", PairComputer),
-                MenuItem::action("Open Invitation…", OpenInvitation),
+                MenuItem::action(words.pair_menu_start(), PairComputer),
+                MenuItem::action(words.pair_menu_open(), OpenInvitation),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
             ],
@@ -343,6 +343,20 @@ mod tests {
         assert_eq!(invitation_path("https://example.com/a.vnl"), None);
         assert_eq!(invitation_path("https://example.com/a.vnl.txt"), None);
         assert_eq!(invitation_path("file:///Users/Shared/notes.txt"), None);
+    }
+
+    #[test]
+    fn the_translated_file_menu_invokes_the_pairing_actions() {
+        let menus = menus(&crate::language::polish_fixture());
+        let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+        for (label, expected) in [
+            ("Sparuj komputer…", &PairComputer as &dyn gpui_kit::Action),
+            ("Otwórz zaproszenie…", &OpenInvitation),
+        ] {
+            assert!(file.items.iter().any(|item| matches!(item,
+                MenuItem::Action { name, action, .. } if name.as_ref() == label && action.partial_eq(expected)
+            )));
+        }
     }
 
     #[test]

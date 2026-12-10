@@ -52,6 +52,12 @@ One signed `.vnl` file introduces two computers. Iroh carries the authenticated 
 - A job is bound to a Files service and generation (`service_jobs::JobOwner`). A job whose service is gone is orphaned, and `Core::files_service_resume_orphans` adopts and resumes it once the host confirms and the rebinding is saved.
 - Bytes move over the `vnilink/files/1` connection (`transfer::FILES_ALPN`), one stream per file, in `SEGMENT_LEN` BLAKE3 segments, each sent raw or as zstd blocks by what its first block gives (`transfer::codec`; the hash covers the file's bytes); a mismatched segment is fetched once more, then the job fails. A served file must match the scan's id, size and modification time (`jobs::open_served_file`), and `ServeGate` bounds concurrent serving. `transfer::window::Window` paces the receiver.
 
+## Workbench language
+
+The workbench selects a bundled language from the system preferences at startup, with English as the fallback. Each feature owns its English messages in `crates/vnilink-workbench/locales/en/`. To ship another language, add the corresponding Fluent messages under `locales/<language>/`. The build embeds them and generates Rust accessors for the message arguments.
+
+Pairing uses these messages for the sheet, accessible labels, file actions, menus and command search. The view passes the remaining attempt count as a number so the catalog can choose the plural form. It passes the code as text so the six digits retain their order and leading zeroes. Pairing errors and command targets retain their typed identities across languages.
+
 ## Local diagnostics
 
 - The workbench applies its saved log preferences before opening the engine. `diagnostics::follow_log_settings` follows committed changes for the lifetime of the app. In `vnilink-log`, the application level controls workbench events in the log file and flight recorder. The engine filter controls engine output, with additional engine debug records kept for diagnostics while engine logging is on. A valid `VNILINK_LOG` takes precedence over both preferences.
