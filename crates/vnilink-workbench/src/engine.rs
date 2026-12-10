@@ -866,6 +866,7 @@ impl Engine {
             | CoreEvent::DeviceRevoked { .. }
             | CoreEvent::DeviceUnpaired { .. }
             | CoreEvent::PeerRenamed { .. }
+            | CoreEvent::RouteChanged { .. }
             | CoreEvent::SessionChanged { .. }
             | CoreEvent::HostedServiceChanged { .. } => self.refresh(cx),
             _ => {}
@@ -917,6 +918,7 @@ impl Engine {
                         .map(SharedString::from)
                         .unwrap_or_else(|| unnamed(&device.endpoint_id, cx)),
                     system: System::of(device.os),
+                    route: device.route,
                     presence: Presence::of(device.presence, awaiting),
                     screen: Screen::None,
                     id: device.endpoint_id.into(),

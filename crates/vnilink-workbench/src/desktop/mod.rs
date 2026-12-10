@@ -884,6 +884,7 @@ mod tests {
             id: host.endpoint_id().into(),
             name: "Test computer".into(),
             system: None,
+            route: None,
             presence: Presence::Connected,
             screen: Screen::None,
         };

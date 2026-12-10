@@ -105,6 +105,11 @@ fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
         KeyBinding::new(settings, OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(sheet::KEY_CONTEXT)),
         KeyBinding::new("enter", Submit, Some(sheet::KEY_CONTEXT)),
+        KeyBinding::new(
+            "escape",
+            crate::home::settings::DismissRelaySheet,
+            Some(crate::home::settings::RELAY_SHEET_KEY_CONTEXT),
+        ),
     ];
     if mac {
         bindings.extend([

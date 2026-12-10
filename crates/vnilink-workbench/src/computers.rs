@@ -10,7 +10,7 @@
 //! the engine's snapshot; [`Sample`] makes the design canvas's, for reviewing each state.
 
 use gpui_kit::SharedString;
-use vnilink::{DevicePresence, OperatingSystem};
+use vnilink::{DevicePresence, OperatingSystem, Route};
 
 use crate::{icons::Icon, ui::Tone};
 
@@ -101,6 +101,8 @@ pub struct Device {
     /// version.
     pub system: Option<System>,
     pub presence: Presence,
+    /// How the live link to it is routed, while there is one.
+    pub route: Option<Route>,
     pub screen: Screen,
 }
 
@@ -192,6 +194,12 @@ impl Sample {
             id: name.to_lowercase().replace(' ', "-").into(),
             name: name.to_owned().into(),
             system: Some(system),
+            // On one computer the samples reach each other directly; the Linux one is relayed.
+            route: (presence == Presence::Connected).then_some(if system == System::Linux {
+                Route::Relay
+            } else {
+                Route::Direct
+            }),
             presence,
             screen,
         };

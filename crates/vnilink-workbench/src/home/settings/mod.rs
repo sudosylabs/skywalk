@@ -27,7 +27,10 @@ use vnilink::{
 };
 use vnilink_app::OsPermission;
 
-pub use self::{media::MediaKind, page::SettingsPage};
+pub use self::{
+    media::MediaKind,
+    page::{DismissRelaySheet, RELAY_SHEET_KEY_CONTEXT, SettingsPage},
+};
 use super::pages::PageId;
 use crate::{
     engine::{Kept, Relay, RelayToken, Secret},
@@ -127,10 +130,14 @@ pub enum RowKind {
     /// The shell paired computers get, among those this computer has. The choice is a
     /// setting the engine is asked for.
     Shell,
-    /// The relays the engine keeps, each with a button that removes it.
+    /// Whether computers meet through Iroh's public relays or the person's own, as the engine
+    /// keeps the relays.
+    RelayMode,
+    /// The person's own relays, with what adds and removes one; not shown while the public
+    /// relays are used.
     Relays,
-    /// A field that adds a relay to [`RowKind::Relays`].
-    AddRelay,
+    /// How each computer connected now is reached.
+    Routes,
     /// A button that does something now, such as exporting diagnostics.
     Command {
         label: Label,
@@ -180,8 +187,9 @@ impl RowKind {
                 | Self::KeptField { .. }
                 | Self::Shell
                 | Self::Media(_)
+                | Self::RelayMode
                 | Self::Relays
-                | Self::AddRelay
+                | Self::Routes
         )
     }
 
@@ -396,18 +404,25 @@ pub fn page(id: PageId) -> Option<Page> {
         PageId::General => general(),
         PageId::Connection => Page {
             description: None,
-            sections: vec![Section::new(
-                Some(Messages::settings_relay_servers),
-                Some(Messages::settings_relay_servers_help),
-                vec![
-                    Row::other(Messages::settings_relays, None, RowKind::Relays),
-                    Row::other(
-                        Messages::settings_add_a_relay,
-                        Some(Messages::settings_add_relay_help),
-                        RowKind::AddRelay,
-                    ),
-                ],
-            )],
+            sections: vec![
+                Section::new(
+                    Some(Messages::settings_relays),
+                    Some(Messages::settings_relays_help),
+                    vec![
+                        Row::other(Messages::settings_connect_through, None, RowKind::RelayMode),
+                        Row::other(Messages::settings_relay_list, None, RowKind::Relays),
+                    ],
+                ),
+                Section::new(
+                    Some(Messages::settings_connected_now),
+                    Some(Messages::settings_connected_now_help),
+                    vec![Row::other(
+                        Messages::settings_connected_now,
+                        None,
+                        RowKind::Routes,
+                    )],
+                ),
+            ],
         },
         PageId::Access => access(),
         PageId::RemoteDesktop => remote_desktop(),

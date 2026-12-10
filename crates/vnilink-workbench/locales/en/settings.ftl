@@ -1,10 +1,40 @@
 ## Settings pages, options and navigation
 
-settings-relay-servers = Relay servers
-settings-relay-servers-help = Your computers meet through a relay when they can’t reach each other directly. With none listed, VniLink’s public relays are used.
 settings-relays = Relays
+settings-relays-help = Computers connect directly when they can, and through a relay when they can’t.
+settings-connect-through = Connect through
+settings-public-relays = Public relays
+settings-public-relays-help = Uses Iroh’s public relays, operated by n0.computer. Relayed traffic is rate-limited; direct connections bypass these limits.
+settings-relay-documentation = Read Iroh’s relay documentation
+settings-own-relays = Your own relays
+settings-own-relays-help = Up to eight relays. Iroh’s public relays aren’t used.
+settings-relay-list = Your relays
+# $count (Number) - How many relays are listed, of the eight there can be.
+settings-relay-count = { $count } of 8
 settings-add-a-relay = Add a relay
-settings-add-relay-help = Up to eight. Use HTTPS, or HTTP for a loopback address. A relay you run may also need its token.
+settings-remove-relay = Remove relay
+settings-token-saved = Token saved
+settings-add-relay-help = A relay you run yourself, reachable by every computer you pair with.
+settings-relay-address = Address
+settings-relay-address-help = HTTPS, or HTTP for a loopback address.
+settings-relay-token = Token
+settings-relay-token-placeholder = Optional
+settings-relay-token-help = Only if the relay asks for one. A saved token is never shown again.
+settings-cancel = Cancel
+settings-add-relay = Add Relay
+settings-use-public-relays-title = Use Iroh’s public relays?
+# $count (Number) - How many relays the person listed.
+settings-use-public-relays-detail = { $count ->
+    [one] Your relay and its token are removed.
+   *[other] Your { $count } relays and their tokens are removed.
+    }
+settings-use-public-relays = Use Public Relays
+settings-connected-now = Connected now
+settings-connected-now-help = How each connected computer reaches this one. A direct connection is faster and never passes through a relay.
+settings-route-direct = Direct
+settings-route-relay = Through a relay
+settings-route-unknown = Connected
+settings-none-connected = No computer is connected now.
 settings-terminal-page-help = What paired computers get when they open a terminal on this computer.
 settings-shell = Shell
 settings-shell-help = Paired computers can’t choose another. A change waits until no terminal is open here.
@@ -147,22 +177,16 @@ settings-everything = Everything
 
 ## Settings
 
-settings-control-relay-token = Relay token
-settings-control-token-placeholder = Token (optional)
 settings-control-start-at-sign-in-failed = This computer did not let VniLink change when it starts.
 settings-control-choose-folder = Choose
 settings-control-unsupported = Not available on this computer
-settings-control-add = Add
 settings-control-sharing-unavailable = This computer’s installation could not be opened, so what it shares can’t be shown.
 settings-control-settings-unavailable = This computer’s installation could not be opened, so these settings can’t be shown.
 settings-control-reading-sharing = Reading what this computer shares…
 settings-control-reading-settings = Reading this computer’s settings…
 settings-control-allow-login-item = VniLink starts at sign-in once you allow it in System Settings, under General › Login Items.
 settings-control-install-to-start = Only VniLink installed as an application can start when you sign in.
-settings-control-restart-relays = Restart VniLink to use the changed relays.
-settings-control-public-relays = VniLink’s public relays
-settings-control-uses-token = Uses a token
-settings-control-remove = Remove
+settings-control-restart-relays = Relay changes take effect the next time VniLink starts.
 settings-control-allowed = Allowed
 settings-control-not-allowed = Not allowed
 settings-control-open-system-settings = Open System Settings

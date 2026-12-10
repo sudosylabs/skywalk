@@ -180,6 +180,7 @@ pub struct IconButton {
     id: ElementId,
     icon: Icon,
     label: SharedString,
+    disabled: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -189,8 +190,14 @@ impl IconButton {
             id: id.into(),
             icon,
             label: label.into(),
+            disabled: false,
             on_click: None,
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn on_click(
@@ -208,8 +215,14 @@ impl RenderOnce for IconButton {
         let colors = &theme.colors;
         let focused = theme.focus_ring(colors.window);
         let on_click = self.on_click;
+        let glyph = if self.disabled && theme.is_high_contrast() {
+            colors.disabled
+        } else {
+            colors.text_muted
+        };
         Button::new(self.id)
             .accessibility_label(self.label)
+            .disabled(self.disabled)
             .flex()
             .flex_none()
             .items_center()
@@ -217,9 +230,14 @@ impl RenderOnce for IconButton {
             .size(size::ICON_BUTTON)
             .rounded(theme.radius.md)
             .text_color(colors.text_muted)
-            .hover(|style| style.bg(colors.hover).text_color(colors.text))
+            .when(self.disabled && !theme.is_high_contrast(), |button| {
+                button.opacity(0.45)
+            })
+            .when(!self.disabled, |button| {
+                button.hover(|style| style.bg(colors.hover).text_color(colors.text))
+            })
             .focus_visible(|style| style.shadow(focused))
-            .child(self.icon.render(size::ICON_BUTTON_GLYPH, colors.text_muted))
+            .child(self.icon.render(size::ICON_BUTTON_GLYPH, glyph))
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
