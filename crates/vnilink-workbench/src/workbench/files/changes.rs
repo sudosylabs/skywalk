@@ -13,9 +13,10 @@
 //! the way every computer checks one before it is asked for, so the pane can say what is
 //! wrong with it.
 //!
-//! Taking items away moves them to their computer's Trash (the Recycle Bin on Windows)
-//! without asking, since they can be put back from there; a place with no Trash asks before
-//! deleting instead. Deleting for good always asks, with Cancel first. A change the drive
+//! Taking items away moves them to their computer's Trash (the Recycle Bin on Windows).
+//! This computer's items go without asking, since they can be put back from there; the other
+//! computer's items are asked about first, since only someone at it can put them back. A
+//! place with no Trash asks before deleting instead. Deleting for good always asks, with Cancel first. A change the drive
 //! can't prove acts on the item listed is refused, and the pane says where it can be done.
 //!
 //! An item's menu (a right click, Shift+F10 or the Menu key) offers what the selection can
@@ -85,13 +86,26 @@ impl Change {
     }
 }
 
-/// Why a deletion is asked about.
+/// Why taking items away is asked about first.
 #[derive(Clone, Copy, Debug)]
 enum Asking {
     /// Delete Permanently was chosen.
     Chosen,
     /// The items were to go to the Trash, but where they are has none.
     NoBin(Bin),
+    /// The items go to the other computer's Trash, where only someone at it can put them
+    /// back.
+    ThereBin(Bin),
+}
+
+impl Asking {
+    /// What is done once the question is answered yes.
+    fn removal(self) -> Removal {
+        match self {
+            Self::ThereBin(_) => Removal::Trash,
+            Self::Chosen | Self::NoBin(_) => Removal::Delete,
+        }
+    }
 }
 
 /// Where an item menu was asked for.
@@ -350,13 +364,18 @@ impl FilesTab {
         if entries.is_empty() {
             return;
         }
-        match removal {
-            Removal::Trash => self.remove(side, entries, Removal::Trash, window, cx),
-            Removal::Delete => self.ask_to_delete(side, entries, Asking::Chosen, window, cx),
+        match (removal, side) {
+            (Removal::Trash, Side::Here) => self.remove(side, entries, removal, window, cx),
+            (Removal::Trash, Side::There) => {
+                let bin = self.bin(side);
+                self.ask_to_remove(side, entries, Asking::ThereBin(bin), window, cx)
+            }
+            (Removal::Delete, _) => self.ask_to_remove(side, entries, Asking::Chosen, window, cx),
         }
     }
 
-    fn ask_to_delete(
+    /// Asks before taking `entries` away, and takes them away on yes.
+    fn ask_to_remove(
         &mut self,
         side: Side,
         entries: Vec<Entry>,
@@ -384,13 +403,28 @@ impl FilesTab {
                 },
                 words.files_no_bin_detail(computer.as_ref()),
             ),
+            Asking::ThereBin(bin) => (
+                match entries.as_slice() {
+                    [entry] => words.files_bin_there_one(
+                        entry.name.as_ref(),
+                        bin.key(),
+                        computer.as_ref(),
+                    ),
+                    _ => words.files_bin_there_many(entries.len(), bin.key(), computer.as_ref()),
+                },
+                words.files_bin_there_detail(computer.as_ref(), entries.len()),
+            ),
         };
-        // Cancel comes first, so Return doesn't delete.
+        let (level, confirm) = match asking {
+            Asking::ThereBin(bin) => (PromptLevel::Warning, words.files_move_to_bin(bin.key())),
+            Asking::Chosen | Asking::NoBin(_) => (PromptLevel::Critical, words.files_delete()),
+        };
+        // Cancel comes first, so Return doesn't take anything away.
         let answer = window.prompt(
-            PromptLevel::Critical,
+            level,
             &title,
             Some(&detail),
-            &[words.files_cancel().as_str(), words.files_delete().as_str()],
+            &[words.files_cancel().as_str(), confirm.as_str()],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -398,7 +432,7 @@ impl FilesTab {
                 return;
             }
             this.update_in(cx, |this, window, cx| {
-                this.remove(side, entries, Removal::Delete, window, cx)
+                this.remove(side, entries, asking.removal(), window, cx)
             })
             .ok();
         })
@@ -435,7 +469,7 @@ impl FilesTab {
                 this.reload(side, cx);
                 if !no_bin.is_empty() {
                     let entries = no_bin.into_iter().map(|(entry, _)| entry).collect();
-                    this.ask_to_delete(side, entries, Asking::NoBin(bin), window, cx);
+                    this.ask_to_remove(side, entries, Asking::NoBin(bin), window, cx);
                 }
             })
             .ok();

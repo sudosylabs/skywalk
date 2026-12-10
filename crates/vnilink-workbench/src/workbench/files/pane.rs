@@ -1425,6 +1425,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_other_computers_items_go_to_its_trash_only_after_asking(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::Still, cx);
+        let before = rows(&tab, Side::There, cx);
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.pane_mut(Side::There).selected = ["notes.md".into()].into_iter().collect();
+                tab.remove_selection(Side::There, Removal::Trash, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(rows(&tab, Side::There, cx), before);
+    }
+
+    #[gpui_kit::test]
     async fn a_tab_without_running_transfers_closes_without_asking(cx: &mut TestAppContext) {
         let (tab, cx) = tab(Sample::Ended(crate::files::Ending::NotShared), cx);
         use crate::workbench::tabs::TabItem as _;

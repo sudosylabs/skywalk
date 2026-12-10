@@ -170,6 +170,18 @@ files-no-bin-many = { $count } items can’t be { $bin ->
     [recycle] moved to the Recycle Bin
    *[trash] moved to the Trash
     }. Delete them permanently?
+files-bin-there-one = Move “{ $name }” to the { $bin ->
+    [recycle] Recycle Bin
+   *[trash] Trash
+    } on { $computer }?
+files-bin-there-many = Move { $count } items to the { $bin ->
+    [recycle] Recycle Bin
+   *[trash] Trash
+    } on { $computer }?
+files-bin-there-detail = Only someone at { $computer } can put { $count ->
+    [one] it
+   *[other] them
+    } back.
 files-no-bin-detail = The place they’re in on { $computer } has nowhere to put them back from. Deleting can’t be undone.
 
 files-connecting = Opening { $name }…
