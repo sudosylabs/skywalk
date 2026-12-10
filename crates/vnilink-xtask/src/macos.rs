@@ -23,26 +23,73 @@ use crate::plist::{self, Value, dictionary};
 use crate::product::Product;
 use crate::{Error, relink, run};
 
-/// What VniLink asks for, as each permission prompt says it. Without a local network
-/// description macOS refuses that traffic without asking.
-const USAGE_DESCRIPTIONS: [(&str, &str); 4] = [
-    (
-        "NSCameraUsageDescription",
-        "Share your camera with computers you have paired and allowed.",
-    ),
-    (
-        "NSMicrophoneUsageDescription",
-        "Share your microphone with computers you have paired and allowed.",
-    ),
-    (
-        "NSAudioCaptureUsageDescription",
-        "Share this computer’s sound with computers you have paired and allowed.",
-    ),
-    (
-        "NSLocalNetworkUsageDescription",
-        "Connect directly to computers you have paired on this network.",
-    ),
+type UsageDescriptions = std::collections::BTreeMap<String, String>;
+
+const PERMISSION_KEYS: [&str; 4] = [
+    "NSCameraUsageDescription",
+    "NSMicrophoneUsageDescription",
+    "NSAudioCaptureUsageDescription",
+    "NSLocalNetworkUsageDescription",
 ];
+
+/// Reads the native permission text for each language bundled in the workbench.
+fn usage_descriptions(root: &Path, language: &str) -> Result<UsageDescriptions, Error> {
+    let path = root
+        .join("assets/apple/VniLink/locales")
+        .join(format!("{language}.json"));
+    let bytes = std::fs::read(&path).map_err(|error| Error::io(&path, error))?;
+    let messages: UsageDescriptions = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::io(&path, std::io::Error::other(error)))?;
+    if let Some(key) = messages
+        .keys()
+        .find(|key| !PERMISSION_KEYS.contains(&key.as_str()))
+    {
+        return Err(Error::io(
+            &path,
+            std::io::Error::other(format!("unknown permission key {key}")),
+        ));
+    }
+    for key in PERMISSION_KEYS {
+        if messages
+            .get(key)
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err(Error::io(
+                &path,
+                std::io::Error::other(format!("missing {key}")),
+            ));
+        }
+    }
+    Ok(messages)
+}
+
+fn write_localizations(root: &Path, resources: &Path) -> Result<(), Error> {
+    let locales = root.join("crates/vnilink-workbench/locales");
+    for entry in std::fs::read_dir(&locales).map_err(|error| Error::io(&locales, error))? {
+        let path = entry.map_err(|error| Error::io(&locales, error))?.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let language = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| Error::io(&path, std::io::Error::other("invalid locale name")))?;
+        let descriptions = usage_descriptions(root, language)?;
+        let strings = Value::Dictionary(
+            descriptions
+                .into_iter()
+                .map(|(key, value)| (key, value.into()))
+                .collect(),
+        );
+        let folder = resources.join(format!("{language}.lproj"));
+        create(&folder)?;
+        write(
+            &folder.join("InfoPlist.strings"),
+            &plist::document(&strings),
+        )?;
+    }
+    Ok(())
+}
 
 /// Notices under `assets/licenses` that concern only the Windows build's toolchain runtime.
 const WINDOWS_ONLY_NOTICES: [&str; 3] = [
@@ -146,10 +193,11 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     )?;
     write(
         &contents.join("Info.plist"),
-        &plist::document(&info(product, &identity)),
+        &plist::document(&info(product, &identity, &usage_descriptions(root, "en")?)),
     )?;
     write(&contents.join("PkgInfo"), "APPL????")?;
     compile_icon(root, product, &resources, &output)?;
+    write_localizations(root, &resources)?;
     copy_notices(root, &resources.join("licenses"))?;
     relink::copy_sources(root, &resources.join("relink/source"))?;
 
@@ -236,7 +284,7 @@ fn release_program(
     Ok(universal)
 }
 
-fn info(product: &Product, identity: &Identity) -> Value {
+fn info(product: &Product, identity: &Identity, descriptions: &UsageDescriptions) -> Value {
     let darwin = &product.platforms.darwin;
     let invitation = &product.invitation;
     let version = env!("CARGO_PKG_VERSION");
@@ -302,9 +350,9 @@ fn info(product: &Product, identity: &Identity) -> Value {
         ),
     ];
     entries.extend(
-        USAGE_DESCRIPTIONS
+        descriptions
             .iter()
-            .map(|(key, text)| (*key, (*text).into())),
+            .map(|(key, text)| (key.as_str(), text.as_str().into())),
     );
     Value::Dictionary(
         entries
@@ -503,6 +551,10 @@ fn remove(path: &Path) -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    fn english() -> UsageDescriptions {
+        usage_descriptions(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), "en").unwrap()
+    }
+
     fn product() -> Product {
         Product::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
     }
@@ -517,7 +569,11 @@ mod tests {
     #[test]
     fn the_application_claims_invitation_files_by_their_exported_type() {
         let product = product();
-        let info = info(&product, &Identity::of(&product, &Options::default()));
+        let info = info(
+            &product,
+            &Identity::of(&product, &Options::default()),
+            &english(),
+        );
         let Value::Array(documents) = entry(&info, "CFBundleDocumentTypes") else {
             panic!("no document types");
         };
@@ -542,7 +598,11 @@ mod tests {
     #[test]
     fn every_entitlement_has_its_usage_description() {
         let product = product();
-        let info = info(&product, &Identity::of(&product, &Options::default()));
+        let info = info(
+            &product,
+            &Identity::of(&product, &Options::default()),
+            &english(),
+        );
         let Value::Dictionary(entitlements) = entitlements() else {
             panic!("not a dictionary");
         };
@@ -559,6 +619,24 @@ mod tests {
             assert!(entitlements.iter().any(|(name, _)| name == entitlement));
             assert!(matches!(entry(&info, description), Value::String(_)));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bundled_languages_include_the_permission_prompts() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let resources =
+            std::env::temp_dir().join(format!("vnilink-locales-{}", std::process::id()));
+        write_localizations(&root, &resources).unwrap();
+        let output = Command::new("plutil")
+            .args(["-convert", "json", "-o", "-"])
+            .arg(resources.join("en.lproj/InfoPlist.strings"))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let installed: UsageDescriptions = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(installed, english());
+        remove(&resources).unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -587,7 +665,7 @@ mod tests {
             dev: true,
             ..Options::default()
         };
-        let info = info(&product, &Identity::of(&product, &dev));
+        let info = info(&product, &Identity::of(&product, &dev), &english());
         assert_eq!(
             entry(&info, "CFBundleIdentifier"),
             &Value::from("fr.sudosy.vnilink.workbench.dev")
