@@ -9,8 +9,9 @@
 //! right, and the transfers between them below.
 //!
 //! The tab owns a [`FilesSession`] for the other computer and a [`Pane`] for each side. A
-//! pane browses one folder at a time; it selects with the pointer and the keys the system's
-//! file manager uses, and deletes for good after asking. Copies go one way or the other:
+//! pane browses one folder at a time and selects with the pointer and the keys the system's
+//! file manager uses; [`changes`] renames, makes folders and takes items away, to the Trash
+//! or for good after asking. Copies go one way or the other:
 //! the Copy button sends the selection into the other pane's folder, a drag from one pane
 //! drops into the other pane's folder or onto a folder in it, and files dragged in from the
 //! system's file manager drop onto the other computer's pane. While a drag is over a pane it
@@ -20,6 +21,7 @@
 //! stay on the list until Clear Finished; a stopped one resumes when asked, or when the
 //! service opens again.
 
+mod changes;
 mod pane;
 mod transfers;
 
@@ -44,7 +46,7 @@ use crate::{
     icons::Icon,
     platform::Platform,
     theme::{Theme, space},
-    ui::{FieldEvent, Tone},
+    ui::{FieldEvent, Menu, Tone, Trigger},
     workbench::tabs::{TabItem, TabService},
 };
 
@@ -111,6 +113,10 @@ pub enum Sample {
     ToHere,
     /// Four files dragged in from the system's file manager.
     FromSystem,
+    /// A new folder here, its name being given.
+    Naming,
+    /// The menu of a file here.
+    Menu,
     /// The other computer's files aren't shown, for this reason.
     Ended(Ending),
 }
@@ -122,6 +128,8 @@ impl Sample {
             "to-there" => Self::ToThere,
             "to-here" => Self::ToHere,
             "from-system" => Self::FromSystem,
+            "naming" => Self::Naming,
+            "menu" => Self::Menu,
             other => Self::Ended(Ending::sample(other)?),
         })
     }
@@ -137,6 +145,9 @@ pub struct FilesTab {
     local_watch: Option<LocalWatch>,
     /// A sample reads no disk.
     sample: bool,
+    /// The menu of a pane's items, and what it is open for.
+    menu: Entity<Menu>,
+    menu_for: changes::MenuState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +179,12 @@ impl FilesTab {
         let session = cx.new(|_| FilesSession::sample(device.clone(), phase, jobs));
         let mut this = Self::with_session(device, session, true, window, cx);
         sample::fill(&mut this, sample);
+        // Once the tab is in its window.
+        cx.defer_in(window, move |this, window, cx| match sample {
+            Sample::Naming => this.start_rename(Side::Here, sample::NEW_FOLDER.into(), window, cx),
+            Sample::Menu => this.start_menu_sample(window, cx),
+            _ => {}
+        });
         this
     }
 
@@ -205,6 +222,17 @@ impl FilesTab {
                 }
             }));
         }
+        let menu_for = changes::MenuState::default();
+        let menu = cx.new(|cx| {
+            let state = menu_for.clone();
+            Menu::new(
+                "files-item-menu",
+                crate::language::messages(cx).files_actions(),
+                Trigger::Context,
+                move |cx| changes::menu_entries(&state, cx),
+                cx,
+            )
+        });
         Self {
             device,
             session,
@@ -212,6 +240,8 @@ impl FilesTab {
             drop: None,
             local_watch: None,
             sample,
+            menu,
+            menu_for,
             _subscriptions: subscriptions,
         }
     }
@@ -326,6 +356,7 @@ impl FilesTab {
         pane.selected.clear();
         pane.anchor = None;
         pane.problem = None;
+        pane.renaming = None;
         pane.contents = Contents::Reading;
         pane.scroll = UniformListScrollHandle::new();
         self.watch(side, &at, cx);
@@ -590,98 +621,6 @@ impl FilesTab {
             cx.notify();
         }
     }
-
-    /// Asks, then deletes a side's selection for good.
-    fn delete_selection(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.pane(side);
-        let (Some(disk), Some(at)) = (self.disk(side, cx), pane.at.clone()) else {
-            return;
-        };
-        let entries: Vec<Entry> = pane
-            .listing()
-            .map(|listing| {
-                listing
-                    .entries
-                    .iter()
-                    .filter(|entry| pane.selected.contains(&entry.name))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        if entries.is_empty() {
-            return;
-        }
-        let words = crate::language::messages(cx);
-        let computer = self.computer(side, cx);
-        let title = match entries.as_slice() {
-            [entry] => words.files_delete_one(entry.name.as_ref(), computer.as_ref()),
-            _ => words.files_delete_many(entries.len(), computer.as_ref()),
-        };
-        let detail = match entries.iter().any(Entry::is_folder) {
-            true => words.files_delete_folder_detail(),
-            false => words.files_delete_detail(),
-        };
-        // Cancel comes first, so Return doesn't delete.
-        let answer = window.prompt(
-            PromptLevel::Critical,
-            &title,
-            Some(&detail),
-            &[words.files_cancel().as_str(), words.files_delete().as_str()],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if answer.await.ok() != Some(1) {
-                return;
-            }
-            let deleted = cx
-                .background_spawn(async move {
-                    entries.into_iter().find_map(|entry| {
-                        disk.delete(&at, &entry).err().map(|error| (entry, error))
-                    })
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                if let Some((entry, error)) = deleted {
-                    tracing::info!(%error, ?side, "an item was not deleted");
-                    let problem = this.deletion_problem(side, &entry, &error, cx);
-                    this.pane_mut(side).problem = Some(problem);
-                }
-                this.reload(side, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn deletion_problem(
-        &self,
-        side: Side,
-        entry: &Entry,
-        error: &FfiError,
-        cx: &App,
-    ) -> pane::Problem {
-        let words = crate::language::messages(cx);
-        let name = entry.name.as_ref();
-        match (error, entry.is_folder(), side) {
-            (FfiError::UnprovenEntry, true, Side::There) => pane::Problem::Text(
-                words
-                    .files_unproven_folder_remote(name, self.device.name.as_ref())
-                    .into(),
-            ),
-            (FfiError::UnprovenEntry, true, Side::Here) => pane::Problem::Text(
-                match Platform::CURRENT {
-                    Platform::MacOs => words.files_unproven_folder_finder(name),
-                    Platform::Windows => words.files_unproven_folder_explorer(name),
-                    Platform::Linux => words.files_unproven_folder_local(name),
-                }
-                .into(),
-            ),
-            (FfiError::UnprovenEntry, false, _) => {
-                pane::Problem::Stale(words.files_unproven(name).into())
-            }
-            _ => pane::Problem::Text(words.files_delete_failed(name).into()),
-        }
-    }
 }
 
 impl Focusable for FilesTab {
@@ -768,6 +707,17 @@ impl Render for FilesTab {
             .when(!jobs.is_empty(), |tab| {
                 tab.child(self.render_transfers(&jobs, cx))
             })
+            .child(self.menu.clone())
+    }
+}
+
+impl FilesTab {
+    /// Opens the menu of a file in this computer's pane, about where a right click on it
+    /// would.
+    fn start_menu_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = gpui_kit::point(gpui_kit::px(250.), gpui_kit::px(232.));
+        let pointed = changes::Pointed::Item("colour-notes.pdf".into(), at);
+        self.open_menu(Side::Here, pointed, window, cx);
     }
 }
 
@@ -847,6 +797,8 @@ mod sample {
         }
     }
 
+    pub(super) const NEW_FOLDER: &str = "untitled folder";
+
     fn incoming() -> Location {
         Location::root(1)
             .child("Users")
@@ -915,6 +867,11 @@ mod sample {
             ],
             ..Listing::default()
         };
+        if sample == Sample::Naming {
+            here_listing
+                .entries
+                .push(entry(NEW_FOLDER, true, 0, at(0, 12, 0)));
+        }
         here_listing.sort();
         let mut there_listing = Listing {
             entries: vec![
@@ -954,7 +911,7 @@ mod sample {
             Sample::ToHere => {
                 tab.pane_mut(Side::There).selected = names(&["renders-final.mov", "brief.pdf"])
             }
-            Sample::FromSystem | Sample::Ended(_) => {}
+            Sample::FromSystem | Sample::Naming | Sample::Menu | Sample::Ended(_) => {}
         }
         tab.drop = match sample {
             Sample::ToThere => Some(DropTarget {
@@ -975,7 +932,7 @@ mod sample {
                 count: 4,
                 refused: false,
             }),
-            Sample::Still | Sample::Ended(_) => None,
+            Sample::Still | Sample::Naming | Sample::Menu | Sample::Ended(_) => None,
         };
     }
 }

@@ -25,7 +25,8 @@
 //!   colon: `live:details`, `live:more`, `live:confirm` or `live:notice`.
 //! - `--files <state>`: a Files tab on the first sample computer, without connecting: `still`,
 //!   `to-there` and `to-here` (a drag over the other pane), `from-system` (files dragged in
-//!   from the system's file manager), or why the other computer's files aren't shown, such as
+//!   from the system's file manager), `naming` (a new folder being named), `menu` (a file's
+//!   menu), or why the other computer's files aren't shown, such as
 //!   `not-shared`, `declined` or `lost`. Give a `--devices` sample with it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.

@@ -10,21 +10,28 @@
 //! The pane is a list box with several selections, one row per item: a click selects, the
 //! platform's secondary key adds or removes one, Shift selects a run; a double click or
 //! Return opens a folder. The arrow keys move, Backspace (or the secondary key with Up) goes
-//! to the enclosing folder, and Delete asks before deleting the selection for good.
+//! to the enclosing folder. F2 renames the item at the cursor, the secondary key with Shift
+//! and N makes a folder, and Delete (the secondary key with Backspace on a Mac) moves the
+//! selection to the Trash; with Shift (Option and the secondary key on a Mac) it deletes for
+//! good after asking. Shift+F10 or the Menu key opens the selection's menu, as a right click
+//! does.
 
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, base::Button, div, prelude::FluentBuilder as _, px,
-    uniform_list,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, Entity,
+    ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement,
+    Styled, Task, UniformListScrollHandle, Window, base::Button, canvas, div,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 
-use super::{DragGhost, DraggedItems, DropTarget, FilesTab};
+use super::{
+    DragGhost, DraggedItems, DropTarget, FilesTab,
+    changes::{Pointed, Renaming},
+};
 use crate::{
-    files::{Entry, Listing, Location, Phase, Side, entry_size, item_count, modified},
+    files::{Entry, Listing, Location, Phase, Removal, Side, entry_size, item_count, modified},
     icons::Icon,
     theme::{Theme, inset_ring, size, space, text},
     ui::{ButtonKind, IconButton, TextButton, TextField},
@@ -54,7 +61,7 @@ pub enum Problem {
 
 /// A row of the pane: an item of the folder, or one a transfer is bringing.
 #[derive(Clone)]
-enum Row {
+pub(super) enum Row {
     Item(Entry),
     Arriving {
         name: SharedString,
@@ -63,7 +70,7 @@ enum Row {
 }
 
 impl Row {
-    fn name(&self) -> &SharedString {
+    pub(super) fn name(&self) -> &SharedString {
         match self {
             Self::Item(entry) => &entry.name,
             Self::Arriving { name, .. } => name,
@@ -87,6 +94,10 @@ pub struct Pane {
     pub(super) scroll: UniformListScrollHandle,
     pub(super) problem: Option<Problem>,
     pub(super) reading: Option<Task<()>>,
+    /// The item whose name is being changed in its row.
+    pub(super) renaming: Option<Renaming>,
+    /// Where the cursor's row was last drawn, for a menu the keyboard opens.
+    pub(super) cursor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Pane {
@@ -117,6 +128,8 @@ impl Pane {
             scroll: UniformListScrollHandle::new(),
             problem: None,
             reading: None,
+            renaming: None,
+            cursor_bounds: Rc::default(),
         }
     }
 
@@ -155,7 +168,7 @@ impl Pane {
 
 impl FilesTab {
     /// The rows a side shows: the items its filter keeps, then those still arriving.
-    fn rows(&self, side: Side, cx: &App) -> Vec<Row> {
+    pub(super) fn rows(&self, side: Side, cx: &App) -> Vec<Row> {
         let pane = self.pane(side);
         let Some(listing) = pane.listing() else {
             return Vec::new();
@@ -198,10 +211,20 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.pane(side).focus, cx);
         let Row::Item(entry) = row else {
+            window.focus(&self.pane(side).focus, cx);
             return;
         };
+        // A click in the field naming the row stays in the field.
+        if self
+            .pane(side)
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.name == entry.name)
+        {
+            return;
+        }
+        window.focus(&self.pane(side).focus, cx);
         if event.click_count() >= 2 && entry.is_folder() {
             self.open(side, entry.name.clone(), cx);
             return;
@@ -234,7 +257,7 @@ impl FilesTab {
         cx.notify();
     }
 
-    fn open(&mut self, side: Side, folder: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, side: Side, folder: SharedString, cx: &mut Context<Self>) {
         if let Some(at) = self.pane(side).at.as_ref().map(|at| at.child(&folder)) {
             self.go(side, at, true, cx);
         }
@@ -248,8 +271,16 @@ impl FilesTab {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        // The field naming an item takes every key but Escape, which keeps the old name.
+        if self.pane(side).renaming.is_some() {
+            if keystroke.key == "escape" {
+                self.cancel_rename(side, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let secondary = keystroke.modifiers.secondary(cx);
-        let shift = keystroke.modifiers.shift;
+        let (shift, alt) = (keystroke.modifiers.shift, keystroke.modifiers.alt);
         let order: Vec<SharedString> = self
             .rows(side, cx)
             .iter()
@@ -290,9 +321,21 @@ impl FilesTab {
                 cx.notify();
             }
             "enter" => self.open_cursor(side, cx),
-            "backspace" if secondary => self.delete_selection(side, window, cx),
+            "backspace" if secondary && alt => {
+                self.remove_selection(side, Removal::Delete, window, cx)
+            }
+            "backspace" if secondary => self.remove_selection(side, Removal::Trash, window, cx),
             "backspace" => self.up(side, cx),
-            "delete" => self.delete_selection(side, window, cx),
+            "delete" if shift => self.remove_selection(side, Removal::Delete, window, cx),
+            "delete" => self.remove_selection(side, Removal::Trash, window, cx),
+            "f2" => {
+                if let Some(name) = self.pane(side).cursor.clone() {
+                    self.start_rename(side, name, window, cx);
+                }
+            }
+            "n" if secondary && shift => self.new_folder(side, window, cx),
+            "contextmenu" => self.open_menu(side, Pointed::Keyboard, window, cx),
+            "f10" if shift => self.open_menu(side, Pointed::Keyboard, window, cx),
             "a" if secondary => {
                 let pane = self.pane_mut(side);
                 pane.selected = order.into_iter().collect();
@@ -561,6 +604,17 @@ impl FilesTab {
                     .text_size(text::SMALL)
                     .children(crumbs),
             )
+            .child(
+                IconButton::new(
+                    SharedString::from(format!("new-folder-{side:?}")),
+                    Icon::NewFolder,
+                    words.files_new_folder(),
+                )
+                .disabled(pane.listing().is_none())
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.new_folder(side, window, cx)),
+                ),
+            )
             .child(pane.filter.clone())
             .into_any_element()
     }
@@ -623,6 +677,12 @@ impl FilesTab {
             .on_key_down(
                 cx.listener(move |this, event, window, cx| this.key(side, event, window, cx)),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    this.open_menu(side, Pointed::Empty(event.position), window, cx)
+                }),
+            )
             .flex_1()
             .min_h_0()
             .flex()
@@ -666,8 +726,15 @@ impl FilesTab {
             false => Icon::File,
         };
         let name = row.name().clone();
+        let renaming = pane
+            .renaming
+            .as_ref()
+            .filter(|renaming| renaming.name == name)
+            .map(|renaming| renaming.field.clone());
+        let at_cursor = pane.cursor.as_ref() == Some(&name);
         let mut element = div()
             .id(("row", index))
+            .relative()
             .role(gpui_kit::Role::ListBoxOption)
             .aria_label(SharedString::from(label))
             .aria_selected(selected)
@@ -704,7 +771,14 @@ impl FilesTab {
                             false => colors.text_muted,
                         },
                     ))
-                    .child(div().min_w_0().truncate().child(name.clone())),
+                    .child(match renaming.clone() {
+                        Some(field) => field.into_any_element(),
+                        None => div()
+                            .min_w_0()
+                            .truncate()
+                            .child(name.clone())
+                            .into_any_element(),
+                    }),
             )
             .child(
                 div()
@@ -731,7 +805,30 @@ impl FilesTab {
         element = element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.click_row(side, &row_value, event, window, cx)
         }));
-        if let (Row::Item(_), Some(at)) = (row, pane.at.clone()) {
+        if at_cursor {
+            let bounds = pane.cursor_bounds.clone();
+            element = element.child(
+                canvas(move |row, _, _| bounds.set(Some(row)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            );
+        }
+        if let Row::Item(_) = row {
+            let pointed = name.clone();
+            element = element.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    this.open_menu(
+                        side,
+                        Pointed::Item(pointed.clone(), event.position),
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }),
+            );
+        }
+        if let (Row::Item(_), Some(at), None) = (row, pane.at.clone(), &renaming) {
             let names: Vec<String> = match selected {
                 true => pane.selected.iter().map(ToString::to_string).collect(),
                 false => vec![name.to_string()],
@@ -1229,6 +1326,102 @@ mod tests {
         let refused = FilesTab::target(Side::Here, Some("Archive".into()), None, 2)
             .expect("a refusal is shown");
         assert!(refused.refused && refused.folder.is_none());
+    }
+
+    fn renaming(tab: &Entity<FilesTab>, cx: &mut VisualTestContext) -> Option<(String, String)> {
+        tab.read_with(cx, |tab, cx| {
+            tab.pane(Side::Here).renaming.as_ref().map(|renaming| {
+                let text = renaming.field.read(cx).text(cx);
+                (renaming.name.to_string(), text.to_string())
+            })
+        })
+    }
+
+    fn problem(tab: &Entity<FilesTab>, cx: &mut VisualTestContext) -> Option<String> {
+        tab.read_with(cx, |tab, _| match &tab.pane(Side::Here).problem {
+            Some(Problem::Text(text) | Problem::Stale(text)) => Some(text.to_string()),
+            None => None,
+        })
+    }
+
+    #[gpui_kit::test]
+    fn f2_names_the_item_in_its_row_and_escape_keeps_its_name(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::FromSystem, cx);
+        cx.update(|window, cx| {
+            let focus = tab.read(cx).pane(Side::Here).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("down down down f2");
+        assert_eq!(
+            renaming(&tab, cx),
+            Some(("colour-notes.pdf".into(), "colour-notes.pdf".into()))
+        );
+        // Backspace edits the name; it doesn't leave the folder.
+        cx.simulate_keystrokes("backspace backspace backspace backspace escape");
+        cx.run_until_parked();
+        assert_eq!(renaming(&tab, cx), None);
+        assert_eq!(selected(&tab, Side::Here, cx), ["colour-notes.pdf"]);
+        let at = tab.read_with(cx, |tab, _| tab.pane(Side::Here).at.clone().unwrap());
+        assert_eq!(at.name(), Some("Renders"));
+    }
+
+    #[gpui_kit::test]
+    fn a_name_no_computer_takes_is_refused_before_asking(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::FromSystem, cx);
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.start_rename(Side::Here, "readme.txt".into(), window, cx)
+            })
+        });
+        cx.simulate_keystrokes("backspace backspace backspace backspace");
+        cx.simulate_input("a/b");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(renaming(&tab, cx), None);
+        assert_eq!(
+            problem(&tab, cx).as_deref(),
+            Some("A name can’t contain “\u{2068}/\u{2069}”.")
+        );
+        // A name another item has is refused too.
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.start_rename(Side::Here, "cut-v3.xml".into(), window, cx)
+            })
+        });
+        cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
+        cx.simulate_input("4.xml");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            problem(&tab, cx).as_deref(),
+            Some("There’s already an item named “\u{2068}cut-v4.xml\u{2069}” here.")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_item_menu_renames_the_item_it_opened_on(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::FromSystem, cx);
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.open_menu(
+                    Side::Here,
+                    Pointed::Item("grade.cube".into(), gpui_kit::point(px(40.), px(80.))),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(selected(&tab, Side::Here, cx), ["grade.cube"]);
+        let menu = tab.read_with(cx, |tab, _| tab.menu.clone());
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        // Rename is first for a file.
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            renaming(&tab, cx).map(|(name, _)| name).as_deref(),
+            Some("grade.cube")
+        );
     }
 
     #[gpui_kit::test]

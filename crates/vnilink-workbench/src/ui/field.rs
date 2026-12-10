@@ -138,6 +138,11 @@ impl TextField {
         }
     }
 
+    /// Whether the keyboard is in the field.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
     /// Puts the keyboard in the field.
     pub fn focus(&self, window: &mut Window, cx: &mut gpui_kit::App) {
         self.input.update(cx, |input, cx| input.focus(window, cx));

@@ -279,14 +279,84 @@ impl Disk {
         })
     }
 
-    /// Deletes `entry` of `at` for good; a replaced item is refused.
-    pub fn delete(&self, at: &Location, entry: &Entry) -> Result<(), FfiError> {
-        let (root, path, name) = (at.root, at.path.clone(), entry.name.to_string());
+    /// Makes the folder `name` in `at`; a name already there is refused.
+    pub fn create_folder(&self, at: &Location, name: &str) -> Result<(), FfiError> {
+        let (root, path, name) = (at.root, at.path.clone(), name.to_owned());
         match self {
-            Self::Here(core) => core.delete_entry(root, path, name, Some(entry.token), false),
-            Self::There(service) => service.delete(root, path, name, Some(entry.token), false),
+            Self::Here(core) => core.create_dir(root, path, name),
+            Self::There(service) => service.mkdir(root, path, name),
         }
     }
+
+    /// Renames `entry` of `at` to `to`, in the same folder. A replaced item, and a name
+    /// already there, are refused.
+    pub fn rename(&self, at: &Location, entry: &Entry, to: &str) -> Result<(), FfiError> {
+        let (root, path, name) = (at.root, at.path.clone(), entry.name.to_string());
+        let (token, to) = (Some(entry.token), to.to_owned());
+        match self {
+            Self::Here(core) => core.rename_entry(root, path, name, token, to),
+            Self::There(service) => service.rename(root, path, name, token, to),
+        }
+    }
+
+    /// Takes `entry` of `at` away: to its computer's Trash with [`Removal::Trash`], where a
+    /// place with no Trash refuses as `Unsupported`, or for good. A replaced item is refused.
+    pub fn remove(&self, at: &Location, entry: &Entry, removal: Removal) -> Result<(), FfiError> {
+        let (root, path, name) = (at.root, at.path.clone(), entry.name.to_string());
+        let (token, trash) = (Some(entry.token), removal == Removal::Trash);
+        match self {
+            Self::Here(core) => core.delete_entry(root, path, name, token, trash),
+            Self::There(service) => service.delete(root, path, name, token, trash),
+        }
+    }
+}
+
+/// How an item is taken away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// To its computer's Trash, where it can be put back from.
+    Trash,
+    /// For good.
+    Delete,
+}
+
+/// Why a name can't be given to an item, before asking its computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameProblem {
+    Empty,
+    /// It has a character no computer takes in a name: `/`, `\`, `:` or nothing.
+    Character(char),
+    /// `.` and `..` name folders themselves.
+    Reserved,
+    TooLong,
+}
+
+/// The longest name, in bytes, every computer takes.
+const LONGEST_NAME: usize = 255;
+
+/// Checks a name as every computer would, so the pane can say what is wrong with it.
+pub fn name_problem(name: &str) -> Option<NameProblem> {
+    if name.is_empty() {
+        return Some(NameProblem::Empty);
+    }
+    if name == "." || name == ".." {
+        return Some(NameProblem::Reserved);
+    }
+    if name.len() > LONGEST_NAME {
+        return Some(NameProblem::TooLong);
+    }
+    name.chars()
+        .find(|c| matches!(c, '/' | '\\' | ':' | '\0'))
+        .map(NameProblem::Character)
+}
+
+/// `base`, or `base 2`, `base 3` and on: the first that no item of `taken` goes by.
+pub fn free_name<'a>(base: &str, taken: impl IntoIterator<Item = &'a str> + Clone) -> String {
+    let free = |name: &str| !taken.clone().into_iter().any(|known| known == name);
+    std::iter::once(base.to_owned())
+        .chain((2..).map(|number| format!("{base} {number}")))
+        .find(|name| free(name))
+        .unwrap_or_else(|| base.to_owned())
 }
 
 /// Where the connection to the other computer's files is.
@@ -994,6 +1064,25 @@ async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_name_is_checked_as_every_computer_checks_one() {
+        assert_eq!(name_problem(""), Some(NameProblem::Empty));
+        assert_eq!(name_problem(".."), Some(NameProblem::Reserved));
+        assert_eq!(name_problem("a:b"), Some(NameProblem::Character(':')));
+        assert_eq!(name_problem(&"x".repeat(256)), Some(NameProblem::TooLong));
+        assert_eq!(name_problem(".config"), None);
+    }
+
+    #[test]
+    fn a_new_folder_takes_the_first_free_name() {
+        let taken = ["untitled folder", "untitled folder 2", "notes"];
+        assert_eq!(
+            free_name("untitled folder", taken.iter().copied()),
+            "untitled folder 3"
+        );
+        assert_eq!(free_name("New folder", taken.iter().copied()), "New folder");
+    }
 
     #[test]
     fn a_location_knows_its_folders_and_parent() {

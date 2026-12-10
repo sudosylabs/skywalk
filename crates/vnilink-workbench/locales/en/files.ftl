@@ -111,10 +111,66 @@ files-delete = Delete
 files-cancel = Cancel
 files-delete-failed = “{ $name }” couldn’t be deleted.
 files-unproven = This drive can’t confirm “{ $name }” is still the item listed. Look again and retry.
-files-unproven-folder-finder = “{ $name }” can’t be deleted here: this drive can’t confirm what the folder holds. Delete it in Finder instead.
-files-unproven-folder-explorer = “{ $name }” can’t be deleted here: this drive can’t confirm what the folder holds. Delete it in File Explorer instead.
-files-unproven-folder-local = “{ $name }” can’t be deleted here: this drive can’t confirm what the folder holds. Delete it in your file manager instead.
-files-unproven-folder-remote = “{ $name }” can’t be deleted from here: this drive can’t confirm what the folder holds. Someone at { $computer } can delete it there.
+files-unproven-folder-finder = “{ $name }” can’t be { $action ->
+    [rename] renamed
+    [trash] moved to the Trash
+    [recycle] moved to the Recycle Bin
+   *[delete] deleted
+    } here: this drive can’t confirm what the folder holds. Use Finder instead.
+files-unproven-folder-explorer = “{ $name }” can’t be { $action ->
+    [rename] renamed
+    [trash] moved to the Trash
+    [recycle] moved to the Recycle Bin
+   *[delete] deleted
+    } here: this drive can’t confirm what the folder holds. Use File Explorer instead.
+files-unproven-folder-local = “{ $name }” can’t be { $action ->
+    [rename] renamed
+    [trash] moved to the Trash
+    [recycle] moved to the Recycle Bin
+   *[delete] deleted
+    } here: this drive can’t confirm what the folder holds. Use your file manager instead.
+files-unproven-folder-remote = “{ $name }” can’t be { $action ->
+    [rename] renamed
+    [trash] moved to the Trash
+    [recycle] moved to the Recycle Bin
+   *[delete] deleted
+    } from here: this drive can’t confirm what the folder holds. Someone at { $computer } can do it there.
+
+files-actions = Actions for the selected items
+files-open-item = Open
+files-rename = Rename
+files-rename-label = New name for “{ $name }”
+files-new-folder = New Folder
+files-untitled-folder = { $system ->
+    [macos] untitled folder
+    [windows] New folder
+   *[other] Untitled Folder
+    }
+files-move-to-bin = { $bin ->
+    [recycle] Move to Recycle Bin
+   *[trash] Move to Trash
+    }
+files-delete-permanently = Delete Permanently…
+files-name-empty = A name can’t be empty.
+files-name-character = A name can’t contain “{ $character }”.
+files-name-reserved = “{ $name }” can’t be used as a name.
+files-name-too-long = That name is too long.
+files-name-taken = There’s already an item named “{ $name }” here.
+files-rename-failed = “{ $name }” couldn’t be renamed.
+files-folder-failed = A folder couldn’t be made here.
+files-bin-failed = “{ $name }” couldn’t be { $bin ->
+    [recycle] moved to the Recycle Bin
+   *[trash] moved to the Trash
+    }.
+files-no-bin-one = “{ $name }” can’t be { $bin ->
+    [recycle] moved to the Recycle Bin
+   *[trash] moved to the Trash
+    }. Delete it permanently?
+files-no-bin-many = { $count } items can’t be { $bin ->
+    [recycle] moved to the Recycle Bin
+   *[trash] moved to the Trash
+    }. Delete them permanently?
+files-no-bin-detail = The place they’re in on { $computer } has nowhere to put them back from. Deleting can’t be undone.
 
 files-connecting = Opening { $name }…
 files-reconnecting = Reconnecting to { $name }…

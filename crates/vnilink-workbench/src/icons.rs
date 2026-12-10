@@ -54,6 +54,7 @@ pub enum Icon {
     File,
     Search,
     Download,
+    NewFolder,
 }
 
 macro_rules! icon_files {
@@ -113,6 +114,7 @@ icon_files! {
     File => "file.svg",
     Search => "magnifying-glass.svg",
     Download => "arrow-down.svg",
+    NewFolder => "folder-plus.svg",
 }
 
 const PREFIX: &str = "icons/";
