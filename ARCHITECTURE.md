@@ -51,6 +51,7 @@ One signed `.vnl` file introduces two computers. Iroh carries the authenticated 
 - All movement goes through jobs. `Core::start_job_driver` runs one worker per drivable job; transient failures retry up to `MAX_RETRIES` within `RETRY_WINDOW` and then interrupt the job; `load_jobs` makes in-flight jobs `Interrupted` on start. Jobs persist as per-job journals (`job_journal`).
 - A job is bound to a Files service and generation (`service_jobs::JobOwner`). A job whose service is gone is orphaned, and `Core::files_service_resume_orphans` adopts and resumes it once the host confirms and the rebinding is saved.
 - Bytes move over the `vnilink/files/1` connection (`transfer::FILES_ALPN`), one stream per file, in `SEGMENT_LEN` BLAKE3 segments, each sent raw or as zstd blocks by what its first block gives (`transfer::codec`; the hash covers the file's bytes); a mismatched segment is fetched once more, then the job fails. A served file must match the scan's id, size and modification time (`jobs::open_served_file`), and `ServeGate` bounds concurrent serving. `transfer::window::Window` paces the receiver.
+- The workbench's Files tab (`crates/vnilink-workbench/src/workbench/files`) opens one Files service per tab and calls `resume_orphans` when it opens, so a transfer the last service left resumes. This computer's side reads the local disk through the core, never `std::fs`. Files dropped from the system's file manager are copied only after `VnilinkCore::locate` places them in a shared root; anything outside it is refused with a message.
 
 ## Workbench language
 

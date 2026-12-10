@@ -23,6 +23,10 @@
 //!   `host-ended`, `host-permission` or `lost` (see `desktop::Phase::sample`). Give a
 //!   `--devices` sample with it. A live tab can show a part that waits for a person after a
 //!   colon: `live:details`, `live:more`, `live:confirm` or `live:notice`.
+//! - `--files <state>`: a Files tab on the first sample computer, without connecting: `still`,
+//!   `to-there` and `to-here` (a drag over the other pane), `from-system` (files dragged in
+//!   from the system's file manager), or why the other computer's files aren't shown, such as
+//!   `not-shared`, `declined` or `lost`. Give a `--devices` sample with it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.
 //! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
@@ -56,13 +60,14 @@ use vnilink_workbench::{
     platform::Platform,
     settings::Settings,
     theme::{Scheme, Theme},
-    workbench::{Workbench, remote::RemoteTab, tabs},
+    workbench::{Workbench, files, remote::RemoteTab, tabs},
 };
 
 struct Options {
     sample: Option<Sample>,
     pairing: Option<pairing::Sample>,
     remote: Option<(Phase, Option<String>)>,
+    files: Option<files::Sample>,
     /// An invitation named on the command line, as a file association does.
     invitation: Option<String>,
     page: PageId,
@@ -78,6 +83,7 @@ impl Options {
             pairing: None,
             invitation: None,
             remote: None,
+            files: None,
             page: PageId::Devices,
             scheme: None,
             user_data: None,
@@ -113,6 +119,13 @@ impl Options {
                     let phase =
                         Phase::sample(name).ok_or_else(|| words.startup_unknown_state(name))?;
                     options.remote = Some((phase, part));
+                }
+                "--files" => {
+                    let name = value()?;
+                    options.files = Some(
+                        files::Sample::parse(&name)
+                            .ok_or_else(|| words.startup_unknown_state(&name))?,
+                    );
                 }
                 "--page" => {
                     let name = value()?;
@@ -181,6 +194,27 @@ fn open_remote_sample(
     }
 }
 
+/// Opens a Files tab on the first sample computer, in `sample`'s state.
+fn open_files_sample(
+    workbench: &Entity<Workbench>,
+    sample: files::Sample,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let device = match Engine::global(cx).read(cx).devices() {
+        Devices::Ready(list) => list.first().cloned(),
+        _ => None,
+    };
+    let Some(device) = device else {
+        eprintln!("{}", language::messages(cx).startup_remote_sample());
+        return;
+    };
+    let tabs = workbench.read(cx).tabs().clone();
+    tabs::open_new(&tabs, window, cx, |window, cx| {
+        files::FilesTab::sample(device, sample, window, cx)
+    });
+}
+
 fn main() {
     vnilink_log::install();
     // A release built with `dev-channel` (`cargo xtask bundle --dev`) keeps a development
@@ -245,12 +279,15 @@ fn main() {
         });
         cx.set_global(Theme::new(scheme, platform));
         app::init(options.scheme.is_none(), cx);
-        let remote = options.remote.clone();
+        let (remote, files_sample) = (options.remote.clone(), options.files);
         app::open_window(
             options.page,
             move |workbench, window, cx| {
                 if let Some((phase, part)) = remote {
                     open_remote_sample(workbench, phase, part, window, cx);
+                }
+                if let Some(sample) = files_sample {
+                    open_files_sample(workbench, sample, window, cx);
                 }
             },
             cx,

@@ -9,4 +9,4 @@ startup-unknown-scheme = No scheme is called { $other }
 startup-invalid-seconds = { $seconds } is not a number of seconds
 startup-unknown-option = Unknown option { $other }
 startup-settings-folder = This system has no folder for VniLink's settings
-startup-remote-sample = --remote needs a --devices sample that lists computers
+startup-remote-sample = --remote and --files need a --devices sample that lists computers

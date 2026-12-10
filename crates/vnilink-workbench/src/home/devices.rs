@@ -9,13 +9,14 @@
 //! their screen, and the states before there are any to show. It shows what the
 //! [`Engine`] publishes.
 
-use std::{f32::consts::PI, time::Duration};
+use std::{cell::RefCell, collections::HashMap, f32::consts::PI, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Context, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Svg, WeakEntity, Window, base::Button, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, rgb,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Svg, WeakEntity, Window, base::Button, canvas, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, relative, rgb,
 };
 
 use super::PanelHeader;
@@ -25,7 +26,10 @@ use crate::{
     icons::Icon,
     pairing::Pairing,
     theme::{Theme, inset_ring, motion, size, space, text},
-    ui::{ButtonKind, Segmented, TextButton, presence_dot, vertical_divider},
+    ui::{
+        ButtonKind, Menu, MenuEntry, MenuItem, Segmented, TextButton, Trigger, presence_dot,
+        vertical_divider,
+    },
     workbench::tabs::TabService,
 };
 
@@ -41,6 +45,12 @@ pub struct DevicesPage {
     filter: Filter,
     selected: Option<SharedString>,
     focus: FocusHandle,
+    /// The menu a card opens on a right click, Shift+F10 or the Menu key, and the computer it
+    /// is open for.
+    card_menu: Entity<Menu>,
+    menu_for: Rc<RefCell<Option<Device>>>,
+    /// Where each card was last drawn, so a menu opened from the keyboard opens at its card.
+    card_bounds: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     _engine: Subscription,
 }
 
@@ -55,14 +65,51 @@ impl DevicesPage {
             }
             cx.notify();
         });
+        let menu_for: Rc<RefCell<Option<Device>>> = Rc::default();
+        let card_menu = cx.new(|cx| {
+            let (menu_for, tabs) = (menu_for.clone(), tabs.clone());
+            Menu::new(
+                "device-card-menu",
+                crate::language::messages(cx).devices_devices(),
+                Trigger::Context,
+                move |cx| card_entries(menu_for.borrow().clone(), &tabs, cx),
+                cx,
+            )
+        });
         Self {
             engine,
             tabs,
             filter: Filter::All,
             selected,
             focus: cx.focus_handle(),
+            card_menu,
+            menu_for,
+            card_bounds: Rc::default(),
             _engine: subscription,
         }
+    }
+
+    /// Opens a card's menu: at the pointer, or at the card's corner from the keyboard.
+    fn open_card_menu(
+        &mut self,
+        device: &Device,
+        at: Option<gpui_kit::Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(device.id.clone());
+        self.menu_for.replace(Some(device.clone()));
+        let by_key = at.is_none();
+        let at = at.unwrap_or_else(|| {
+            self.card_bounds
+                .borrow()
+                .get(&device.id)
+                .map(|bounds| bounds.bottom_left() - gpui_kit::point(px(0.), px(48.)))
+                .unwrap_or_default()
+        });
+        self.card_menu
+            .update(cx, |menu, cx| menu.open_at(at, by_key, window, cx));
+        cx.notify();
     }
 
     fn open(&mut self, device: &Device, window: &mut Window, cx: &mut Context<Self>) {
@@ -148,6 +195,10 @@ impl DevicesPage {
         focused.extend(theme.focus_ring(colors.panel));
         let entity = cx.entity().downgrade();
         let opened = device.clone();
+        let (pointed, keyed) = (entity.clone(), entity.clone());
+        let (pointed_device, keyed_device) = (device.clone(), device.clone());
+        let bounds = self.card_bounds.clone();
+        let id = device.id.clone();
         Button::new(("device", index))
             .accessibility_label(SharedString::from(
                 crate::language::messages(cx).devices_card_label(
@@ -172,6 +223,37 @@ impl DevicesPage {
                     .update(cx, |page, cx| page.open(&opened, window, cx))
                     .ok();
             })
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                pointed
+                    .update(cx, |page, cx| {
+                        page.open_card_menu(&pointed_device, Some(event.position), window, cx)
+                    })
+                    .ok();
+                cx.stop_propagation();
+            })
+            .on_key_down(move |event, window, cx| {
+                let keystroke = &event.keystroke;
+                let menu_key = keystroke.key == "contextmenu"
+                    || (keystroke.key == "f10" && keystroke.modifiers.shift);
+                if menu_key {
+                    keyed
+                        .update(cx, |page, cx| {
+                            page.open_card_menu(&keyed_device, None, window, cx)
+                        })
+                        .ok();
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                canvas(
+                    move |card, _, _| {
+                        bounds.borrow_mut().insert(id.clone(), card);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(screen(device, &theme, cx))
             .child(
                 div()
@@ -655,12 +737,37 @@ impl Render for DevicesPage {
             .size_full()
             .child(self.header(&devices, cx))
             .child(body)
+            .child(self.card_menu.clone())
     }
+}
+
+/// A card's menu: what can be opened on its computer.
+fn card_entries(device: Option<Device>, tabs: &WeakEntity<TabService>, cx: &App) -> Vec<MenuEntry> {
+    let Some(device) = device else {
+        return Vec::new();
+    };
+    let words = crate::language::messages(cx);
+    let (desktop, files) = (device.clone(), device);
+    let (desktop_tabs, files_tabs) = (tabs.clone(), tabs.clone());
+    vec![
+        MenuItem::new(words.devices_open_desktop(), move |window, cx| {
+            if let Some(tabs) = desktop_tabs.upgrade() {
+                crate::workbench::remote::show(&tabs, desktop.clone(), window, cx);
+            }
+        })
+        .into_entry(),
+        MenuItem::new(words.files_open(), move |window, cx| {
+            if let Some(tabs) = files_tabs.upgrade() {
+                crate::workbench::files::show(&tabs, files.clone(), window, cx);
+            }
+        })
+        .into_entry(),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::{computers::Sample, platform::Platform, theme::Scheme};
@@ -721,5 +828,45 @@ mod tests {
                 format!("{0} {1} *{0}", first.name, second.name),
             ]
         );
+    }
+
+    #[gpui::test]
+    fn a_card_menu_opens_from_the_keyboard_and_opens_the_computers_files(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+        });
+        let tabs = cx.new(|_| TabService::new());
+        let weak = tabs.downgrade();
+        let (page, cx) = cx.add_window_view(|_, cx| DevicesPage::new(weak, cx));
+        let first = sample()[0].clone();
+        page.update_in(cx, |page, window, cx| {
+            page.open_card_menu(&first, None, window, cx)
+        });
+        cx.run_until_parked();
+        let menu = page.read_with(cx, |page, _| page.card_menu.clone());
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        // Open Desktop is highlighted first; Open Files is next.
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let opened = cx.update(|_, cx| {
+            tabs.read(cx)
+                .tabs()
+                .iter()
+                .map(|tab| {
+                    let kind = match tab.view().downcast::<crate::workbench::files::FilesTab>() {
+                        Ok(_) => "files",
+                        Err(_) => "desktop",
+                    };
+                    format!("{kind}: {}", tab.label(cx))
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(opened, [format!("files: {}", first.name)]);
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
     }
 }

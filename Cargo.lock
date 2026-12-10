@@ -10783,6 +10783,7 @@ dependencies = [
  "fluent-typed",
  "futures",
  "gpui-kit",
+ "jiff 1.1.0",
  "objc2-service-management",
  "serde",
  "serde_json",

@@ -1,0 +1,1241 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! One side of the Files tab: a folder's items, what is selected in them, and where it is.
+//!
+//! The pane is a list box with several selections, one row per item: a click selects, the
+//! platform's secondary key adds or removes one, Shift selects a run; a double click or
+//! Return opens a folder. The arrow keys move, Backspace (or the secondary key with Up) goes
+//! to the enclosing folder, and Delete asks before deleting the selection for good.
+
+use std::collections::BTreeSet;
+
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task,
+    UniformListScrollHandle, Window, base::Button, div, prelude::FluentBuilder as _, px,
+    uniform_list,
+};
+
+use super::{DragGhost, DraggedItems, DropTarget, FilesTab};
+use crate::{
+    files::{Entry, Listing, Location, Phase, Side, entry_size, item_count, modified},
+    icons::Icon,
+    theme::{Theme, inset_ring, size, space, text},
+    ui::{ButtonKind, IconButton, TextButton, TextField},
+};
+
+const ROW: gpui_kit::Pixels = px(30.);
+const MODIFIED: gpui_kit::Pixels = px(120.);
+const SIZE: gpui_kit::Pixels = px(70.);
+const FILTER: gpui_kit::Pixels = px(150.);
+
+/// What the pane shows of its folder.
+pub enum Contents {
+    /// Nothing to read yet: the other computer's service isn't open.
+    Waiting,
+    Reading,
+    Ready(Listing),
+    Failed,
+}
+
+/// Something that went wrong in the pane, shown at its foot until the folder changes.
+#[derive(Clone, Debug)]
+pub enum Problem {
+    Text(SharedString),
+    /// The listing is out of date: Refresh reads it again.
+    Stale(SharedString),
+}
+
+/// A row of the pane: an item of the folder, or one a transfer is bringing.
+#[derive(Clone)]
+enum Row {
+    Item(Entry),
+    Arriving {
+        name: SharedString,
+        status: SharedString,
+    },
+}
+
+impl Row {
+    fn name(&self) -> &SharedString {
+        match self {
+            Self::Item(entry) => &entry.name,
+            Self::Arriving { name, .. } => name,
+        }
+    }
+}
+
+pub struct Pane {
+    pub(super) side: Side,
+    pub(super) focus: FocusHandle,
+    pub(super) places: Option<crate::files::Places>,
+    pub(super) at: Option<Location>,
+    /// Where Back goes, latest last.
+    pub(super) history: Vec<Location>,
+    pub(super) contents: Contents,
+    pub(super) selected: BTreeSet<SharedString>,
+    /// Where a Shift selection runs from, and where the keys are.
+    pub(super) anchor: Option<SharedString>,
+    pub(super) cursor: Option<SharedString>,
+    pub(super) filter: Entity<TextField>,
+    pub(super) scroll: UniformListScrollHandle,
+    pub(super) problem: Option<Problem>,
+    pub(super) reading: Option<Task<()>>,
+}
+
+impl Pane {
+    pub(super) fn new(side: Side, window: &mut Window, cx: &mut Context<FilesTab>) -> Self {
+        let words = crate::language::messages(cx);
+        let (label, placeholder) = (words.files_filter_label(), words.files_filter());
+        let filter = cx.new(|cx| {
+            let mut field = TextField::new(label, window, cx)
+                .with_icon(Icon::Search)
+                .with_width(FILTER);
+            field.set_placeholder(placeholder, window, cx);
+            field
+        });
+        Self {
+            side,
+            focus: cx.focus_handle().tab_stop(true),
+            places: None,
+            at: None,
+            history: Vec::new(),
+            contents: match side {
+                Side::Here => Contents::Reading,
+                Side::There => Contents::Waiting,
+            },
+            selected: BTreeSet::new(),
+            anchor: None,
+            cursor: None,
+            filter,
+            scroll: UniformListScrollHandle::new(),
+            problem: None,
+            reading: None,
+        }
+    }
+
+    pub(super) fn listing(&self) -> Option<&Listing> {
+        match &self.contents {
+            Contents::Ready(listing) => Some(listing),
+            _ => None,
+        }
+    }
+
+    /// Takes a folder's items in, keeping the selection that is still there.
+    pub(super) fn listed(&mut self, listing: Listing) {
+        let names: BTreeSet<&SharedString> =
+            listing.entries.iter().map(|entry| &entry.name).collect();
+        self.selected.retain(|name| names.contains(name));
+        if self
+            .cursor
+            .as_ref()
+            .is_some_and(|name| !names.contains(name))
+        {
+            self.cursor = None;
+        }
+        self.contents = Contents::Ready(listing);
+    }
+
+    /// The filter changed: what it hides is no longer selected.
+    pub(super) fn filtered(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
+    fn filter_text(&self, cx: &App) -> String {
+        self.filter.read(cx).text(cx).trim().to_lowercase()
+    }
+}
+
+impl FilesTab {
+    /// The rows a side shows: the items its filter keeps, then those still arriving.
+    fn rows(&self, side: Side, cx: &App) -> Vec<Row> {
+        let pane = self.pane(side);
+        let Some(listing) = pane.listing() else {
+            return Vec::new();
+        };
+        let filter = pane.filter_text(cx);
+        let kept = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
+        let mut rows: Vec<Row> = listing
+            .entries
+            .iter()
+            .filter(|entry| kept(&entry.name))
+            .cloned()
+            .map(Row::Item)
+            .collect();
+        let words = crate::language::messages(cx);
+        for job in self.session.read(cx).jobs() {
+            let Some((into, names)) = &job.destination else {
+                continue;
+            };
+            if job.to != side || !job.state.is_active() || pane.at.as_ref() != Some(into) {
+                continue;
+            }
+            for name in names {
+                let listed = listing.entries.iter().any(|entry| &entry.name == name);
+                if !listed && kept(name) {
+                    rows.push(Row::Arriving {
+                        name: name.clone(),
+                        status: super::transfers::arrival(job, words).into(),
+                    });
+                }
+            }
+        }
+        rows
+    }
+
+    fn click_row(
+        &mut self,
+        side: Side,
+        row: &Row,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.pane(side).focus, cx);
+        let Row::Item(entry) = row else {
+            return;
+        };
+        if event.click_count() >= 2 && entry.is_folder() {
+            self.open(side, entry.name.clone(), cx);
+            return;
+        }
+        let modifiers = event.modifiers();
+        let order: Vec<SharedString> = self
+            .rows(side, cx)
+            .iter()
+            .filter_map(|row| match row {
+                Row::Item(entry) => Some(entry.name.clone()),
+                Row::Arriving { .. } => None,
+            })
+            .collect();
+        let pane = self.pane_mut(side);
+        let name = entry.name.clone();
+        if modifiers.shift
+            && let Some(anchor) = pane.anchor.clone()
+        {
+            select_run(pane, &order, &anchor, &name);
+        } else if modifiers.secondary(cx) {
+            if !pane.selected.remove(&name) {
+                pane.selected.insert(name.clone());
+            }
+            pane.anchor = Some(name.clone());
+        } else {
+            pane.selected = BTreeSet::from([name.clone()]);
+            pane.anchor = Some(name.clone());
+        }
+        pane.cursor = Some(name);
+        cx.notify();
+    }
+
+    fn open(&mut self, side: Side, folder: SharedString, cx: &mut Context<Self>) {
+        if let Some(at) = self.pane(side).at.as_ref().map(|at| at.child(&folder)) {
+            self.go(side, at, true, cx);
+        }
+    }
+
+    fn key(
+        &mut self,
+        side: Side,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        let secondary = keystroke.modifiers.secondary(cx);
+        let shift = keystroke.modifiers.shift;
+        let order: Vec<SharedString> = self
+            .rows(side, cx)
+            .iter()
+            .filter_map(|row| match row {
+                Row::Item(entry) => Some(entry.name.clone()),
+                Row::Arriving { .. } => None,
+            })
+            .collect();
+        match keystroke.key.as_str() {
+            "up" if secondary => self.up(side, cx),
+            "down" if secondary => self.open_cursor(side, cx),
+            "up" | "down" => {
+                let step: isize = if keystroke.key == "up" { -1 } else { 1 };
+                let pane = self.pane_mut(side);
+                let at = pane
+                    .cursor
+                    .as_ref()
+                    .and_then(|name| order.iter().position(|known| known == name));
+                let next = match at {
+                    None if step > 0 => 0,
+                    None => order.len().saturating_sub(1),
+                    Some(at) => at
+                        .saturating_add_signed(step)
+                        .min(order.len().saturating_sub(1)),
+                };
+                let Some(name) = order.get(next).cloned() else {
+                    return;
+                };
+                match (shift, pane.anchor.clone()) {
+                    (true, Some(anchor)) => select_run(pane, &order, &anchor, &name),
+                    _ => {
+                        pane.selected = BTreeSet::from([name.clone()]);
+                        pane.anchor = Some(name.clone());
+                    }
+                }
+                pane.cursor = Some(name);
+                pane.scroll.scroll_to_item(next, ScrollStrategy::Center);
+                cx.notify();
+            }
+            "enter" => self.open_cursor(side, cx),
+            "backspace" if secondary => self.delete_selection(side, window, cx),
+            "backspace" => self.up(side, cx),
+            "delete" => self.delete_selection(side, window, cx),
+            "a" if secondary => {
+                let pane = self.pane_mut(side);
+                pane.selected = order.into_iter().collect();
+                cx.notify();
+            }
+            "escape" => {
+                let pane = self.pane_mut(side);
+                pane.selected.clear();
+                pane.anchor = None;
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn open_cursor(&mut self, side: Side, cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        let folder = pane.cursor.clone().filter(|name| {
+            pane.listing().is_some_and(|listing| {
+                listing
+                    .entries
+                    .iter()
+                    .any(|entry| &entry.name == name && entry.is_folder())
+            })
+        });
+        if let Some(folder) = folder {
+            self.open(side, folder, cx);
+        }
+    }
+
+    /// What a drag over a side's pane, or the folder `folder` in it, would do.
+    fn target(
+        side: Side,
+        folder: Option<SharedString>,
+        from: Option<Side>,
+        count: usize,
+    ) -> Option<DropTarget> {
+        match from {
+            Some(from) if from == side => None,
+            Some(_) => Some(DropTarget {
+                side,
+                folder,
+                count,
+                refused: false,
+            }),
+            // From the system's file manager.
+            None => Some(DropTarget {
+                side,
+                folder: folder.filter(|_| side == Side::There),
+                count,
+                refused: side == Side::Here,
+            }),
+        }
+    }
+
+    pub(super) fn render_pane(
+        &self,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = theme.colors.clone();
+        let pane = self.pane(side);
+        let words = crate::language::messages(cx);
+        let computer = self.computer(side, cx);
+        let columns = (
+            words.files_name(),
+            words.files_modified(),
+            words.files_size(),
+        );
+        let list_label = SharedString::from(words.files_list_label(computer.as_ref()));
+        let dropping = self.drop.as_ref().filter(|drop| drop.side == side);
+        let active = pane.focus.contains_focused(window, cx);
+        let ring = match (dropping.is_some_and(|drop| !drop.refused), active) {
+            (true, _) => vec![inset_ring(colors.ink, px(2.))],
+            (false, true) => vec![inset_ring(colors.line_strong, px(1.))],
+            (false, false) => vec![inset_ring(colors.line, px(1.))],
+        };
+        let this = cx.entity().downgrade();
+        let over_pane = {
+            let this = this.clone();
+            move |target: Option<DropTarget>, cx: &mut App| {
+                this.update(cx, |tab, cx| tab.drag_over(target, Some((side, None)), cx))
+                    .ok();
+            }
+        };
+        let over_items = over_pane.clone();
+        let live = self.session.read(cx).phase() == &Phase::Live || side == Side::Here;
+
+        div()
+            .id(match side {
+                Side::Here => "pane-here",
+                Side::There => "pane-there",
+            })
+            .role(gpui_kit::Role::Region)
+            .aria_label(list_label)
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .rounded(theme.radius.lg)
+            .bg(colors.panel)
+            .shadow(ring)
+            .overflow_hidden()
+            .on_drag_move::<DraggedItems>(move |event: &DragMoveEvent<DraggedItems>, _, cx| {
+                let over = event.bounds.contains(&event.event.position);
+                let items = event.drag(cx);
+                let target = over
+                    .then(|| Self::target(side, None, Some(items.from_side), items.names.len()))
+                    .flatten();
+                over_items(target, cx);
+            })
+            .on_drag_move::<ExternalPaths>(move |event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let over = event.bounds.contains(&event.event.position);
+                let count = event.drag(cx).paths().len();
+                let target = over
+                    .then(|| Self::target(side, None, None, count))
+                    .flatten();
+                over_pane(target, cx);
+            })
+            .on_drop(cx.listener(move |this, items: &DraggedItems, _, cx| {
+                this.drop_items(side, None, items, cx)
+            }))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                this.drop_paths(side, None, paths, cx)
+            }))
+            .child(self.header(side, &computer, cx))
+            .when(live, |pane_view| {
+                pane_view.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(26.))
+                        .px(space::S5)
+                        .text_size(text::LABEL)
+                        .text_color(colors.text_muted)
+                        .child(div().flex_1().child(columns.0))
+                        .child(div().w(MODIFIED).child(columns.1))
+                        .child(div().w(SIZE).text_right().child(columns.2)),
+                )
+            })
+            .child(match live {
+                true => self.body(side, &computer, cx),
+                false => self.ending(cx),
+            })
+            .when_some(pane.problem.clone(), |pane_view, problem| {
+                pane_view.child(self.problem(side, problem, cx))
+            })
+            .child(self.footer(side, cx))
+            .when_some(dropping.cloned(), |pane_view, drop| {
+                pane_view.child(self.pill(side, &drop, cx))
+            })
+            .into_any_element()
+    }
+
+    fn header(&self, side: Side, computer: &SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        let pane = self.pane(side);
+        let words = crate::language::messages(cx);
+        let mut crumbs: Vec<(SharedString, Location)> = Vec::new();
+        if let Some(at) = &pane.at {
+            let home = pane
+                .places
+                .as_ref()
+                .and_then(|places| places.home.clone())
+                .filter(|home| {
+                    home.root == at.root
+                        && (at.path == home.path || at.path.starts_with(&format!("{}/", home.path)))
+                });
+            match home {
+                Some(home) => {
+                    crumbs.push((words.files_home().into(), home.clone()));
+                    let rest = at.path[home.path.len()..].trim_start_matches('/');
+                    let mut here = home;
+                    for name in rest.split('/').filter(|name| !name.is_empty()) {
+                        here = here.child(name);
+                        crumbs.push((name.to_owned().into(), here.clone()));
+                    }
+                }
+                None => {
+                    let root = pane
+                        .places
+                        .as_ref()
+                        .and_then(|places| places.root_name(at.root))
+                        .unwrap_or_else(|| computer.clone());
+                    crumbs.push((root, Location::root(at.root)));
+                    for (name, at) in at.parts() {
+                        crumbs.push((name.into(), at));
+                    }
+                }
+            }
+        }
+        let last = crumbs.len().saturating_sub(1);
+        let crumbs: Vec<AnyElement> = crumbs
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, (name, at))| {
+                let current = index == last;
+                let crumb = Button::new(SharedString::from(format!("crumb-{index}")))
+                    .role(gpui_kit::Role::Link)
+                    .accessibility_label(name.clone())
+                    .flex_none()
+                    .px(space::S0)
+                    .rounded(theme.radius.sm)
+                    .text_color(match current {
+                        true => colors.text,
+                        false => colors.text_muted,
+                    })
+                    .when(!current, |crumb| {
+                        crumb.hover(|style| style.text_color(colors.text)).on_click(
+                            cx.listener(move |this, _, _, cx| this.go(side, at.clone(), true, cx)),
+                        )
+                    })
+                    .child(name)
+                    .into_any_element();
+                let separator = (index > 0).then(|| {
+                    div()
+                        .flex_none()
+                        .text_color(colors.text_faint)
+                        .child("›")
+                        .into_any_element()
+                });
+                separator.into_iter().chain([crumb])
+            })
+            .collect();
+        div()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .h(size::PANEL_HEADER - px(4.))
+            .pl(space::S3)
+            .pr(space::S2H)
+            .child(Icon::Computers.render(size::ICON_TAB, colors.text_muted))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(text::BODY)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(computer.clone()),
+            )
+            .child(
+                IconButton::new(
+                    SharedString::from(format!("back-{side:?}")),
+                    Icon::Back,
+                    words.files_back(),
+                )
+                .disabled(pane.history.is_empty())
+                .on_click(cx.listener(move |this, _, _, cx| this.back(side, cx))),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("location-{side:?}")))
+                    .role(gpui_kit::Role::Navigation)
+                    .aria_label(SharedString::from(words.files_location()))
+                    .flex()
+                    .items_center()
+                    .gap(space::S1)
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(text::SMALL)
+                    .children(crumbs),
+            )
+            .child(pane.filter.clone())
+            .into_any_element()
+    }
+
+    fn body(&self, side: Side, computer: &SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = theme.colors.clone();
+        let pane = self.pane(side);
+        let words = crate::language::messages(cx);
+        let rows = self.rows(side, cx);
+        let message = match &pane.contents {
+            Contents::Waiting | Contents::Reading => Some(words.files_reading(computer.as_ref())),
+            Contents::Failed => Some(words.files_cant_open()),
+            Contents::Ready(_) if rows.is_empty() => {
+                let filter = pane.filter.read(cx).text(cx);
+                Some(match filter.trim().is_empty() {
+                    true => words.files_empty(),
+                    false => words.files_no_match(filter.trim()),
+                })
+            }
+            Contents::Ready(_) => None,
+        };
+        if let Some(message) = message {
+            return div()
+                .id(SharedString::from(format!("list-{side:?}")))
+                .track_focus(&pane.focus)
+                .on_key_down(
+                    cx.listener(move |this, event, window, cx| this.key(side, event, window, cx)),
+                )
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(text::BODY)
+                .text_color(colors.text_muted)
+                .child(message)
+                .into_any_element();
+        }
+        let count = rows.len();
+        let label = words.files_list_label(computer.as_ref());
+        let list = uniform_list(
+            SharedString::from(format!("rows-{side:?}")),
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let rows = this.rows(side, cx);
+                range
+                    .filter_map(|index| rows.get(index).map(|row| this.row(side, index, row, cx)))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&pane.scroll)
+        .flex_1()
+        .px(space::S2)
+        .py(space::S0);
+        div()
+            .id(SharedString::from(format!("list-{side:?}")))
+            .track_focus(&pane.focus)
+            .role(gpui_kit::Role::ListBox)
+            .aria_label(SharedString::from(label))
+            .on_key_down(
+                cx.listener(move |this, event, window, cx| this.key(side, event, window, cx)),
+            )
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn row(&self, side: Side, index: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = theme.colors.clone();
+        let high_contrast = theme.is_high_contrast();
+        let pane = self.pane(side);
+        let words = crate::language::messages(cx);
+        let now = crate::files::now();
+        let selected = pane.selected.contains(row.name());
+        let (label, when, size_text, arriving) = match row {
+            Row::Item(entry) => {
+                let when = modified(entry.modified_ms, &now, words);
+                let size_text = entry_size(entry, words);
+                let label = match entry.is_folder() {
+                    true => words.files_folder_row(entry.name.as_ref(), &when),
+                    false => words.files_file_row(entry.name.as_ref(), &size_text, &when),
+                };
+                (label, when, size_text, false)
+            }
+            Row::Arriving { name, status } => (
+                words.files_arriving_row(name.as_ref(), status.as_ref()),
+                words.files_arriving(status.as_ref()),
+                String::new(),
+                true,
+            ),
+        };
+        let folder = matches!(row, Row::Item(entry) if entry.is_folder());
+        let target = self
+            .drop
+            .as_ref()
+            .is_some_and(|drop| drop.side == side && drop.folder.as_ref() == Some(row.name()));
+        let icon = match folder {
+            true => Icon::Files,
+            false => Icon::File,
+        };
+        let name = row.name().clone();
+        let mut element = div()
+            .id(("row", index))
+            .role(gpui_kit::Role::ListBoxOption)
+            .aria_label(SharedString::from(label))
+            .aria_selected(selected)
+            .flex()
+            .items_center()
+            .w_full()
+            .h(ROW)
+            .px(space::S2H)
+            .rounded(theme.radius.md)
+            .text_size(text::BODY)
+            .text_color(match arriving {
+                true => colors.text_muted,
+                false => colors.text,
+            })
+            .when(selected && !high_contrast, |row| row.bg(colors.selected))
+            .when(selected && high_contrast, |row| {
+                row.shadow(vec![inset_ring(colors.selected_ring, px(2.))])
+            })
+            .when(target, |row| {
+                row.bg(colors.hover)
+                    .shadow(vec![inset_ring(colors.ink, px(2.))])
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .flex_1()
+                    .min_w_0()
+                    .child(icon.render(
+                        size::ICON_TAB,
+                        match folder {
+                            true => colors.text_secondary,
+                            false => colors.text_muted,
+                        },
+                    ))
+                    .child(div().min_w_0().truncate().child(name.clone())),
+            )
+            .child(
+                div()
+                    .w(MODIFIED)
+                    .flex_none()
+                    .truncate()
+                    .text_size(text::SMALL)
+                    .text_color(match arriving {
+                        true => colors.waiting,
+                        false => colors.text_muted,
+                    })
+                    .child(when),
+            )
+            .child(
+                div()
+                    .w(SIZE)
+                    .flex_none()
+                    .text_right()
+                    .text_size(text::SMALL)
+                    .text_color(colors.text_muted)
+                    .child(size_text),
+            );
+        let row_value = row.clone();
+        element = element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.click_row(side, &row_value, event, window, cx)
+        }));
+        if let (Row::Item(_), Some(at)) = (row, pane.at.clone()) {
+            let names: Vec<String> = match selected {
+                true => pane.selected.iter().map(ToString::to_string).collect(),
+                false => vec![name.to_string()],
+            };
+            let first = name.clone();
+            element = element.on_drag(
+                DraggedItems {
+                    from_side: side,
+                    from: at,
+                    names,
+                },
+                move |items, _, _, cx| {
+                    cx.new(|_| DragGhost {
+                        name: first.clone(),
+                        count: items.names.len(),
+                    })
+                },
+            );
+        }
+        if folder {
+            let this = cx.entity().downgrade();
+            let over = move |target: Option<DropTarget>, folder: SharedString, cx: &mut App| {
+                this.update(cx, |tab, cx| {
+                    tab.drag_over(target, Some((side, Some(folder))), cx)
+                })
+                .ok();
+            };
+            let over_paths = over.clone();
+            let (items_name, paths_name) = (name.clone(), name.clone());
+            let (drop_items, drop_paths) = (name.clone(), name.clone());
+            element = element
+                .on_drag_move::<DraggedItems>(move |event: &DragMoveEvent<DraggedItems>, _, cx| {
+                    let items = event.drag(cx);
+                    let target = event
+                        .bounds
+                        .contains(&event.event.position)
+                        .then(|| {
+                            Self::target(
+                                side,
+                                Some(items_name.clone()),
+                                Some(items.from_side),
+                                items.names.len(),
+                            )
+                        })
+                        .flatten();
+                    over(target, items_name.clone(), cx);
+                })
+                .on_drag_move::<ExternalPaths>(
+                    move |event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        let count = event.drag(cx).paths().len();
+                        let target = event
+                            .bounds
+                            .contains(&event.event.position)
+                            .then(|| Self::target(side, Some(paths_name.clone()), None, count))
+                            .flatten()
+                            .filter(|target| target.folder.is_some());
+                        over_paths(target, paths_name.clone(), cx);
+                    },
+                )
+                .can_drop(
+                    move |value, _, _| match value.downcast_ref::<DraggedItems>() {
+                        Some(items) => items.from_side != side,
+                        None => side == Side::There,
+                    },
+                )
+                .on_drop(cx.listener(move |this, items: &DraggedItems, _, cx| {
+                    this.drop_items(side, Some(drop_items.clone()), items, cx)
+                }))
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                    this.drop_paths(side, Some(drop_paths.clone()), paths, cx)
+                }));
+        }
+        element.into_any_element()
+    }
+
+    /// Why the other computer's files aren't shown, and what can be done.
+    fn ending(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        let words = crate::language::messages(cx);
+        let name = self.device.name.as_ref();
+        let (title, body, retry) = match self.session.read(cx).phase().clone() {
+            Phase::Connecting => (words.files_connecting(name), String::new(), false),
+            Phase::Waiting => (
+                words.desktop_waiting(name),
+                words.desktop_waiting_help(name),
+                false,
+            ),
+            Phase::Reconnecting => (
+                words.files_reconnecting(name),
+                words.files_lost_help(),
+                false,
+            ),
+            Phase::Ended(ending) => {
+                let wording = ending.wording(name, words);
+                (wording.title, wording.body, wording.retry)
+            }
+            Phase::Live => unreachable!("a live pane shows its folder"),
+        };
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(space::S6)
+            .child(
+                div()
+                    .id("files-ending")
+                    .role(gpui_kit::Role::Status)
+                    .w(px(340.))
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2H)
+                    .p(space::S5)
+                    .rounded(theme.radius.lg)
+                    .bg(colors.overlay)
+                    .shadow(theme.float())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2H)
+                            .child(Icon::Files.render(size::ICON_SIDEBAR, colors.text_secondary))
+                            .child(
+                                div()
+                                    .text_size(text::PAGE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            ),
+                    )
+                    .when(!body.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_size(text::SMALL)
+                                .text_color(colors.text_muted)
+                                .child(body),
+                        )
+                    })
+                    .when(retry, |card| {
+                        card.child(
+                            div().flex().justify_end().child(
+                                TextButton::new(
+                                    "files-retry",
+                                    words.files_try_again(),
+                                    ButtonKind::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.session.update(cx, |session, cx| session.retry(cx))
+                                    },
+                                )),
+                            ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn problem(&self, side: Side, problem: Problem, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        let words = crate::language::messages(cx);
+        let (text_value, refresh) = match problem {
+            Problem::Text(text) => (text, false),
+            Problem::Stale(text) => (text, true),
+        };
+        div()
+            .id(SharedString::from(format!("problem-{side:?}")))
+            .role(gpui_kit::Role::Alert)
+            .flex()
+            .items_center()
+            .gap(space::S2H)
+            .mx(space::S3)
+            .mb(space::S2)
+            .px(space::S3)
+            .py(space::S2)
+            .rounded(theme.radius.lg)
+            .bg(colors.overlay)
+            .shadow(vec![inset_ring(colors.danger.opacity(0.4), px(1.))])
+            .text_size(text::SMALL)
+            .child(Icon::Warning.render(size::ICON_TAB, colors.danger))
+            .child(div().flex_1().child(text_value))
+            .when(refresh, |banner| {
+                banner.child(
+                    TextButton::new(
+                        SharedString::from(format!("refresh-{side:?}")),
+                        words.files_refresh(),
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pane_mut(side).problem = None;
+                        this.reload(side, cx);
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn footer(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        let pane = self.pane(side);
+        let words = crate::language::messages(cx);
+        let session = self.session.read(cx);
+        let rows = self.rows(side, cx);
+        let shown = rows
+            .iter()
+            .filter(|row| matches!(row, Row::Item(_)))
+            .count();
+        let selected: Vec<&Entry> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Item(entry) if pane.selected.contains(&entry.name) => Some(entry),
+                _ => None,
+            })
+            .collect();
+        let status = match (selected.len(), pane.listing()) {
+            (_, None) => String::new(),
+            (0, Some(listing)) => {
+                let mut status = item_count(shown, words);
+                if listing.truncated {
+                    status = words.files_truncated(shown);
+                }
+                if listing.unnamed > 0 {
+                    status = format!(
+                        "{status} · {}",
+                        words.files_unnamed(listing.unnamed as usize)
+                    );
+                }
+                match (side, self.device.route) {
+                    (Side::There, Some(route)) => words.files_items_route(
+                        &status,
+                        &match route {
+                            vnilink::Route::Direct => words.files_connected_directly(),
+                            vnilink::Route::Relay => words.files_through_relay(),
+                        },
+                    ),
+                    _ => status,
+                }
+            }
+            (count, Some(_)) => {
+                let bytes: u64 = selected
+                    .iter()
+                    .filter(|entry| !entry.is_folder())
+                    .map(|entry| entry.size)
+                    .sum();
+                match bytes {
+                    0 => words.files_selected(count, shown),
+                    bytes => {
+                        words.files_selected_size(count, shown, crate::files::size(bytes, words))
+                    }
+                }
+            }
+        };
+        let other = self.pane(side.other());
+        let can_copy = !selected.is_empty()
+            && other.at.is_some()
+            && (self.sample || session.phase() == &Phase::Live);
+        let copy_label =
+            words.files_copy_to(selected.len(), self.computer(side.other(), cx).as_ref());
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(40.))
+            .px(space::S5)
+            .border_t_1()
+            .border_color(colors.line)
+            .text_size(text::SMALL)
+            .text_color(colors.text_muted)
+            .child(div().truncate().child(status))
+            .when(can_copy, |footer| {
+                footer.child(
+                    TextButton::new(
+                        SharedString::from(format!("copy-{side:?}")),
+                        copy_label,
+                        ButtonKind::Primary,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_selection(side, cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Where a drag over this pane would put its items.
+    fn pill(&self, side: Side, drop: &DropTarget, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        let words = crate::language::messages(cx);
+        let pane = self.pane(side);
+        let text_value = match drop.refused {
+            true => words.files_drop_other_side(),
+            false => {
+                let folder: SharedString = match &drop.folder {
+                    Some(folder) => folder.clone(),
+                    None => pane
+                        .at
+                        .as_ref()
+                        .and_then(|at| at.name().map(|name| SharedString::from(name.to_owned())))
+                        .unwrap_or_else(|| self.computer(side, cx)),
+                };
+                words.files_drop_into(drop.count, folder.as_ref())
+            }
+        };
+        div()
+            .absolute()
+            .bottom(px(52.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id(SharedString::from(format!("drop-{side:?}")))
+                    .role(gpui_kit::Role::Status)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .h(px(30.))
+                    .px(space::S4)
+                    .rounded(px(15.))
+                    .bg(match drop.refused {
+                        true => colors.overlay,
+                        false => colors.ink,
+                    })
+                    .text_color(match drop.refused {
+                        true => colors.text,
+                        false => colors.on_ink,
+                    })
+                    .shadow(theme.float())
+                    .text_size(text::SMALL)
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(!drop.refused, |pill| {
+                        pill.child(Icon::Download.render(size::ICON_TAB, colors.on_ink))
+                    })
+                    .child(text_value),
+            )
+            .into_any_element()
+    }
+}
+
+/// Selects the run of `order` from `anchor` to `to`.
+fn select_run(pane: &mut Pane, order: &[SharedString], anchor: &SharedString, to: &SharedString) {
+    let (Some(start), Some(end)) = (
+        order.iter().position(|name| name == anchor),
+        order.iter().position(|name| name == to),
+    ) else {
+        return;
+    };
+    let (low, high) = (start.min(end), start.max(end));
+    pane.selected = order[low..=high].iter().cloned().collect();
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::{
+        computers::Sample as Devices, engine::Engine, platform::Platform, theme::Scheme,
+        workbench::files::Sample,
+    };
+
+    /// The Files tab in `sample`'s state, on the canvas's first computer.
+    fn tab(sample: Sample, cx: &mut TestAppContext) -> (Entity<FilesTab>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            let engine = cx.new(|_| Engine::sample(Devices::List));
+            Engine::set_global(engine, cx);
+        });
+        let device = match Devices::List.devices() {
+            crate::computers::Devices::Ready(list) => list[0].clone(),
+            _ => unreachable!("the list sample has computers"),
+        };
+        cx.add_window_view(|window, cx| FilesTab::sample(device, sample, window, cx))
+    }
+
+    fn selected(tab: &Entity<FilesTab>, side: Side, cx: &mut VisualTestContext) -> Vec<String> {
+        tab.read_with(cx, |tab, _| {
+            tab.pane(side)
+                .selected
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        })
+    }
+
+    fn rows(tab: &Entity<FilesTab>, side: Side, cx: &mut VisualTestContext) -> Vec<String> {
+        tab.read_with(cx, |tab, cx| {
+            tab.rows(side, cx)
+                .iter()
+                .map(|row| match row {
+                    Row::Item(entry) => entry.name.to_string(),
+                    Row::Arriving { name, .. } => format!("{name} (arriving)"),
+                })
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn folders_come_first_and_a_transfer_shows_what_it_brings(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::Still, cx);
+        assert_eq!(
+            rows(&tab, Side::There, cx),
+            [
+                "Client",
+                "brief.pdf",
+                "logo-pack.zip",
+                "notes.md",
+                "renders-final.mov",
+                "renders-proxy.mov (arriving)",
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_keeps_matching_names_and_drops_the_selection(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::Still, cx);
+        let filter = tab.read_with(cx, |tab, _| tab.pane(Side::Here).filter.clone());
+        cx.update(|window, cx| {
+            filter.update(cx, |field, cx| field.focus(window, cx));
+        });
+        cx.simulate_input("CUT");
+        cx.run_until_parked();
+        assert_eq!(rows(&tab, Side::Here, cx), ["cut-v3.xml", "cut-v4.xml"]);
+        assert!(selected(&tab, Side::Here, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_arrow_keys_move_and_shift_selects_a_run(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::FromSystem, cx);
+        cx.update(|window, cx| {
+            let focus = tab.read(cx).pane(Side::Here).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("down down");
+        assert_eq!(selected(&tab, Side::Here, cx), ["Stills"]);
+        cx.simulate_keystrokes("shift-down shift-down");
+        assert_eq!(
+            selected(&tab, Side::Here, cx),
+            ["Stills", "colour-notes.pdf", "cut-v3.xml"]
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(selected(&tab, Side::Here, cx).is_empty());
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        assert_eq!(selected(&tab, Side::Here, cx).len(), 9);
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_says_where_it_goes_until_it_leaves(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::Still, cx);
+        let over = |side, folder: Option<&str>| {
+            FilesTab::target(
+                side,
+                folder.map(|name| name.to_owned().into()),
+                Some(Side::Here),
+                3,
+            )
+        };
+        // Nothing dragged from a pane drops back into it.
+        assert_eq!(over(Side::Here, None), None);
+        tab.update(cx, |tab, cx| {
+            // A folder row reports first, then its pane: the pane keeps the folder.
+            tab.drag_over(
+                over(Side::There, Some("Client")),
+                Some((Side::There, Some("Client".into()))),
+                cx,
+            );
+            tab.drag_over(over(Side::There, None), Some((Side::There, None)), cx);
+            assert_eq!(
+                tab.drop
+                    .as_ref()
+                    .and_then(|drop| drop.folder.clone())
+                    .as_deref(),
+                Some("Client")
+            );
+            // Leaving the row leaves the pane's target.
+            tab.drag_over(None, Some((Side::There, Some("Client".into()))), cx);
+            assert_eq!(
+                tab.drop.as_ref().map(|drop| drop.folder.clone()),
+                Some(None)
+            );
+            // Leaving the pane leaves nothing.
+            tab.drag_over(None, Some((Side::There, None)), cx);
+            assert_eq!(tab.drop, None);
+        });
+        // Files from the system's file manager can only go to the other computer.
+        let refused = FilesTab::target(Side::Here, Some("Archive".into()), None, 2)
+            .expect("a refusal is shown");
+        assert!(refused.refused && refused.folder.is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn a_tab_without_running_transfers_closes_without_asking(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::Ended(crate::files::Ending::NotShared), cx);
+        use crate::workbench::tabs::TabItem as _;
+        let closing = cx.update(|window, cx| tab.update(cx, |tab, cx| tab.can_close(window, cx)));
+        assert!(closing.await);
+    }
+}

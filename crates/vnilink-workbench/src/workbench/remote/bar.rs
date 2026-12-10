@@ -297,6 +297,16 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         .disabled(asking)
         .into_entry(),
         MenuEntry::Separator,
+        MenuItem::new(messages(cx).files_open(), {
+            let device = this.device.clone();
+            move |window, cx| {
+                if let Some(Some(workbench)) = window.root::<crate::workbench::Workbench>() {
+                    let tabs = workbench.read(cx).tabs().clone();
+                    crate::workbench::files::show(&tabs, device.clone(), window, cx);
+                }
+            }
+        })
+        .into_entry(),
         MenuItem::new(messages(cx).menu_export_diagnostics(), diagnostics::export).into_entry(),
         MenuItem::new(
             messages(cx).menu_open_logs_folder(),

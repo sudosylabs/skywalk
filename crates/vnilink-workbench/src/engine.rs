@@ -89,6 +89,8 @@ pub enum EngineEvent {
     /// This computer's connection to `endpoint` failed: it was turned away, or could not
     /// reach it.
     ConnectFailed { endpoint: String },
+    /// A folder on this computer watched with `watch_folder` changed.
+    FolderChanged { watch: u64 },
 }
 
 /// What paired computers may use here, as the engine keeps it.
@@ -860,6 +862,7 @@ impl Engine {
                 }
                 self.refresh(cx);
             }
+            CoreEvent::FolderChanged { watch } => cx.emit(EngineEvent::FolderChanged { watch }),
             CoreEvent::HostingChanged { .. }
             | CoreEvent::DevicePaired { .. }
             | CoreEvent::DeviceAuthorized { .. }

@@ -21,10 +21,11 @@
 //! - [`connection`] is the step a computer's desktop and its files both start with: connect,
 //!   then wait for the other computer to let this one in.
 //! - [`desktop`] connects a computer's tab to its desktop and turns this computer's input
-//!   into the other's.
+//!   into the other's; [`files`] opens a computer's Files service and follows its transfers.
 //! - [`diagnostics`] exports what explains a session, and shows where the logs are.
 //! - [`workbench`] owns the window: its titlebar, the tab service and the open tabs; a
-//!   computer's tab ([`workbench::remote`]) draws its desktop.
+//!   computer's tab ([`workbench::remote`]) draws its desktop, and its Files tab
+//!   ([`workbench::files`]) both computers' folders and the transfers between them.
 //! - [`home`] is the permanent first tab: a sidebar of pages, Devices first.
 
 // GPUI's test macro names the crate `gpui`.
@@ -37,6 +38,7 @@ pub mod connection;
 pub mod desktop;
 pub mod diagnostics;
 pub mod engine;
+pub mod files;
 pub mod home;
 #[cfg(target_os = "macos")]
 pub mod hosting;

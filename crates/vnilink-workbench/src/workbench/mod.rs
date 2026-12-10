@@ -10,6 +10,7 @@
 //! to its person, one at a time, with Decline as the default answer, and shows the pairing
 //! sheet over everything while pairing is on screen.
 
+pub mod files;
 pub mod remote;
 pub mod tabs;
 pub mod titlebar;
@@ -114,7 +115,8 @@ impl Workbench {
             | EngineEvent::ControlRequestEnded { .. }
             | EngineEvent::ControlCheck { .. }
             | EngineEvent::Reached { .. }
-            | EngineEvent::ConnectFailed { .. } => {}
+            | EngineEvent::ConnectFailed { .. }
+            | EngineEvent::FolderChanged { .. } => {}
         }
     }
 
