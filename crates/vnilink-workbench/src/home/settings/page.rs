@@ -5,7 +5,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! A settings page drawn from its [`Page`]: a header, then each section's rows in a group.
+//! A settings page drawn from its [`Page`]: a header, then a centred column of sections whose rows
+//! are split by hairlines, with no box around them.
 //!
 //! Switches and choices save at once. What is typed is saved after a pause, on Enter or when
 //! the field loses focus; a value the setting refuses is not saved, and its section says why.
@@ -16,13 +17,10 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Axis, Context, Entity, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
-    base::{
-        Radio, RadioGroup,
-        slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack},
-    },
+    base::slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack},
     div,
     prelude::FluentBuilder as _,
     px, relative,
@@ -42,6 +40,9 @@ use crate::{
         Toggle, Tone, presence_dot,
     },
 };
+
+/// The widest the settings column grows; wider windows centre it.
+const COLUMN: gpui_kit::Pixels = px(680.);
 
 /// How long typing pauses before what was typed is saved.
 const TYPING_PAUSE: Duration = Duration::from_millis(500);
@@ -261,7 +262,7 @@ impl SettingsPage {
             RowKind::AddRelay => {
                 let address = cx.new(|cx| {
                     let mut field =
-                        TextField::new(definition.title, window, cx).with_width(px(260.));
+                        TextField::new(definition.title, window, cx).with_width(px(320.));
                     field.set_placeholder("https://relay.example.com", window, cx);
                     field
                 });
@@ -736,25 +737,14 @@ impl Render for SettingsPage {
                 div()
                     .flex()
                     .flex_none()
-                    .flex_col()
-                    .justify_center()
+                    .items_center()
                     .h(size::PANEL_HEADER)
                     .px(space::S5)
                     .border_b_1()
                     .border_color(colors.line)
-                    .child(
-                        div()
-                            .text_size(text::PAGE)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.title),
-                    )
-                    .child(
-                        div()
-                            .text_size(text::SMALL)
-                            .text_color(colors.text_faint)
-                            .truncate()
-                            .child(self.page.description),
-                    ),
+                    .text_size(text::PAGE)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.title),
             )
             .child(
                 div()
@@ -767,10 +757,20 @@ impl Render for SettingsPage {
                             .flex()
                             .flex_col()
                             .gap(space::S6)
-                            .max_w(px(800.))
-                            .pt(px(20.))
+                            .w_full()
+                            .max_w(COLUMN)
+                            .mx_auto()
+                            .pt(space::S5)
                             .px(space::S5)
                             .pb(space::S6)
+                            .when_some(self.page.description, |content, description| {
+                                content.child(
+                                    div()
+                                        .text_size(text::BODY)
+                                        .text_color(colors.text_muted)
+                                        .child(description),
+                                )
+                            })
                             .when_some(unreadable, |content, message| {
                                 content.child(
                                     div()
@@ -798,8 +798,7 @@ impl SettingsPage {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let theme = Theme::get(cx);
-        let colors = &theme.colors;
+        let colors = &Theme::get(cx).colors;
         let section = &self.page.sections[index];
         let status = self.refusals[index]
             .clone()
@@ -827,7 +826,7 @@ impl SettingsPage {
                 section.child(
                     div()
                         .text_size(text::SECTION)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
             })
@@ -835,7 +834,7 @@ impl SettingsPage {
                 section.child(
                     div()
                         .text_size(text::SMALL)
-                        .text_color(colors.text_secondary)
+                        .text_color(colors.text_muted)
                         .child(description),
                 )
             })
@@ -844,9 +843,6 @@ impl SettingsPage {
                     div()
                         .flex()
                         .flex_col()
-                        .rounded(theme.radius.lg)
-                        .bg(colors.panel)
-                        .shadow(theme.hairline())
                         .children(rows.into_iter().enumerate().map(|(row, element)| {
                             div()
                                 .when(row > 0, |row| row.border_t_1().border_color(colors.line))
@@ -873,13 +869,23 @@ impl SettingsPage {
         cx: &App,
     ) -> AnyElement {
         let colors = &Theme::get(cx).colors;
+        // A list says what its chosen option does under the row's title.
+        let chosen = match &definition.kind {
+            RowKind::Choice {
+                style: ChoiceStyle::List,
+                options,
+                get,
+                ..
+            } => options.get(get(settings)).and_then(|(_, line)| *line),
+            _ => None,
+        };
         let label = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .max_w(px(440.))
-            .gap(px(2.))
+            .max_w(px(420.))
+            .gap(px(3.))
             .child(
                 div()
                     .text_size(text::BODY)
@@ -890,14 +896,12 @@ impl SettingsPage {
                     })
                     .child(definition.title),
             )
-            .when_some(definition.help, |label, help| {
-                label.child(
-                    div()
-                        .text_size(text::SMALL)
-                        .text_color(colors.text_secondary)
-                        .child(help),
-                )
-            });
+            .children(definition.help.into_iter().chain(chosen).map(|line| {
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(colors.text_muted)
+                    .child(line)
+            }));
         let id = format!("row-{section}-{row}");
         let control: Option<AnyElement> = match (&definition.kind, &self.controls[section][row]) {
             (RowKind::Switch { get, .. }, _) => {
@@ -939,36 +943,6 @@ impl SettingsPage {
                     })
                     .into_any_element(),
                 )
-            }
-            (
-                RowKind::Choice {
-                    style: ChoiceStyle::Radios,
-                    options,
-                    get,
-                    ..
-                },
-                _,
-            ) => {
-                // Radios sit under their title, across the row.
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S2)
-                    .px(px(16.))
-                    .py(space::S3)
-                    .child(label)
-                    .child(radios(
-                        &id,
-                        definition.title,
-                        options,
-                        get(settings),
-                        disabled,
-                        page.clone(),
-                        section,
-                        row,
-                        cx,
-                    ))
-                    .into_any_element();
             }
             (RowKind::Choice { .. }, Control::List(list)) => Some(list.clone().into_any_element()),
             (RowKind::Number { .. }, Control::Field { field, .. }) => {
@@ -1086,30 +1060,37 @@ impl SettingsPage {
                 Some(list.clone().into_any_element())
             }
             (RowKind::AddRelay, Control::Relay { address, token }) => {
+                // The fields sit under the explanation, across the row.
                 let page = page.clone();
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .child(address.clone())
-                        .child(token.clone())
-                        .child(
-                            TextButton::new(
-                                SharedString::from(format!("{id}-add")),
-                                "Add",
-                                ButtonKind::Secondary,
-                            )
-                            .disabled(Engine::global(cx).read(cx).kept().is_none())
-                            .on_click(move |_, window, cx| {
-                                page.update(cx, |page, cx| {
-                                    page.add_relay(section, row, window, cx)
-                                })
-                                .ok();
-                            }),
-                        )
-                        .into_any_element(),
-                )
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2H)
+                    .py(space::S3)
+                    .child(label)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .child(address.clone())
+                            .child(token.clone())
+                            .child(
+                                TextButton::new(
+                                    SharedString::from(format!("{id}-add")),
+                                    "Add",
+                                    ButtonKind::Secondary,
+                                )
+                                .disabled(Engine::global(cx).read(cx).kept().is_none())
+                                .on_click(move |_, window, cx| {
+                                    page.update(cx, |page, cx| {
+                                        page.add_relay(section, row, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                            ),
+                    )
+                    .into_any_element();
             }
             (RowKind::Relays, _) => {
                 // The relays sit one under another, across the row.
@@ -1121,8 +1102,7 @@ impl SettingsPage {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::S4)
-            .px(px(16.))
+            .gap(space::S5)
             .py(space::S3)
             .child(label)
             .children(control)
@@ -1220,7 +1200,6 @@ fn relays(id: &str, section: usize, page: WeakEntity<SettingsPage>, cx: &App) ->
             .items_center()
             .justify_between()
             .gap(space::S4)
-            .px(px(16.))
             .py(space::S2)
             .min_h(px(44.))
     };
@@ -1340,115 +1319,6 @@ fn permission_status(id: &str, permission: OsPermission, cx: &App) -> Option<Any
 }
 
 #[allow(clippy::too_many_arguments)]
-fn radios(
-    id: &str,
-    title: &'static str,
-    options: &[(&'static str, Option<&'static str>)],
-    selected: usize,
-    disabled: bool,
-    page: WeakEntity<SettingsPage>,
-    section: usize,
-    row: usize,
-    cx: &App,
-) -> AnyElement {
-    let theme = Theme::get(cx);
-    let colors = theme.colors.clone();
-    let high_contrast = theme.is_high_contrast();
-    let radius = theme.radius.md;
-    let focused = theme.focus_ring(colors.panel);
-    let count = options.len();
-    let group = SharedString::from(id.to_owned());
-    RadioGroup::new(group.clone())
-        .axis(Axis::Vertical)
-        .aria_label(title)
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .children(
-            options
-                .iter()
-                .enumerate()
-                .map(|(index, (label, description))| {
-                    let checked = index == selected;
-                    let page = page.clone();
-                    let ring = match (checked, high_contrast) {
-                        (true, true) => vec![inset_ring(colors.focus_ring, px(2.))],
-                        (true, false) => vec![inset_ring(colors.line_strong, px(1.))],
-                        (false, _) => Vec::new(),
-                    };
-                    let mut focus_ring = ring.clone();
-                    focus_ring.extend(focused.clone());
-                    Radio::new((group.clone(), index))
-                        .checked(checked)
-                        .disabled(disabled)
-                        .accessibility_label(*label)
-                        .set_position(index + 1, count)
-                        .flex()
-                        .items_start()
-                        .gap(px(10.))
-                        .px(space::S3)
-                        .py(px(10.))
-                        .rounded(radius)
-                        .when(checked, |radio| radio.bg(colors.selected))
-                        .shadow(ring)
-                        .when(!checked && !disabled, |radio| {
-                            radio.hover(|style| style.bg(colors.hover))
-                        })
-                        .when(disabled && !high_contrast, |radio| radio.opacity(0.45))
-                        .focus_visible(move |style| style.shadow(focus_ring))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .mt(px(1.))
-                                .size(px(16.))
-                                .rounded_full()
-                                .shadow(vec![inset_ring(
-                                    if checked {
-                                        colors.ink
-                                    } else {
-                                        colors.line_strong
-                                    },
-                                    px(1.),
-                                )])
-                                .when(checked, |dot| dot.bg(colors.ink))
-                                .when(checked, |dot| {
-                                    dot.child(div().size(px(8.)).rounded_full().bg(colors.on_ink))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(text::BODY)
-                                        .text_color(colors.text)
-                                        .child(*label),
-                                )
-                                .when_some(*description, |text_column, description| {
-                                    text_column.child(
-                                        div()
-                                            .text_size(text::SMALL)
-                                            .text_color(colors.text_secondary)
-                                            .child(description),
-                                    )
-                                }),
-                        )
-                        .on_change(move |checked, _, _, cx| {
-                            if checked {
-                                page.update(cx, |page, cx| page.choose(section, row, index, cx))
-                                    .ok();
-                            }
-                        })
-                }),
-        )
-        .into_any_element()
-}
-
 fn pointer_speed(
     slider: &Entity<SliderState>,
     focus: &FocusHandle,

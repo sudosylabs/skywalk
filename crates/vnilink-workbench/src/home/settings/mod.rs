@@ -41,7 +41,9 @@ use crate::{
 };
 
 pub struct Page {
-    pub description: &'static str,
+    /// What the whole page needs said first, such as whose computer it acts on; `None` when its
+    /// title says it.
+    pub description: Option<&'static str>,
     pub sections: Vec<Section>,
 }
 
@@ -164,9 +166,7 @@ impl RowKind {
 pub enum ChoiceStyle {
     /// Side by side; for a few short choices.
     Segmented,
-    /// One under another, each with its line.
-    Radios,
-    /// A list that opens below its button.
+    /// A list that opens below its button; the chosen option's line shows under the row's title.
     List,
 }
 
@@ -340,7 +340,7 @@ pub fn page(id: PageId) -> Option<Page> {
         PageId::Devices => return None,
         PageId::General => general(),
         PageId::Connection => Page {
-            description: "Relays and how your computers connect.",
+            description: None,
             sections: vec![Section::new(
                 Some("Relay servers"),
                 Some(
@@ -362,7 +362,9 @@ pub fn page(id: PageId) -> Option<Page> {
         PageId::RemoteDesktop => remote_desktop(),
         PageId::Keyboard => keyboard(),
         PageId::Terminal => Page {
-            description: "What paired computers get when they open a terminal on this computer.",
+            description: Some(
+                "What paired computers get when they open a terminal on this computer.",
+            ),
             sections: vec![
                 Section::new(
                     None,
@@ -413,7 +415,9 @@ pub fn page(id: PageId) -> Option<Page> {
             ],
         },
         PageId::Audio => Page {
-            description: "The camera and sound this computer shares. Paired computers also need them turned on in Access & Security.",
+            description: Some(
+                "The camera and sound this computer shares. Paired computers also need them turned on in Access & Security.",
+            ),
             sections: vec![Section::new(
                 None,
                 None,
@@ -453,7 +457,7 @@ fn general() -> Page {
         ),
     };
     Page {
-        description: "How VniLink starts, looks and stays reachable.",
+        description: None,
         sections: vec![
             Section::new(
                 None,
@@ -679,7 +683,7 @@ fn access() -> Page {
         ],
     ));
     Page {
-        description: "What paired computers may use here, and what your system lets VniLink do.",
+        description: None,
         sections,
     }
 }
@@ -708,7 +712,9 @@ fn permission_row(permission: OsPermission) -> (&'static str, &'static str) {
 
 fn remote_desktop() -> Page {
     Page {
-        description: "Defaults for the remote desktop sessions you start. The other computer may lower them.",
+        description: Some(
+            "Defaults for the remote desktop sessions you start. The other computer may lower them.",
+        ),
         sections: vec![
             Section::new(
                 Some("Picture"),
@@ -716,7 +722,7 @@ fn remote_desktop() -> Page {
                 vec![Row::choice::<PictureSize>(
                     "Picture size",
                     None,
-                    ChoiceStyle::Radios,
+                    ChoiceStyle::List,
                     |settings| settings.remote_desktop.picture_size,
                     |settings, size| settings.remote_desktop.picture_size = size,
                 )],
@@ -730,7 +736,7 @@ fn remote_desktop() -> Page {
                     Row::choice::<Bandwidth>(
                         "Bandwidth",
                         None,
-                        ChoiceStyle::Radios,
+                        ChoiceStyle::List,
                         |settings| settings.remote_desktop.limits.bandwidth(),
                         |settings, choice| {
                             let limits = &mut settings.remote_desktop.limits;
@@ -795,7 +801,7 @@ fn remote_desktop() -> Page {
 
 fn keyboard() -> Page {
     Page {
-        description: "How your keyboard and mouse work on the computers you control.",
+        description: Some("How your keyboard and mouse work on the computers you control."),
         sections: vec![
             Section::new(
                 Some("Keyboard"),
@@ -804,7 +810,7 @@ fn keyboard() -> Page {
                     Row::choice::<Typing>(
                         "Typing",
                         None,
-                        ChoiceStyle::Radios,
+                        ChoiceStyle::List,
                         |settings| settings.input.typing,
                         |settings, typing| settings.input.typing = typing,
                     ),
@@ -842,7 +848,7 @@ fn keyboard() -> Page {
 
 fn recording() -> Page {
     Page {
-        description: "Where recordings of remote desktop sessions go, and how large they grow.",
+        description: None,
         sections: vec![
             Section::new(
                 None,
@@ -943,7 +949,7 @@ fn power() -> Page {
         )
     };
     Page {
-        description: "Keep computers awake during remote sessions.",
+        description: None,
         sections: vec![
             scope("While sharing this computer", true),
             scope("While controlling another computer", false),

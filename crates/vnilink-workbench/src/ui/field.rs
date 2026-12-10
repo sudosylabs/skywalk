@@ -84,8 +84,10 @@ impl TextField {
         }
     }
 
+    /// Writes `unit` after the field. A field without one keeps the space empty, so fields in a
+    /// column of rows line up whichever have units.
     pub fn with_unit(mut self, unit: Option<&'static str>) -> Self {
-        self.unit = unit.map(SharedString::from);
+        self.unit = Some(SharedString::from(unit.unwrap_or_default()));
         self
     }
 
@@ -199,7 +201,7 @@ impl Render for TextField {
             .when_some(self.unit.clone(), |row, unit| {
                 row.child(
                     div()
-                        .min_w(px(28.))
+                        .w(px(40.))
                         .text_size(text::SMALL)
                         .text_color(colors.text_muted)
                         .child(unit),
