@@ -19,7 +19,8 @@ use std::collections::VecDeque;
 
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, PromptLevel,
-    Render, SharedString, Styled, Subscription, Window, actions, div,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    actions, div, prelude::FluentBuilder as _,
 };
 
 use self::{
@@ -176,16 +177,21 @@ impl Render for Workbench {
         div()
             .relative()
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(Self::close_tab))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                home::show_page(&this.tabs, PageId::General, window, cx)
-            }))
-            .on_action(cx.listener(|_, _: &PairComputer, _, cx| {
-                Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))
-            }))
-            .on_action(cx.listener(|_, _: &OpenInvitation, _, cx| {
-                Pairing::global(cx).update(cx, |pairing, cx| pairing.choose_invitation(cx))
-            }))
+            .when(pairing.is_none(), |root| {
+                root.on_action(cx.listener(Self::close_tab))
+                    .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                        home::show_page(&this.tabs, PageId::General, window, cx)
+                    }))
+                    .on_action(cx.listener(|_, _: &PairComputer, _, cx| {
+                        Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))
+                    }))
+                    .on_action(cx.listener(|_, _: &OpenInvitation, _, cx| {
+                        Pairing::global(cx).update(cx, |pairing, cx| pairing.choose_invitation(cx))
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &Search, window, cx| this.search("", window, cx)),
+                    )
+            })
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
@@ -193,15 +199,26 @@ impl Render for Workbench {
             .on_action(|_: &OpenLogsFolder, window, cx| {
                 crate::diagnostics::open_logs_folder(window, cx)
             })
-            .on_action(cx.listener(|this, _: &Search, window, cx| this.search("", window, cx)))
             .flex()
             .flex_col()
             .size_full()
             .bg(theme.colors.window)
             .text_color(theme.colors.text)
             .font_family(theme.font_family)
-            .child(self.titlebar.clone())
-            .child(div().flex_1().min_h_0().children(active))
+            .child(
+                div()
+                    .id("workbench-content")
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .when(pairing.is_some(), |content| {
+                        content
+                            .role(Role::Group)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+                    })
+                    .child(self.titlebar.clone())
+                    .child(div().flex_1().min_h_0().children(active)),
+            )
             .children(pairing)
     }
 }
@@ -217,6 +234,97 @@ mod tests {
         theme::Scheme,
         workbench::remote::RemoteTab,
     };
+
+    #[gpui::test]
+    fn pairing_keeps_keyboard_focus_through_step_changes_and_returns_it_to_devices(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{
+            Modifiers,
+            base::{Root, active_focus_trap, test_support::snapshots},
+            px, size,
+        };
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys([KeyBinding::new(
+                "escape",
+                crate::pairing::sheet::Dismiss,
+                Some(crate::pairing::sheet::KEY_CONTEXT),
+            )]);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(Pairing::new);
+            Pairing::set_global(pairing, cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let workbench = cx.new(|cx| Workbench::new(PageId::Devices, window, cx));
+            Root::new(workbench, window, cx)
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let opener = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            snapshots(window)
+                .into_iter()
+                .find(|element| element.label() == Some("Pair a computer"))
+                .expect("Devices offers pairing")
+                .bounds()
+                .center()
+        });
+        cx.simulate_click(opener, Modifiers::none());
+        for key in [
+            "tab",
+            "tab",
+            "tab",
+            "tab",
+            "shift-tab",
+            "shift-tab",
+            "shift-tab",
+            "shift-tab",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let dialog = active_focus_trap(window, cx).expect("pairing is modal");
+                assert!(
+                    dialog.contains_focused(window, cx),
+                    "{key} keeps keyboard focus in pairing"
+                );
+            });
+        }
+        cx.update(|_, cx| {
+            Pairing::global(cx).update(cx, |pairing, cx| {
+                pairing.show_sample(crate::pairing::Sample::Confirm, cx)
+            });
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(
+                snapshots(window)
+                    .iter()
+                    .any(|el| el.label() == Some("Close") && el.focused() == Some(true)),
+                "Tab reaches the confirmation's Close button"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(
+                !Pairing::global(cx).read(cx).is_shown(),
+                "Escape dismisses confirmation"
+            );
+            assert!(
+                snapshots(window)
+                    .iter()
+                    .any(|el| el.label() == Some("Pair a computer") && el.focused() == Some(true)),
+                "the initiating Devices button regains focus"
+            );
+        });
+    }
 
     #[gpui::test]
     fn close_tab_closes_the_remote_tab_and_returns_to_home(cx: &mut TestAppContext) {

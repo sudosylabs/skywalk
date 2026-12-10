@@ -198,7 +198,7 @@ pub fn open_window(
     let platform = Platform::CURRENT;
     let follows_theme = cx.global::<WindowSetup>().follows_theme;
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-    let window = cx.open_window(
+    let window = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(760.), px(480.))),
@@ -207,6 +207,7 @@ pub fn open_window(
             app_id: Some(env!("VNILINK_APP_ID").into()),
             ..Default::default()
         },
+        cx,
         move |window, cx| {
             if follows_theme {
                 window

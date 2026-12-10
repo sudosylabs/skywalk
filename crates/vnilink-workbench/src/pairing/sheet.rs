@@ -45,6 +45,7 @@ pub struct PairingSheet {
     focus: FocusHandle,
     /// The step last drawn, so a new step clears the code and takes focus.
     shown_step: Option<StepKind>,
+    return_focus: Option<FocusHandle>,
     _pairing: Subscription,
     _code: Subscription,
 }
@@ -98,6 +99,7 @@ impl PairingSheet {
             code,
             focus: cx.focus_handle(),
             shown_step: None,
+            return_focus: None,
             _pairing: observed,
             _code: typed,
         };
@@ -112,6 +114,9 @@ impl PairingSheet {
         if kind == self.shown_step {
             return;
         }
+        if self.shown_step.is_none() {
+            self.return_focus = window.focused(cx);
+        }
         self.shown_step = kind;
         self.code
             .update(cx, |code, cx| code.set_value("", window, cx));
@@ -120,7 +125,11 @@ impl PairingSheet {
                 self.code.update(cx, |code, cx| code.focus(window, cx));
             }
             Some(_) => self.focus.focus(window, cx),
-            None => {}
+            None => {
+                if let Some(focus) = self.return_focus.take() {
+                    focus.focus(window, cx);
+                }
+            }
         }
     }
 
@@ -475,6 +484,7 @@ impl Render for PairingSheet {
                     .on_action(cx.listener(Self::dismiss))
                     .on_action(cx.listener(Self::submit))
                     .role(Role::Dialog)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
                     .aria_label(title.clone())
                     .w(px(WIDTH))
                     .flex()

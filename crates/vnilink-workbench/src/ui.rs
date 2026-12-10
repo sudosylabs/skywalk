@@ -56,6 +56,7 @@ pub struct TextButton {
     kind: ButtonKind,
     icon: Option<Icon>,
     disabled: bool,
+    focus_on_click: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -67,6 +68,7 @@ impl TextButton {
             kind,
             icon: None,
             disabled: false,
+            focus_on_click: false,
             on_click: None,
         }
     }
@@ -81,6 +83,13 @@ impl TextButton {
         self
     }
 
+    /// Give a dialog opened by this button a focus target to return to, including
+    /// when a screen reader activates the button without first focusing it.
+    pub fn focus_on_click(mut self) -> Self {
+        self.focus_on_click = true;
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -91,7 +100,13 @@ impl TextButton {
 }
 
 impl RenderOnce for TextButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.focus_on_click.then(|| {
+            window
+                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
         let theme = Theme::get(cx);
         let colors = &theme.colors;
         let high_contrast = theme.is_high_contrast();
@@ -118,6 +133,7 @@ impl RenderOnce for TextButton {
         };
         let on_click = self.on_click;
         Button::new(self.id)
+            .when_some(focus.as_ref(), |button, focus| button.track_focus(focus))
             .disabled(self.disabled)
             .accessibility_label(self.label.clone())
             .flex()
@@ -148,7 +164,12 @@ impl RenderOnce for TextButton {
             })
             .child(self.label)
             .when_some(on_click.filter(|_| !self.disabled), |button, handler| {
-                button.on_click(move |event, window, cx| handler(event, window, cx))
+                button.on_click(move |event, window, cx| {
+                    if let Some(focus) = &focus {
+                        focus.focus(window, cx);
+                    }
+                    handler(event, window, cx)
+                })
             })
     }
 }

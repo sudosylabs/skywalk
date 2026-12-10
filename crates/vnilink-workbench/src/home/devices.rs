@@ -122,6 +122,7 @@ impl DevicesPage {
                         crate::language::messages(cx).pair_title(),
                         ButtonKind::Secondary,
                     )
+                    .focus_on_click()
                     .disabled(unavailable)
                     .on_click(|_, _, cx| {
                         Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))
@@ -363,6 +364,7 @@ impl DevicesPage {
                     .when_some(primary, |row, label| {
                         row.child(
                             TextButton::new("message-primary", label, ButtonKind::Primary)
+                                .focus_on_click()
                                 .on_click(move |_, _, cx| {
                                     if let Message::Empty = state {
                                         Pairing::global(cx)
@@ -374,6 +376,7 @@ impl DevicesPage {
                     .when_some(secondary, |row, label| {
                         row.child(
                             TextButton::new("message-secondary", label, ButtonKind::Secondary)
+                                .when(matches!(state, Message::Empty), TextButton::focus_on_click)
                                 .on_click(move |_, _, cx| match state {
                                     Message::NoneOnline(_) => {
                                         page.update(cx, |page, cx| {
