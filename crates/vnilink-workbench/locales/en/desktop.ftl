@@ -1,8 +1,7 @@
 ## Desktop
 
-desktop-keys-back = Nothing redials. Keys and the pointer are back on this computer.
+desktop-keys-back = Keys and the pointer are back on this computer.
 desktop-disconnected-title = Disconnected from { $name }.
-desktop-disconnected-help = Keys and the pointer are back on this computer.
 desktop-connect-again = Connect again
 desktop-host-ended-title = { $name } ended the connection.
 desktop-host-quit-title = VniLink quit on { $name }.

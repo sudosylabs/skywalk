@@ -197,7 +197,7 @@ files-lost-help = Transfers keep what has arrived and can resume once it’s bac
 files-unsupported-title = { $name } can’t share files.
 files-unsupported-help = Its version of VniLink doesn’t offer Files.
 files-failed-title = { $name }’s files couldn’t be opened.
-files-try-again = Try Again
+files-try-again = Try again
 
 files-close-title = Transfers with { $name } are still running.
 files-close-detail = Closing the tab stops them. They keep what has arrived and resume when you open { $name }’s files again.

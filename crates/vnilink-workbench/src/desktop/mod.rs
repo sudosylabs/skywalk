@@ -171,7 +171,7 @@ impl Ending {
         let (title, body, retry) = match self {
             Self::Disconnected => (
                 words.desktop_disconnected_title(name),
-                words.desktop_disconnected_help(),
+                words.desktop_keys_back(),
                 Some(words.desktop_connect_again()),
             ),
             Self::HostEnded => (
