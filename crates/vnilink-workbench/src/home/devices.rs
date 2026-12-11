@@ -7,7 +7,8 @@
 
 //! Home's Devices page: the paired computers as cards, with their presence and a picture of
 //! their screen, and the states before there are any to show. It shows what the
-//! [`Engine`] publishes.
+//! [`Engine`] publishes. The grid is one tab stop, the selected card; the arrow keys move
+//! the selection between cards, Home and End to the first and last.
 
 use std::{cell::RefCell, collections::HashMap, f32::consts::PI, rc::Rc, time::Duration};
 
@@ -15,8 +16,11 @@ use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Svg, WeakEntity, Window, base::Button, canvas, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, relative, rgb,
+    Svg, WeakEntity, Window,
+    base::{Button, LayoutDirection},
+    canvas, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _,
+    px, relative, rgb,
 };
 
 use super::PanelHeader;
@@ -32,6 +36,12 @@ use crate::{
     },
     workbench::tabs::TabService,
 };
+
+/// How many cards a row of the grid holds.
+const COLUMNS: usize = 3;
+
+/// The cards shown, in order, each with the handle that gives it the keyboard.
+type Cards = Rc<Vec<(SharedString, FocusHandle)>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -51,6 +61,8 @@ pub struct DevicesPage {
     menu_for: Rc<RefCell<Option<Device>>>,
     /// Where each card was last drawn, so a menu opened from the keyboard opens at its card.
     card_bounds: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
+    /// Each card's focus, kept from frame to frame while its computer is paired.
+    card_focus: HashMap<SharedString, FocusHandle>,
     _engine: Subscription,
 }
 
@@ -85,6 +97,7 @@ impl DevicesPage {
             card_menu,
             menu_for,
             card_bounds: Rc::default(),
+            card_focus: HashMap::new(),
             _engine: subscription,
         }
     }
@@ -181,7 +194,38 @@ impl DevicesPage {
             })
     }
 
-    fn card(&self, index: usize, device: &Device, cx: &mut Context<Self>) -> AnyElement {
+    /// Selects the card `key` moves to from the card at `index`, and gives it the keyboard.
+    fn move_selection(
+        &mut self,
+        cards: &Cards,
+        index: usize,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = match (key, LayoutDirection::global(cx).is_rtl()) {
+            // In a right-to-left layout the next card sits to the left.
+            ("left", true) => "right",
+            ("right", true) => "left",
+            (key, _) => key,
+        };
+        let Some((id, focus)) = grid_step(index, cards.len(), key).map(|next| &cards[next]) else {
+            return false;
+        };
+        self.selected = Some(id.clone());
+        focus.focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn card(
+        &self,
+        index: usize,
+        device: &Device,
+        cards: &Cards,
+        stop: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::get(cx).clone();
         let colors = theme.colors.clone();
         let selected = self.selected.as_ref() == Some(&device.id);
@@ -197,6 +241,7 @@ impl DevicesPage {
         let opened = device.clone();
         let (pointed, keyed) = (entity.clone(), entity.clone());
         let (pointed_device, keyed_device) = (device.clone(), device.clone());
+        let keyed_cards = cards.clone();
         let bounds = self.card_bounds.clone();
         let id = device.id.clone();
         Button::new(("device", index))
@@ -207,6 +252,8 @@ impl DevicesPage {
                 ),
             ))
             .selected(selected)
+            .track_focus(&cards[index].1)
+            .tab_stop(stop)
             .flex()
             .flex_col()
             .items_stretch()
@@ -241,6 +288,18 @@ impl DevicesPage {
                             page.open_card_menu(&keyed_device, None, window, cx)
                         })
                         .ok();
+                    cx.stop_propagation();
+                    return;
+                }
+                if keystroke.modifiers.modified() {
+                    return;
+                }
+                let moved = keyed
+                    .update(cx, |page, cx| {
+                        page.move_selection(&keyed_cards, index, &keystroke.key, window, cx)
+                    })
+                    .unwrap_or(false);
+                if moved {
                     cx.stop_propagation();
                 }
             })
@@ -299,19 +358,47 @@ impl DevicesPage {
             .into_any_element()
     }
 
-    fn grid(&self, devices: &[Device], cx: &mut Context<Self>) -> impl IntoElement {
-        let cards: Vec<_> = devices
+    fn grid(&mut self, devices: &[Device], cx: &mut Context<Self>) -> impl IntoElement {
+        let shown: Vec<&Device> = devices
             .iter()
             .filter(|device| self.filter == Filter::All || device.presence.is_online())
+            .collect();
+        self.card_focus
+            .retain(|id, _| devices.iter().any(|device| &device.id == id));
+        let cards: Cards = Rc::new(
+            shown
+                .iter()
+                .map(|device| {
+                    let focus = self
+                        .card_focus
+                        .entry(device.id.clone())
+                        .or_insert_with(|| cx.focus_handle());
+                    (device.id.clone(), focus.clone())
+                })
+                .collect(),
+        );
+        // The grid's one tab stop: the selected card, or the first while it is filtered out.
+        let stop = shown
+            .iter()
+            .position(|device| self.selected.as_ref() == Some(&device.id))
+            .unwrap_or(0);
+        let cards: Vec<_> = shown
+            .iter()
             .enumerate()
-            .map(|(index, device)| self.card(index, device, cx))
+            .map(|(index, device)| self.card(index, device, &cards, index == stop, cx))
             .collect();
         div()
             .id("device-grid")
             .flex_1()
             .overflow_y_scroll()
             .p(space::S5)
-            .child(div().grid().grid_cols(3).gap(space::S4).children(cards))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(COLUMNS as u16)
+                    .gap(space::S4)
+                    .children(cards),
+            )
     }
 
     fn skeleton(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -490,6 +577,21 @@ enum Message {
 }
 
 /// The computer a page selects first: the first listed.
+/// The card a key moves to from the card at `index` of `count`, in rows of [`COLUMNS`]: the
+/// arrows step across and down without wrapping, Home and End go to the ends.
+fn grid_step(index: usize, count: usize, key: &str) -> Option<usize> {
+    let next = match key {
+        "left" => index.checked_sub(1)?,
+        "right" => index + 1,
+        "up" => index.checked_sub(COLUMNS)?,
+        "down" => index + COLUMNS,
+        "home" => 0,
+        "end" => count.checked_sub(1)?,
+        _ => return None,
+    };
+    (next < count && next != index).then_some(next)
+}
+
 fn first(devices: &Devices) -> Option<SharedString> {
     match devices {
         Devices::Ready(devices) => devices.first().map(|device| device.id.clone()),
@@ -771,6 +873,21 @@ mod tests {
 
     use super::*;
     use crate::{computers::Sample, platform::Platform, theme::Scheme};
+
+    #[test]
+    fn the_arrows_step_through_rows_of_cards_without_wrapping() {
+        let steps = |index| {
+            ["left", "right", "up", "down", "home", "end"].map(|key| grid_step(index, 5, key))
+        };
+        assert_eq!(steps(0), [None, Some(1), None, Some(3), None, Some(4)]);
+        assert_eq!(steps(2), [Some(1), Some(3), None, None, Some(0), Some(4)]);
+        assert_eq!(steps(4), [Some(3), None, Some(1), None, Some(0), None]);
+        assert_eq!(
+            grid_step(0, 0, "end"),
+            None,
+            "an empty grid has no last card"
+        );
+    }
 
     fn sample() -> Vec<Device> {
         match Sample::List.devices() {
