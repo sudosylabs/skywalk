@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::{
     icons::Icon,
-    theme::Colors,
+    theme::{Scheme, Theme},
     ui::Tone,
 };
 
@@ -36,15 +36,18 @@ pub enum Surface {
     /// The window's own colour: Home, Files.
     #[default]
     Window,
-    /// The stage behind a remote desktop.
+    /// A remote desktop's page: the stage it shows the picture on, which is dark in every
+    /// scheme. In the light scheme the tab takes the page's light colour instead, so it reads
+    /// as a light tab over the dark picture rather than a dark notch in a light titlebar.
     Stage,
 }
 
 impl Surface {
-    pub fn color(self, colors: &Colors) -> gpui_kit::Hsla {
-        match self {
-            Self::Window => colors.window,
-            Self::Stage => colors.stage,
+    pub fn color(self, theme: &Theme) -> gpui_kit::Hsla {
+        match (self, theme.scheme) {
+            (Self::Window, _) => theme.colors.window,
+            (Self::Stage, Scheme::Light) => theme.colors.panel,
+            (Self::Stage, Scheme::Dark | Scheme::HighContrast) => theme.colors.stage,
         }
     }
 }

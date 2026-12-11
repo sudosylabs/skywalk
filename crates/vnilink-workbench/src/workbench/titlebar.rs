@@ -60,7 +60,7 @@ impl Titlebar {
                 let label = tab.label(cx);
                 let icon = tab.icon(cx);
                 let presence = tab.presence(cx);
-                let surface = tab.surface(cx).color(&colors);
+                let surface = tab.surface(cx).color(&theme);
                 let foreground = match selected || high_contrast {
                     true => colors.text,
                     false => colors.text_muted,
