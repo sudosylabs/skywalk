@@ -162,6 +162,11 @@ impl Menu {
         cx.notify();
     }
 
+    /// Puts the keyboard on the menu's button.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.button.focus(window, cx);
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }

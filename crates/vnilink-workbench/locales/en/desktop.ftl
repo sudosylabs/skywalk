@@ -169,3 +169,5 @@ remote-condition-details = { $condition }. Show picture details
 remote-composing = Composing “{ $text }”
 remote-swapped-mac = { $mode } · ⌘ is Control there
 remote-swapped-other = { $mode } · Ctrl is ⌘ there
+remote-release-mac = ⌃⌥Home for the session bar
+remote-release-other = Ctrl+Alt+Home for the session bar

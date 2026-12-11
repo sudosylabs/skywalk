@@ -13,7 +13,9 @@
 //! while the pointer is on it or on what is wrong beside it, while one of its menus is open, while the picture doesn't have the keyboard, and while
 //! this computer only views. What is wrong with the picture shows beside it whatever the
 //! bar does, and opens the picture's details. Under it, a notice says what became of a
-//! command for a few seconds; at the bottom left a hint says how keys are typed.
+//! command for a few seconds; at the bottom left a hint says how keys are typed and which
+//! keys reach the bar. On the bar the arrow keys move between its controls, and Escape gives
+//! the keyboard back to the picture.
 
 use std::{rc::Rc, time::Duration};
 
@@ -22,7 +24,7 @@ use gpui_kit::{
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window,
     accesskit::{Role, Toggled},
-    base::Button,
+    base::{Button, Toolbar},
     div,
     prelude::FluentBuilder,
     px,
@@ -42,6 +44,9 @@ use crate::{
     theme::{Theme, size, space, text},
     ui::{IconButton, Menu, MenuEntry, MenuItem, Tone, Trigger, presence_dot},
 };
+
+/// The key context of the session bar.
+pub const BAR_KEY_CONTEXT: &str = "RemoteBar";
 
 /// How close to the top edge the pointer brings the bar back.
 const TOP_EDGE: Pixels = px(48.);
@@ -147,6 +152,12 @@ impl Bar {
             self.near_top = near_top;
             cx.notify();
         }
+    }
+
+    /// Puts the keyboard on the bar's first control, the picture's size.
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<RemoteTab>) {
+        self.picture_menu
+            .update(cx, |menu, cx| menu.focus(window, cx));
     }
 
     /// Opens the More menu once the tab is done updating, since the menu reads the tab.
@@ -444,9 +455,8 @@ impl RemoteTab {
         let asking = session.asking();
         let several_displays = session.displays().len() > 1;
         let full_screen = window.is_fullscreen();
-        div()
-            .id("remote-bar")
-            .role(Role::Toolbar)
+        Toolbar::new("remote-bar")
+            .key_context(BAR_KEY_CONTEXT)
             .aria_label(SharedString::from(
                 messages(cx).remote_session(name.as_ref()),
             ))
@@ -649,6 +659,10 @@ impl RemoteTab {
             (None, true) => catalog.remote_swapped_other(mode),
             (None, false) => mode,
         };
+        let release = match cfg!(target_os = "macos") {
+            true => catalog.remote_release_mac(),
+            false => catalog.remote_release_other(),
+        };
         div()
             .id("remote-hint")
             .absolute()
@@ -666,6 +680,9 @@ impl RemoteTab {
             .text_color(colors.text_muted)
             .child(Icon::Keyboard.render(size::ICON_TAB, colors.text_muted))
             .child(words)
+            .when(self.composing.is_none(), |hint| {
+                hint.child(separator(cx)).child(release)
+            })
     }
 }
 

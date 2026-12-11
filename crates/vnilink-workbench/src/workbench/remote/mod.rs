@@ -18,6 +18,8 @@
 //! Characters typing the tab takes text from input methods too: a composition stays here
 //! until it is committed, and then goes as text. With Accessibility allowed, system
 //! shortcuts such as ⌘Tab go to the other computer while the picture has the keyboard.
+//! Control-Alt-Home is the one chord that never goes: it takes the keyboard back and puts it
+//! on the session bar, and Escape there gives it back to the picture.
 //!
 //! The session bar ([`bar`]) runs the connection; any state but a live desktop is a card
 //! ([`card`]) over the dimmed last picture, saying what happened and what can be done.
@@ -33,10 +35,11 @@ use gpui_kit::{
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     NavigationDirection, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, px, size,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, canvas, div, px, size,
 };
 use vnilink_app::{FfiDisplay, FfiPointerButton};
 
+pub use self::bar::BAR_KEY_CONTEXT;
 use self::bar::Bar;
 use crate::{
     computers::Device,
@@ -78,6 +81,19 @@ pub fn show(tabs: &Entity<TabService>, device: Device, window: &mut Window, cx: 
 
 /// How often the decoder is asked for a newer picture.
 const FRAME_CHECK: Duration = Duration::from_millis(4);
+
+actions!(
+    remote,
+    [
+        /// Takes the keyboard back from the other computer and puts it on the session bar.
+        ReleaseKeyboard,
+        /// Gives the keyboard back to the picture from the session bar.
+        ReturnToPicture,
+    ]
+);
+
+/// The key context of a desktop's picture.
+pub const KEY_CONTEXT: &str = "RemoteDesktop";
 
 const BUTTONS: [MouseButton; 5] = [
     MouseButton::Left,
@@ -520,8 +536,9 @@ impl RemoteTab {
         cx.stop_propagation();
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.composing.is_some() {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys pressed on the session bar come through the picture too; they stay here.
+        if self.composing.is_some() || !self.focus.is_focused(window) {
             return;
         }
         let text = event
@@ -534,7 +551,10 @@ impl RemoteTab {
         self.key(usage, &event.keystroke.key, true, text, cx);
     }
 
-    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let usage = vnilink_app::pressed_key_usage();
         self.key(usage, &event.keystroke.key, false, String::new(), cx);
     }
@@ -542,9 +562,12 @@ impl RemoteTab {
     fn modifiers_changed(
         &mut self,
         event: &ModifiersChangedEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let Some(desktop) = self.controlled(cx) else {
             return;
         };
@@ -559,6 +582,25 @@ impl RemoteTab {
                 tracing::debug!(%error, "a modifier was not sent");
             }
         }
+    }
+
+    /// Puts the keyboard on the session bar; leaving the picture lets go of what is held.
+    fn release_keyboard(
+        &mut self,
+        _: &ReleaseKeyboard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bar.focus(window, cx);
+    }
+
+    fn return_to_picture(
+        &mut self,
+        _: &ReturnToPicture,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
     }
 
     /// Lets go of every key and button, as when the picture loses the keyboard.
@@ -714,6 +756,7 @@ impl Render for RemoteTab {
         vnilink_app::hide_pointer(hide && !self.confirming);
         let mut stage = div()
             .id("remote")
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -735,6 +778,11 @@ impl Render for RemoteTab {
                 .on_key_down(cx.listener(Self::key_down))
                 .on_key_up(cx.listener(Self::key_up))
                 .on_modifiers_changed(cx.listener(Self::modifiers_changed));
+            if controlling {
+                stage = stage
+                    .on_action(cx.listener(Self::release_keyboard))
+                    .on_action(cx.listener(Self::return_to_picture));
+            }
             for button in BUTTONS {
                 stage = stage
                     .on_mouse_up(button, cx.listener(Self::mouse_up))
@@ -764,5 +812,69 @@ impl Render for RemoteTab {
                     .border_b_1()
                     .border_color(theme.colors.line),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{KeyBinding, TestAppContext, base::test_support::snapshots};
+
+    use super::*;
+    use crate::{
+        computers::{Devices, Sample},
+        platform::Platform,
+        theme::Scheme,
+    };
+
+    /// Whether the control a screen reader calls `label` has the keyboard.
+    fn has_keys(label: &str, cx: &mut gpui_kit::VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            snapshots(window)
+                .iter()
+                .any(|element| element.label() == Some(label) && element.focused() == Some(true))
+        })
+    }
+
+    #[gpui::test]
+    fn control_alt_home_puts_the_keyboard_on_the_bar_and_escape_gives_it_back(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-alt-home", ReleaseKeyboard, Some(KEY_CONTEXT)),
+                KeyBinding::new("escape", ReturnToPicture, Some(BAR_KEY_CONTEXT)),
+            ]);
+        });
+        let Devices::Ready(devices) = Sample::List.devices() else {
+            unreachable!("the list sample is ready");
+        };
+        let device = devices[0].clone();
+        let (tab, cx) =
+            cx.add_window_view(|window, cx| RemoteTab::sample(device, Phase::Live, window, cx));
+        cx.update(|window, cx| {
+            let focus = tab.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        let picture_has_keys = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| tab.read(cx).focus.is_focused(window))
+        };
+        assert!(picture_has_keys(cx), "the picture starts with the keyboard");
+
+        cx.simulate_keystrokes("ctrl-alt-home");
+        assert!(
+            has_keys("Picture size", cx) && !picture_has_keys(cx),
+            "the bar's first control takes the keyboard"
+        );
+
+        cx.simulate_keystrokes("right");
+        assert!(has_keys("Display", cx), "the arrow keys move along the bar");
+
+        cx.simulate_keystrokes("escape");
+        assert!(picture_has_keys(cx), "Escape gives the keyboard back");
     }
 }
