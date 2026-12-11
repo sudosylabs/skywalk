@@ -28,6 +28,9 @@
 //!   from the system's file manager), `naming` (a new folder being named), `menu` (a file's
 //!   menu), or why the other computer's files aren't shown, such as
 //!   `not-shared`, `declined` or `lost`. Give a `--devices` sample with it.
+//! - `--terminal <state>`: a Terminal tab on the first sample computer, without connecting:
+//!   `live`, `exited`, `reconnecting`, `find`, or why there is no shell, such as `declined`,
+//!   `not-shared` or `lost`. Give a `--devices` sample with it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.
 //! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
@@ -61,7 +64,7 @@ use vnilink_workbench::{
     platform::Platform,
     settings::Settings,
     theme::{Scheme, Theme},
-    workbench::{Workbench, files, remote::RemoteTab, tabs},
+    workbench::{Workbench, files, remote::RemoteTab, tabs, terminal},
 };
 
 struct Options {
@@ -69,6 +72,7 @@ struct Options {
     pairing: Option<pairing::Sample>,
     remote: Option<(Phase, Option<String>)>,
     files: Option<files::Sample>,
+    terminal: Option<terminal::Sample>,
     /// An invitation named on the command line, as a file association does.
     invitation: Option<String>,
     page: PageId,
@@ -85,6 +89,7 @@ impl Options {
             invitation: None,
             remote: None,
             files: None,
+            terminal: None,
             page: PageId::Devices,
             scheme: None,
             user_data: None,
@@ -125,6 +130,13 @@ impl Options {
                     let name = value()?;
                     options.files = Some(
                         files::Sample::parse(&name)
+                            .ok_or_else(|| words.startup_unknown_state(&name))?,
+                    );
+                }
+                "--terminal" => {
+                    let name = value()?;
+                    options.terminal = Some(
+                        terminal::Sample::parse(&name)
                             .ok_or_else(|| words.startup_unknown_state(&name))?,
                     );
                 }
@@ -216,6 +228,27 @@ fn open_files_sample(
     });
 }
 
+/// Opens a Terminal tab on the first sample computer, in `sample`'s state.
+fn open_terminal_sample(
+    workbench: &Entity<Workbench>,
+    sample: terminal::Sample,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let device = match Engine::global(cx).read(cx).devices() {
+        Devices::Ready(list) => list.first().cloned(),
+        _ => None,
+    };
+    let Some(device) = device else {
+        eprintln!("{}", language::messages(cx).startup_remote_sample());
+        return;
+    };
+    let tabs = workbench.read(cx).tabs().clone();
+    tabs::open_new(&tabs, window, cx, |window, cx| {
+        terminal::TerminalTab::sample(device, sample, window, cx)
+    });
+}
+
 fn main() {
     vnilink_log::install();
     // A release built with `dev-channel` (`cargo xtask bundle --dev`) keeps a development
@@ -280,7 +313,8 @@ fn main() {
         });
         cx.set_global(Theme::new(scheme, platform).with_material(platform.material()));
         app::init(options.scheme.is_none(), cx);
-        let (remote, files_sample) = (options.remote.clone(), options.files);
+        let (remote, files_sample, terminal_sample) =
+            (options.remote.clone(), options.files, options.terminal);
         app::open_window(
             options.page,
             move |workbench, window, cx| {
@@ -289,6 +323,9 @@ fn main() {
                 }
                 if let Some(sample) = files_sample {
                     open_files_sample(workbench, sample, window, cx);
+                }
+                if let Some(sample) = terminal_sample {
+                    open_terminal_sample(workbench, sample, window, cx);
                 }
             },
             cx,

@@ -97,12 +97,14 @@ pub enum Mark {
     Current,
 }
 
-/// Cells next to each other on one line that look the same.
+/// Cells next to each other on one line that look the same. A wide character, which takes
+/// two columns, is a run of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub text: String,
-    /// The columns the run takes: a wide character takes two.
+    /// The columns the run takes.
     pub columns: u16,
+    pub wide: bool,
     pub look: Look,
 }
 
@@ -118,11 +120,13 @@ impl Line {
     }
 }
 
-/// Where the cursor is drawn, on the visible lines.
+/// Where the cursor is drawn, on the visible lines, and the character it is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     pub row: u16,
     pub column: u16,
+    pub character: char,
+    pub wide: bool,
 }
 
 /// The modes the shell set that change what keys and pastes send.
@@ -272,9 +276,12 @@ impl Screen {
         }
         let point = self.term.grid().cursor.point;
         let row = point.line.0 + self.scrolled() as i32;
+        let cell = &self.term.grid()[point];
         (0..self.size.rows as i32).contains(&row).then_some(Cursor {
             row: row as u16,
             column: point.column.0 as u16,
+            character: cell.c,
+            wide: cell.flags.contains(Flags::WIDE_CHAR),
         })
     }
 
@@ -325,20 +332,18 @@ impl Screen {
                 strikeout: cell.flags.contains(Flags::STRIKEOUT),
                 mark,
             };
-            let columns = match cell.flags.contains(Flags::WIDE_CHAR) {
-                true => 2,
-                false => 1,
-            };
+            let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let hidden = cell.flags.contains(Flags::HIDDEN);
             let character = if hidden { ' ' } else { cell.c };
             match line.runs.last_mut() {
-                Some(run) if run.look == look => {
+                Some(run) if run.look == look && !run.wide && !wide => {
                     run.text.push(character);
-                    run.columns += columns;
+                    run.columns += 1;
                 }
                 _ => line.runs.push(Run {
                     text: character.to_string(),
-                    columns,
+                    columns: if wide { 2 } else { 1 },
+                    wide,
                     look,
                 }),
             }
@@ -534,8 +539,9 @@ const NAMED: [Colour; 16] = [
     rgb(0x8ad5d7),
     rgb(0xf5f6f7),
 ];
-const FOREGROUND: Colour = rgb(0xe3e5e8);
-const BACKGROUND: Colour = rgb(0x111214);
+pub const FOREGROUND: Colour = rgb(0xe3e5e8);
+/// The theme's stage, which every scheme puts a terminal on.
+pub const BACKGROUND: Colour = rgb(0x1c1c1e);
 
 /// The colour at `index` of the xterm palette: the named sixteen, a 6×6×6 cube, 24 greys,
 /// then the foreground, background and cursor.
@@ -601,7 +607,15 @@ mod tests {
         assert_eq!(red.look.fg, NAMED[1]);
         assert!(red.look.bold);
         assert_eq!(red.look.bg, None);
-        assert_eq!(screen.cursor(), Some(Cursor { row: 1, column: 4 }));
+        assert_eq!(
+            screen.cursor(),
+            Some(Cursor {
+                row: 1,
+                column: 4,
+                character: ' ',
+                wide: false
+            })
+        );
     }
 
     #[test]
@@ -611,6 +625,12 @@ mod tests {
         let line = &screen.lines()[0];
         assert_eq!(line.text().trim_end(), "a界b");
         assert_eq!(line.runs.iter().map(|run| run.columns).sum::<u16>(), 6);
+        let wide: Vec<_> = line
+            .runs
+            .iter()
+            .map(|run| (run.text.as_str(), run.wide))
+            .collect();
+        assert_eq!(wide[..3], [("a", false), ("界", true), ("b  ", false)]);
     }
 
     #[test]

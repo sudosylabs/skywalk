@@ -14,6 +14,7 @@
 pub mod files;
 pub mod remote;
 pub mod tabs;
+pub mod terminal;
 pub mod titlebar;
 
 use std::collections::VecDeque;

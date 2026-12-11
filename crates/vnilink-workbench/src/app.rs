@@ -139,6 +139,7 @@ pub(crate) fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
             Some(crate::home::settings::RELAY_SHEET_KEY_CONTEXT),
         ),
     ];
+    bindings.extend(crate::workbench::terminal::key_bindings(platform));
     if mac {
         bindings.extend([
             KeyBinding::new("cmd-h", Hide, None),

@@ -851,8 +851,8 @@ fn card_entries(device: Option<Device>, tabs: &WeakEntity<TabService>, cx: &App)
         return Vec::new();
     };
     let words = crate::language::messages(cx);
-    let (desktop, files) = (device.clone(), device);
-    let (desktop_tabs, files_tabs) = (tabs.clone(), tabs.clone());
+    let (desktop, files, terminal) = (device.clone(), device.clone(), device);
+    let (desktop_tabs, files_tabs, terminal_tabs) = (tabs.clone(), tabs.clone(), tabs.clone());
     vec![
         MenuItem::new(words.devices_open_desktop(), move |window, cx| {
             if let Some(tabs) = desktop_tabs.upgrade() {
@@ -863,6 +863,12 @@ fn card_entries(device: Option<Device>, tabs: &WeakEntity<TabService>, cx: &App)
         MenuItem::new(words.files_open(), move |window, cx| {
             if let Some(tabs) = files_tabs.upgrade() {
                 crate::workbench::files::show(&tabs, files.clone(), window, cx);
+            }
+        })
+        .into_entry(),
+        MenuItem::new(words.terminal_open(), move |window, cx| {
+            if let Some(tabs) = terminal_tabs.upgrade() {
+                crate::workbench::terminal::show(&tabs, terminal.clone(), window, cx);
             }
         })
         .into_entry(),

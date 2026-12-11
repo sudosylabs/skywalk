@@ -40,6 +40,15 @@ impl Platform {
         }
     }
 
+    /// The system's fixed-width font, for a terminal: one every install of the system has.
+    pub fn mono_font(self) -> &'static str {
+        match self {
+            Self::MacOs => "Menlo",
+            Self::Windows => "Consolas",
+            Self::Linux => "DejaVu Sans Mono",
+        }
+    }
+
     /// How much of the titlebar's leading edge the system's own controls take. On macOS the
     /// traffic lights sit there; elsewhere the window's controls are drawn at the trailing
     /// edge by [`crate::workbench::titlebar`].

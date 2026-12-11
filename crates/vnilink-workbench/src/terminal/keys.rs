@@ -115,6 +115,21 @@ pub fn encode(keystroke: &Keystroke, modes: Modes) -> Option<Vec<u8>> {
     Some(alt_prefixed(meta, typed.as_bytes()))
 }
 
+/// Whether `keystroke` types text, which the platform's input method delivers: a character
+/// with no Ctrl or ⌘, and not Alt used as Meta.
+pub fn is_typed_text(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    let Some(typed) = &keystroke.key_char else {
+        return false;
+    };
+    let meta = modifiers.alt && typed == &keystroke.key;
+    !typed.is_empty()
+        && !typed.chars().any(char::is_control)
+        && !modifiers.control
+        && !modifiers.platform
+        && !meta
+}
+
 fn alt_prefixed(alt: bool, bytes: &[u8]) -> Vec<u8> {
     let mut sent = Vec::with_capacity(bytes.len() + 1);
     if alt {
@@ -200,6 +215,23 @@ mod tests {
             encode(&option_s, Modes::default()),
             Some("ß".as_bytes().to_vec())
         );
+    }
+
+    #[test]
+    fn text_is_left_to_the_input_method_and_the_rest_is_encoded() {
+        let typed = |keys: &'static str, key_char: Option<&str>| {
+            let mut keystroke = Keystroke::parse(keys).expect("a keystroke");
+            keystroke.key_char = key_char.map(str::to_owned);
+            is_typed_text(&keystroke)
+        };
+        assert!(typed("a", Some("a")));
+        assert!(typed("shift-a", Some("A")));
+        assert!(typed("space", Some(" ")));
+        assert!(typed("alt-s", Some("ß")));
+        assert!(!typed("alt-b", Some("b")));
+        assert!(!typed("ctrl-c", Some("c")));
+        assert!(!typed("enter", Some("\r")));
+        assert!(!typed("up", None));
     }
 
     #[test]
