@@ -16,7 +16,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
     AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Render, SharedString,
+    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea,
     base::{Button, Tab, Tabs},
     canvas, div, fill, point,
@@ -193,6 +193,25 @@ impl Titlebar {
                 WindowControlArea::Close => gpui_kit::rgb(0xc42b1c).into(),
                 _ => colors.hover,
             };
+            let icon = icon.render(px(12.), colors.text_secondary);
+            if Platform::CURRENT == Platform::Windows {
+                // Windows presses these itself: the area answers the hit test as its caption
+                // button, and the press must reach the system unhandled, so no mouse listener
+                // may sit on it.
+                return div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label))
+                    .window_control_area(area)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(46.))
+                    .h(size::TITLEBAR)
+                    .hover(|style| style.bg(hover))
+                    .child(icon)
+                    .into_any_element();
+            }
             Button::new(id)
                 .accessibility_label(label)
                 .tab_stop(false)
@@ -212,7 +231,8 @@ impl Titlebar {
                         WindowControlArea::Drag => {}
                     }
                 })
-                .child(icon.render(px(12.), colors.text_secondary))
+                .child(icon)
+                .into_any_element()
         };
         div()
             .flex()
@@ -260,18 +280,8 @@ impl Render for Titlebar {
             .items_center()
             .h(size::TITLEBAR)
             .w_full()
-            .pl(platform.leading_inset())
-            .when(!platform.draws_window_controls(), |bar| bar.pr(space::S2))
             .relative()
             .text_color(theme.colors.text)
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else if Platform::CURRENT != Platform::Windows {
-                    window.start_window_move();
-                }
-            })
             // The line the views hang from. The titlebar has no fill of its own (the workbench
             // paints the chrome under it), so the active tab cannot cover the line: it is drawn
             // on each side of the tab instead.
@@ -287,17 +297,40 @@ impl Render for Titlebar {
                 .bottom_0()
                 .h(px(1.))
             })
+            // The area the window is dragged from: the tabs and the space after them. The window
+            // controls sit beside it, not in it, as the system asks the window which area is
+            // under the pointer and takes the first one that holds it.
             .child(
                 div()
-                    .track_focus(&self.focus)
-                    // The area is a part only for F6: a press on it leaves the keyboard alone.
-                    .on_any_mouse_down(|_, window, _| window.prevent_default())
+                    .id("titlebar-drag")
                     .flex()
-                    .h_full()
+                    .flex_1()
                     .min_w_0()
-                    .child(self.tab_strip(&cut, cx)),
+                    .h_full()
+                    .items_center()
+                    .pl(platform.leading_inset())
+                    .when(!platform.draws_window_controls(), |area| area.pr(space::S2))
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else if Platform::CURRENT != Platform::Windows {
+                            window.start_window_move();
+                        }
+                    })
+                    .child(
+                        div()
+                            .track_focus(&self.focus)
+                            // The area is a part only for F6: a press on it leaves the keyboard
+                            // alone.
+                            .on_any_mouse_down(|_, window, _| window.prevent_default())
+                            .flex()
+                            .h_full()
+                            .min_w_0()
+                            .child(self.tab_strip(&cut, cx)),
+                    )
+                    .child(div().flex_1().min_w(space::S6)),
             )
-            .child(div().flex_1().min_w(space::S6))
             .when(platform.draws_window_controls(), |bar| {
                 bar.child(self.window_controls(window, cx))
             })
