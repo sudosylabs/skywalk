@@ -33,7 +33,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    home::pages::PageId,
+    home::{
+        devices::{CARD_KEY_CONTEXT, OpenCardMenu},
+        pages::PageId,
+    },
     pairing::{
         Pairing,
         sheet::{self, Dismiss, Submit},
@@ -126,6 +129,9 @@ pub(crate) fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
         KeyBinding::new("shift-f6", NoAction, Some(remote::KEY_CONTEXT)),
         KeyBinding::new("f6", FocusNextPart, Some(remote::BAR_KEY_CONTEXT)),
         KeyBinding::new("shift-f6", FocusPreviousPart, Some(remote::BAR_KEY_CONTEXT)),
+        // A computer card's menu, from the keys every system's menus answer to.
+        KeyBinding::new("shift-f10", OpenCardMenu, Some(CARD_KEY_CONTEXT)),
+        KeyBinding::new("menu", OpenCardMenu, Some(CARD_KEY_CONTEXT)),
         KeyBinding::new("enter", Submit, Some(sheet::KEY_CONTEXT)),
         KeyBinding::new(
             "escape",

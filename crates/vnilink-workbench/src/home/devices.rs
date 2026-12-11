@@ -16,7 +16,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Svg, WeakEntity, Window,
+    Svg, WeakEntity, Window, actions,
     base::{Button, LayoutDirection},
     canvas, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _,
@@ -36,6 +36,11 @@ use crate::{
     },
     workbench::tabs::TabService,
 };
+
+actions!(devices, [OpenCardMenu]);
+
+/// The key context of a computer card, where Shift+F10 and the Menu key open its menu.
+pub const CARD_KEY_CONTEXT: &str = "DeviceCard";
 
 /// How many cards a row of the grid holds.
 const COLUMNS: usize = 3;
@@ -239,8 +244,8 @@ impl DevicesPage {
         focused.extend(theme.focus_ring(colors.panel));
         let entity = cx.entity().downgrade();
         let opened = device.clone();
-        let (pointed, keyed) = (entity.clone(), entity.clone());
-        let (pointed_device, keyed_device) = (device.clone(), device.clone());
+        let (pointed, keyed, menu_page) = (entity.clone(), entity.clone(), entity.clone());
+        let (pointed_device, menu_device) = (device.clone(), device.clone());
         let keyed_cards = cards.clone();
         let bounds = self.card_bounds.clone();
         let id = device.id.clone();
@@ -278,19 +283,16 @@ impl DevicesPage {
                     .ok();
                 cx.stop_propagation();
             })
+            .key_context(CARD_KEY_CONTEXT)
+            .on_action(move |_: &OpenCardMenu, window, cx| {
+                menu_page
+                    .update(cx, |page, cx| {
+                        page.open_card_menu(&menu_device, None, window, cx)
+                    })
+                    .ok();
+            })
             .on_key_down(move |event, window, cx| {
                 let keystroke = &event.keystroke;
-                let menu_key = keystroke.key == "contextmenu"
-                    || (keystroke.key == "f10" && keystroke.modifiers.shift);
-                if menu_key {
-                    keyed
-                        .update(cx, |page, cx| {
-                            page.open_card_menu(&keyed_device, None, window, cx)
-                        })
-                        .ok();
-                    cx.stop_propagation();
-                    return;
-                }
                 if keystroke.modifiers.modified() {
                     return;
                 }
@@ -948,12 +950,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_card_menu_opens_from_the_keyboard_and_opens_the_computers_files(cx: &mut TestAppContext) {
+    fn shift_f10_and_the_menu_key_open_a_card_menu_that_opens_the_computers_files(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::language::english(cx);
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys(crate::app::key_bindings(Platform::CURRENT));
             let engine = cx.new(|_| Engine::sample(Sample::List));
             Engine::set_global(engine, cx);
         });
@@ -961,12 +966,28 @@ mod tests {
         let weak = tabs.downgrade();
         let (page, cx) = cx.add_window_view(|_, cx| DevicesPage::new(weak, cx));
         let first = sample()[0].clone();
-        page.update_in(cx, |page, window, cx| {
-            page.open_card_menu(&first, None, window, cx)
-        });
-        cx.run_until_parked();
         let menu = page.read_with(cx, |page, _| page.card_menu.clone());
-        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        let focus_first_card = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let card = page.read(cx).card_focus[&first.id].clone();
+                window.focus(&card, cx);
+            });
+        };
+        // Shift+F10 and the Menu key, which open a context menu on every system, act on the card
+        // that has the keyboard.
+        for keys in ["shift-f10", "menu"] {
+            focus_first_card(cx);
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert!(menu.read_with(cx, |menu, _| menu.is_open()), "{keys}");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!menu.read_with(cx, |menu, _| menu.is_open()), "{keys}");
+        }
+        focus_first_card(cx);
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
         // Open Desktop is highlighted first; Open Files is next.
         cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
