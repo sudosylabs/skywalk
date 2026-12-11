@@ -36,6 +36,7 @@ use vnilink_app::{
 
 pub use words::{entry_size, item_count, modified, now, size};
 
+pub use crate::connection::Ending;
 use crate::{
     computers::Device,
     connection::{self, Refused, Step},
@@ -369,103 +370,6 @@ pub enum Phase {
     /// The connection dropped and the engine is bringing it back.
     Reconnecting,
     Ended(Ending),
-}
-
-/// Why the other computer's files are not shown, in the Electron app's words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ending {
-    /// The other computer doesn't share its files with this one.
-    NotShared,
-    Declined,
-    Unanswered,
-    /// The connection was lost, or never ready.
-    Lost,
-    /// Its version of VniLink doesn't offer Files.
-    Unsupported,
-    /// The two computers are no longer paired.
-    NotPaired,
-    /// This computer's connection engine isn't open.
-    EngineClosed,
-    /// Anything else; what it was is in the log.
-    Failed,
-}
-
-/// What the tab says about an ending: a title, what to do, and whether trying again can help.
-pub struct Wording {
-    pub title: String,
-    pub body: String,
-    pub retry: bool,
-}
-
-impl Ending {
-    fn from_error(error: &FfiError) -> Self {
-        match error {
-            FfiError::NotAdmitted | FfiError::TransferDenied => Self::NotShared,
-            FfiError::Declined => Self::Declined,
-            FfiError::Unanswered => Self::Unanswered,
-            FfiError::NotPaired | FfiError::Unauthorized => Self::NotPaired,
-            FfiError::Timeout | FfiError::Network { .. } | FfiError::NoSession => Self::Lost,
-            FfiError::Unsupported { .. } | FfiError::IncompatibleVersion => Self::Unsupported,
-            FfiError::ShutDown => Self::EngineClosed,
-            _ => Self::Failed,
-        }
-    }
-
-    /// A `--files` sample's ending, by name.
-    pub fn sample(name: &str) -> Option<Self> {
-        Some(match name {
-            "not-shared" => Self::NotShared,
-            "declined" => Self::Declined,
-            "unanswered" => Self::Unanswered,
-            "lost" => Self::Lost,
-            "unsupported" => Self::Unsupported,
-            "not-paired" => Self::NotPaired,
-            "failed" => Self::Failed,
-            _ => return None,
-        })
-    }
-
-    pub fn wording(self, name: &str, words: &crate::language::Messages) -> Wording {
-        let (title, body, retry) = match self {
-            Self::NotShared => (
-                words.files_not_shared_title(name),
-                words.files_not_shared_help(name),
-                true,
-            ),
-            Self::Declined => (
-                words.files_declined_title(name),
-                words.files_declined_help(name),
-                true,
-            ),
-            Self::Unanswered => (
-                words.files_unanswered_title(name),
-                words.files_unanswered_help(name),
-                true,
-            ),
-            Self::Lost => (words.files_lost_title(name), words.files_lost_help(), true),
-            Self::Unsupported => (
-                words.files_unsupported_title(name),
-                words.files_unsupported_help(),
-                false,
-            ),
-            Self::NotPaired => (
-                words.desktop_not_paired_title(name),
-                words.desktop_not_paired_help(),
-                false,
-            ),
-            Self::EngineClosed => (
-                words.desktop_engine_closed_title(),
-                words.desktop_engine_closed_help(),
-                true,
-            ),
-            Self::Failed => (
-                words.files_failed_title(name),
-                words.desktop_failed_help(),
-                true,
-            ),
-        };
-        Wording { title, body, retry }
-    }
 }
 
 /// Where a transfer is.

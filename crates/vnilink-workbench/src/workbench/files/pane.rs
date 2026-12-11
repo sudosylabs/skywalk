@@ -923,7 +923,7 @@ impl FilesTab {
                 false,
             ),
             Phase::Ended(ending) => {
-                let wording = ending.wording(name, words);
+                let wording = ending.wording(crate::connection::Service::Files, name, words);
                 (wording.title, wording.body, wording.retry)
             }
             Phase::Live => unreachable!("a live pane shows its folder"),
