@@ -308,7 +308,8 @@ impl Screen {
                 colour => Some(resolve(colour, colors)),
             };
             if cell.flags.contains(Flags::INVERSE) {
-                let back = bg.unwrap_or_else(|| resolve(Color::Named(NamedColor::Background), colors));
+                let back =
+                    bg.unwrap_or_else(|| resolve(Color::Named(NamedColor::Background), colors));
                 bg = Some(fg);
                 fg = back;
             }
@@ -354,9 +355,7 @@ impl Screen {
             return Mark::None;
         };
         // Matches are in order, so the one that could hold `point` is found by halving.
-        let at = found
-            .matches
-            .partition_point(|found| *found.end() < point);
+        let at = found.matches.partition_point(|found| *found.end() < point);
         match found.matches.get(at) {
             Some(range) if range.contains(&point) && at == found.current => Mark::Current,
             Some(range) if range.contains(&point) => Mark::Found,
@@ -416,9 +415,10 @@ impl Screen {
         };
         let start = Point::new(self.term.topmost_line(), Column(0));
         let end = Point::new(self.term.bottommost_line(), self.term.last_column());
-        let matches: Vec<Match> = RegexIter::new(start, end, Direction::Right, &self.term, &mut regex)
-            .take(MOST_FOUND)
-            .collect();
+        let matches: Vec<Match> =
+            RegexIter::new(start, end, Direction::Right, &self.term, &mut regex)
+                .take(MOST_FOUND)
+                .collect();
         let current = matches.len().saturating_sub(1);
         let count = matches.len();
         self.found = Some(Found {
@@ -448,12 +448,10 @@ impl Screen {
 
     /// Which match the find is on, from one, and how many there are.
     pub fn found(&self) -> Option<(usize, usize)> {
-        self.found
-            .as_ref()
-            .map(|found| match found.matches.len() {
-                0 => (0, 0),
-                count => (found.current + 1, count),
-            })
+        self.found.as_ref().map(|found| match found.matches.len() {
+            0 => (0, 0),
+            count => (found.current + 1, count),
+        })
     }
 
     pub fn end_find(&mut self) {
@@ -663,12 +661,25 @@ mod tests {
     fn resizing_keeps_what_was_written() {
         let mut screen = screen(2, 10);
         screen.feed(b"kept");
-        assert!(screen.resize(Size { rows: 4, columns: 20 }));
-        assert!(!screen.resize(Size { rows: 4, columns: 20 }));
+        assert!(screen.resize(Size {
+            rows: 4,
+            columns: 20
+        }));
+        assert!(!screen.resize(Size {
+            rows: 4,
+            columns: 20
+        }));
         assert_eq!(screen.all_text()[0], "kept");
         assert_eq!(
-            Size { rows: 0, columns: 5000 }.clamped(),
-            Size { rows: 1, columns: 1024 }
+            Size {
+                rows: 0,
+                columns: 5000
+            }
+            .clamped(),
+            Size {
+                rows: 1,
+                columns: 1024
+            }
         );
     }
 
@@ -680,7 +691,10 @@ mod tests {
         assert_eq!(screen.found(), Some((3, 3)));
         screen.find_next(true);
         assert_eq!(screen.found(), Some((1, 3)));
-        assert!(screen.scrolled() > 0, "the first match is in the scrollback");
+        assert!(
+            screen.scrolled() > 0,
+            "the first match is in the scrollback"
+        );
         // Characters a pattern would read are found as themselves.
         assert_eq!(screen.find("(three)"), 1);
         let current = screen.lines()[1]
