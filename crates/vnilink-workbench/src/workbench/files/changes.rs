@@ -405,11 +405,9 @@ impl FilesTab {
             ),
             Asking::ThereBin(bin) => (
                 match entries.as_slice() {
-                    [entry] => words.files_bin_there_one(
-                        entry.name.as_ref(),
-                        bin.key(),
-                        computer.as_ref(),
-                    ),
+                    [entry] => {
+                        words.files_bin_there_one(entry.name.as_ref(), bin.key(), computer.as_ref())
+                    }
                     _ => words.files_bin_there_many(entries.len(), bin.key(), computer.as_ref()),
                 },
                 words.files_bin_there_detail(computer.as_ref(), entries.len()),
