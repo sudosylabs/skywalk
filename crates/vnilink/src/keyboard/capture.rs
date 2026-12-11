@@ -10,8 +10,10 @@
 //! manager would act on here, such as switching applications. A platform hook
 //! asks [`SystemKeys`] about every key it sees and sends the keys it takes to
 //! the desktop as physical keys; it leaves the rest to the window, which
-//! sends them with what they type. Control-Alt-Home is never taken: it is
-//! how the window takes the keyboard back from the other computer.
+//! sends them with what they type. The release keys are never taken: they
+//! are how the window takes the keyboard back from the other computer.
+//! On a Mac they are Control-Option-Escape; elsewhere, where Control-Escape
+//! opens the Start menu and is taken, they are Control-Alt-Home.
 
 use crate::input::usage;
 use crate::OperatingSystem;
@@ -69,7 +71,13 @@ impl SystemKeys {
         let meta = self.held([usage::LEFT_META, usage::RIGHT_META]);
         let control = self.held([usage::LEFT_CONTROL, usage::RIGHT_CONTROL]);
         let alt = self.held([usage::LEFT_ALT, usage::RIGHT_ALT]);
-        if control && alt && key == usage::HOME {
+        let release = match self.system {
+            OperatingSystem::Macos => usage::ESCAPE,
+            OperatingSystem::Windows | OperatingSystem::Linux | OperatingSystem::Other => {
+                usage::HOME
+            }
+        };
+        if control && alt && key == release {
             return false;
         }
         match self.system {
@@ -156,18 +164,15 @@ mod tests {
     }
 
     #[test]
-    fn control_alt_home_stays_with_the_window_on_every_system() {
-        for system in [
-            OperatingSystem::Macos,
-            OperatingSystem::Windows,
-            OperatingSystem::Linux,
+    fn the_release_keys_stay_with_the_window_on_every_system() {
+        for (system, release) in [
+            (OperatingSystem::Macos, usage::ESCAPE),
+            (OperatingSystem::Windows, usage::HOME),
+            (OperatingSystem::Linux, usage::HOME),
         ] {
             let mut keys = SystemKeys::new(system);
             assert_eq!(
-                chord(
-                    &mut keys,
-                    &[usage::LEFT_CONTROL, usage::LEFT_ALT, usage::HOME]
-                ),
+                chord(&mut keys, &[usage::LEFT_CONTROL, usage::LEFT_ALT, release]),
                 (vec![false, false, false], vec![false, false, false]),
                 "{system:?} leaves the release keys to the window"
             );

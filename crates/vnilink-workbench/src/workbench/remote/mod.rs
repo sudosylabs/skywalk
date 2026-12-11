@@ -18,8 +18,8 @@
 //! Characters typing the tab takes text from input methods too: a composition stays here
 //! until it is committed, and then goes as text. With Accessibility allowed, system
 //! shortcuts such as ⌘Tab go to the other computer while the picture has the keyboard.
-//! Control-Alt-Home is the one chord that never goes: it takes the keyboard back and puts it
-//! on the session bar, and Escape there gives it back to the picture.
+//! The release keys ([`release_keys`]) never go: they take the keyboard back and put it on
+//! the session bar, and Escape there gives it back to the picture.
 //!
 //! The session bar ([`bar`]) runs the connection; any state but a live desktop is a card
 //! ([`card`]) over the dimmed last picture, saying what happened and what can be done.
@@ -48,6 +48,7 @@ use crate::{
         placement, remote_point, usage_for_key_name,
     },
     icons::Icon,
+    platform::Platform,
     settings::{
         Settings,
         model::{PictureSize, Typing},
@@ -91,6 +92,15 @@ actions!(
         ReturnToPicture,
     ]
 );
+
+/// The keys that take the keyboard back from the picture: Control-Option-Escape on a Mac,
+/// Control-Alt-Home elsewhere, where Control-Escape belongs to the Start menu.
+pub fn release_keys(platform: Platform) -> &'static str {
+    match platform {
+        Platform::MacOs => "ctrl-alt-escape",
+        Platform::Windows | Platform::Linux => "ctrl-alt-home",
+    }
+}
 
 /// The key context of a desktop's picture.
 pub const KEY_CONTEXT: &str = "RemoteDesktop";
@@ -837,7 +847,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn control_alt_home_puts_the_keyboard_on_the_bar_and_escape_gives_it_back(
+    fn the_release_keys_put_the_keyboard_on_the_bar_and_escape_gives_it_back(
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
@@ -846,7 +856,11 @@ mod tests {
             cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
             crate::settings::Settings::set_for_test(cx);
             cx.bind_keys([
-                KeyBinding::new("ctrl-alt-home", ReleaseKeyboard, Some(KEY_CONTEXT)),
+                KeyBinding::new(
+                    release_keys(Platform::CURRENT),
+                    ReleaseKeyboard,
+                    Some(KEY_CONTEXT),
+                ),
                 KeyBinding::new("escape", ReturnToPicture, Some(BAR_KEY_CONTEXT)),
             ]);
         });
@@ -865,7 +879,7 @@ mod tests {
         };
         assert!(picture_has_keys(cx), "the picture starts with the keyboard");
 
-        cx.simulate_keystrokes("ctrl-alt-home");
+        cx.simulate_keystrokes(release_keys(Platform::CURRENT));
         assert!(
             has_keys("Picture size", cx) && !picture_has_keys(cx),
             "the bar's first control takes the keyboard"

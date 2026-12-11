@@ -107,7 +107,11 @@ fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
         KeyBinding::new(open_invitation, OpenInvitation, Some(KEY_CONTEXT)),
         KeyBinding::new(settings, OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(sheet::KEY_CONTEXT)),
-        KeyBinding::new("ctrl-alt-home", ReleaseKeyboard, Some(remote::KEY_CONTEXT)),
+        KeyBinding::new(
+            remote::release_keys(platform),
+            ReleaseKeyboard,
+            Some(remote::KEY_CONTEXT),
+        ),
         KeyBinding::new("escape", ReturnToPicture, Some(remote::BAR_KEY_CONTEXT)),
         KeyBinding::new("enter", Submit, Some(sheet::KEY_CONTEXT)),
         KeyBinding::new(
