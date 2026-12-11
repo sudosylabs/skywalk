@@ -12,6 +12,10 @@ name = "vnilink-workbench"
 path = "src/main.rs"
 
 [dependencies]
+# The screen a terminal tab draws: its grid, scrollback and the escape sequences that change
+# them, as Zed's terminal uses it. Only the model and its parser are used; the shell runs
+# on the other computer.
+alacritty_terminal = { version = "=0.26.0", default-features = false }
 dirs = "=5.0.1"
 fluent-typed = { version = "=0.10.1", features = ["langneg"] }
 futures = "=0.3.34"

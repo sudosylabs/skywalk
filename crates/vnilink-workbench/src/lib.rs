@@ -22,6 +22,8 @@
 //!   then wait for the other computer to let this one in.
 //! - [`desktop`] connects a computer's tab to its desktop and turns this computer's input
 //!   into the other's; [`files`] opens a computer's Files service and follows its transfers.
+//! - [`terminal`] reads a computer's shell into the grid its terminal tab draws, and turns
+//!   keys into what the shell reads.
 //! - [`diagnostics`] exports what explains a session, and shows where the logs are.
 //! - [`workbench`] owns the window: its titlebar, the tab service and the open tabs; a
 //!   computer's tab ([`workbench::remote`]) draws its desktop, and its Files tab
@@ -50,6 +52,7 @@ pub mod platform;
 pub mod settings;
 pub mod sign_in;
 pub mod telemetry;
+pub mod terminal;
 pub mod theme;
 pub mod ui;
 pub mod workbench;
