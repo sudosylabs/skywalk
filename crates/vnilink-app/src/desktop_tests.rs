@@ -1067,20 +1067,20 @@ fn terminal_ffi_round_trip_resize_exit_and_close() {
         })
         .unwrap();
     terminal.input(b"stty size; exit 9\n".to_vec()).unwrap();
+    // Read as a view does: awaiting each event, not polling.
     let mut output = Vec::new();
-    let mut code = None;
-    crate::wait::wait_until("the terminal to exit", || {
-        while let Some(event) = terminal.poll() {
-            match event {
-                FfiTerminalEvent::Output { bytes } => output.extend(bytes),
-                FfiTerminalEvent::Exited { code: value } => code = Some(value),
-                FfiTerminalEvent::Failed { message } => panic!("{message}"),
-                FfiTerminalEvent::OutputGap { lost_bytes } => {
+    let code = crate::wait::block_on("the terminal to exit", async {
+        loop {
+            match terminal.next_event().await {
+                Some(FfiTerminalEvent::Output { bytes }) => output.extend(bytes),
+                Some(FfiTerminalEvent::Exited { code }) => break Some(code),
+                Some(FfiTerminalEvent::Failed { message }) => panic!("{message}"),
+                Some(FfiTerminalEvent::OutputGap { lost_bytes }) => {
                     panic!("unexpected output gap {lost_bytes}")
                 }
+                None => break None,
             }
         }
-        code.is_some()
     });
     assert_eq!(code, Some(9));
     assert!(String::from_utf8(output).unwrap().contains("31 95"));

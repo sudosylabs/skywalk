@@ -29,6 +29,18 @@ pub enum FfiTerminalEvent {
     Failed { message: String },
     OutputGap { lost_bytes: u64 },
 }
+impl From<vnilink::terminal::TerminalEvent> for FfiTerminalEvent {
+    fn from(event: vnilink::terminal::TerminalEvent) -> Self {
+        match event {
+            vnilink::terminal::TerminalEvent::Output(bytes) => Self::Output { bytes },
+            vnilink::terminal::TerminalEvent::Exited(code) => Self::Exited { code },
+            vnilink::terminal::TerminalEvent::OutputGap(lost_bytes) => {
+                Self::OutputGap { lost_bytes }
+            }
+            vnilink::terminal::TerminalEvent::Failed(message) => Self::Failed { message },
+        }
+    }
+}
 pub struct TerminalService {
     inner: vnilink::RemoteTerminalService,
 }
@@ -47,16 +59,12 @@ impl TerminalService {
         self.inner.resize(size.into()).map_err(map_error)
     }
     pub fn poll(&self) -> Option<FfiTerminalEvent> {
-        self.inner.poll().map(|event| match event {
-            vnilink::terminal::TerminalEvent::Output(bytes) => FfiTerminalEvent::Output { bytes },
-            vnilink::terminal::TerminalEvent::Exited(code) => FfiTerminalEvent::Exited { code },
-            vnilink::terminal::TerminalEvent::OutputGap(lost_bytes) => {
-                FfiTerminalEvent::OutputGap { lost_bytes }
-            }
-            vnilink::terminal::TerminalEvent::Failed(message) => {
-                FfiTerminalEvent::Failed { message }
-            }
-        })
+        self.inner.poll().map(Into::into)
+    }
+    /// Waits for the next event, for a view that reads output as it comes rather than
+    /// polling. `None` once the service has ended and every event has been read.
+    pub async fn next_event(&self) -> Option<FfiTerminalEvent> {
+        self.inner.next().await.map(Into::into)
     }
     pub fn close(&self) {
         self.inner.close();

@@ -34,6 +34,31 @@ pub(crate) fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T
     }
 }
 
+/// Runs `future` on this thread until it finishes, and panics naming `what` if that takes
+/// longer than [`WITHIN`]: for the calls a view awaits instead of polling.
+pub(crate) fn block_on<F: std::future::Future>(what: &str, future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::sync::Arc::new(Unpark(std::thread::current())).into();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    let started = Instant::now();
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+        let left = WITHIN.checked_sub(started.elapsed());
+        let Some(left) = left else {
+            panic!("waited {WITHIN:?} for {what}, which did not happen");
+        };
+        std::thread::park_timeout(left);
+    }
+}
+
 /// [`wait_for`] a condition that carries no value.
 pub(crate) fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     wait_for(what, || condition().then_some(()));

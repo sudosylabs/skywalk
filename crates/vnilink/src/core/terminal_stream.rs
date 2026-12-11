@@ -115,6 +115,13 @@ impl RemoteTerminalService {
     pub fn poll(&self) -> Option<TerminalEvent> {
         lock(&self.events).try_recv().ok()
     }
+    /// Waits for the next event: output, the shell's exit or failure, or a gap in the output.
+    /// Returns `None` once the service has ended and every event it sent has been read. The
+    /// lock is held only while the channel is looked at, so the future can move between
+    /// threads.
+    pub async fn next(&self) -> Option<TerminalEvent> {
+        std::future::poll_fn(|cx| lock(&self.events).poll_recv(cx)).await
+    }
     pub fn close(&self) {
         self.stop.send_replace(true);
     }
