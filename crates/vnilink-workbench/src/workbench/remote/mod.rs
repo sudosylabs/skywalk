@@ -40,8 +40,8 @@ use gpui_kit::{
 };
 use vnilink_app::{FfiDisplay, FfiPointerButton};
 
-pub use self::bar::BAR_KEY_CONTEXT;
 use self::bar::Bar;
+pub use self::{bar::BAR_KEY_CONTEXT, card::CONFIRM_KEY_CONTEXT};
 use crate::{
     computers::Device,
     desktop::{
@@ -91,6 +91,8 @@ actions!(
         ReleaseKeyboard,
         /// Gives the keyboard back to the picture from the session bar.
         ReturnToPicture,
+        /// Answers the question before restarting or shutting down with Cancel.
+        DismissConfirmation,
     ]
 );
 
@@ -143,8 +145,10 @@ pub struct RemoteTab {
     hovered: bool,
     muted: bool,
     bar: Bar,
-    /// Restart or shut down is being asked.
+    /// Restart or shut down is being asked, in a card with these focus handles.
     confirming: bool,
+    confirm: FocusHandle,
+    confirm_cancel: FocusHandle,
     frames: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -215,7 +219,7 @@ impl RemoteTab {
     pub fn sample_show(&mut self, part: &str, window: &mut Window, cx: &mut Context<Self>) {
         match part {
             "details" => self.bar.details = true,
-            "confirm" => self.confirming = true,
+            "confirm" => self.confirm_power(window, cx),
             "more" => self.bar.open_more(window, cx),
             "notice" => {
                 let name = self.device.name.clone();
@@ -289,6 +293,8 @@ impl RemoteTab {
             muted: false,
             bar,
             confirming: false,
+            confirm: cx.focus_handle(),
+            confirm_cancel: cx.focus_handle(),
             frames: None,
             _subscriptions: subscriptions,
         }
@@ -905,5 +911,58 @@ mod tests {
 
         cx.simulate_keystrokes("escape");
         assert!(picture_has_keys(cx), "Escape gives the keyboard back");
+    }
+
+    #[gpui::test]
+    fn the_power_question_starts_on_cancel_keeps_the_keyboard_and_escape_cancels(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys(crate::app::key_bindings(Platform::CURRENT));
+        });
+        let Devices::Ready(devices) = Sample::List.devices() else {
+            unreachable!("the list sample is ready");
+        };
+        let device = devices[0].clone();
+        let mut tab = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let remote = cx.new(|cx| RemoteTab::sample(device, Phase::Live, window, cx));
+            tab = Some(remote.clone());
+            Root::new(remote, window, cx)
+        });
+        let tab = tab.expect("the tab was made");
+        cx.update(|window, cx| tab.update(cx, |tab, cx| tab.sample_show("confirm", window, cx)));
+        let mut story = vec![];
+        for key in ["", "tab", "tab", "tab", "shift-tab"] {
+            if !key.is_empty() {
+                cx.simulate_keystrokes(key);
+            }
+            let focused = ["Cancel", "Shut Down", "Restart"]
+                .into_iter()
+                .find(|label| has_keys(label, cx))
+                .unwrap_or("outside the question");
+            story.push(focused);
+        }
+        assert_eq!(
+            story,
+            ["Cancel", "Shut Down", "Restart", "Cancel", "Restart"],
+            "the keyboard starts on Cancel and stays in the question"
+        );
+        cx.simulate_keystrokes("escape");
+        let (asking, picture) = cx.update(|window, cx| {
+            let tab = tab.read(cx);
+            (tab.confirming, tab.focus.is_focused(window))
+        });
+        assert_eq!(
+            (asking, picture),
+            (false, true),
+            "Escape cancels, back to the picture"
+        );
     }
 }

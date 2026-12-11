@@ -309,10 +309,7 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         .into_entry(),
         MenuItem::new(
             messages(cx).remote_power_menu(),
-            on_tab(tab, |tab, _, cx| {
-                tab.confirming = true;
-                cx.notify();
-            }),
+            on_tab(tab, |tab, window, cx| tab.confirm_power(window, cx)),
         )
         .disabled(asking)
         .into_entry(),

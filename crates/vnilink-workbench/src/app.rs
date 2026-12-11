@@ -43,7 +43,7 @@ use crate::{
     theme::{Material, Scheme, Theme},
     workbench::{
         CloseTab, FocusNextPart, FocusPreviousPart, KEY_CONTEXT, Workbench,
-        remote::{self, ReleaseKeyboard, ReturnToPicture},
+        remote::{self, DismissConfirmation, ReleaseKeyboard, ReturnToPicture},
     },
 };
 
@@ -113,6 +113,11 @@ pub(crate) fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
             Some(remote::KEY_CONTEXT),
         ),
         KeyBinding::new("escape", ReturnToPicture, Some(remote::BAR_KEY_CONTEXT)),
+        KeyBinding::new(
+            "escape",
+            DismissConfirmation,
+            Some(remote::CONFIRM_KEY_CONTEXT),
+        ),
         KeyBinding::new("f6", FocusNextPart, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-f6", FocusPreviousPart, Some(KEY_CONTEXT)),
         // The other computer's programs have F6 too: the picture sends it there, and the

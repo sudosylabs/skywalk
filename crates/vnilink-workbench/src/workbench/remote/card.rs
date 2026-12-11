@@ -6,15 +6,17 @@
 // ---------------------------------------------------------------------------------------------
 
 //! The cards over a remote tab's dimmed picture: what is happening when the desktop isn't
-//! live, and the question before restarting or shutting down the other computer.
+//! live, and the question before restarting or shutting down the other computer. The question
+//! is a modal dialog: the keyboard starts on Cancel and stays in it, and Escape cancels.
 
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, div,
+    Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Window, base::FocusTrapElement as _, div,
     prelude::FluentBuilder, px,
 };
 use vnilink_app::FfiSystemAction;
 
-use super::RemoteTab;
+use super::{DismissConfirmation, RemoteTab};
 use crate::{
     desktop::{Phase, SystemRequest},
     theme::{Theme, space, text},
@@ -23,6 +25,9 @@ use crate::{
 };
 
 const CARD_WIDTH: Pixels = px(400.);
+
+/// The key context of the question before restarting or shutting down.
+pub const CONFIRM_KEY_CONTEXT: &str = "RemoteConfirm";
 
 impl RemoteTab {
     pub(super) fn card(&self, phase: &Phase, cx: &mut Context<Self>) -> impl IntoElement {
@@ -105,11 +110,8 @@ impl RemoteTab {
                 words.desktop_cancel(),
                 ButtonKind::Secondary,
             )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.confirming = false;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            })),
+            .track_focus(&self.confirm_cancel)
+            .on_click(cx.listener(|this, _, window, cx| this.dismiss_confirmation(window, cx))),
             action(
                 "remote-shut-down",
                 words.desktop_shut_down(),
@@ -123,14 +125,40 @@ impl RemoteTab {
                 FfiSystemAction::Restart,
             ),
         ];
-        self.card_with(
-            words.desktop_confirm_power(name),
-            words.desktop_confirm_power_help(name),
-            buttons,
-            cx,
-        )
+        let title = words.desktop_confirm_power(name);
+        let card = self
+            .card_box(
+                title.clone(),
+                words.desktop_confirm_power_help(name),
+                buttons,
+                cx,
+            )
+            .key_context(CONFIRM_KEY_CONTEXT)
+            .track_focus(&self.confirm)
+            .on_action(cx.listener(|this, _: &DismissConfirmation, window, cx| {
+                this.dismiss_confirmation(window, cx)
+            }))
+            .role(Role::Dialog)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
+            .aria_label(SharedString::from(title))
+            .focus_trap("remote-confirm-trap", &self.confirm);
+        self.scrim(card, cx)
     }
 
+    /// Asks before restarting or shutting down, with the keyboard on Cancel.
+    pub(super) fn confirm_power(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirming = true;
+        self.confirm_cancel.focus(window, cx);
+        cx.notify();
+    }
+
+    fn dismiss_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirming = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The card over the dimmed picture.
     fn card_with(
         &self,
         title: String,
@@ -138,8 +166,12 @@ impl RemoteTab {
         buttons: Vec<TextButton>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = Theme::get(cx);
-        let colors = &theme.colors;
+        let card = self.card_box(title, body, buttons, cx);
+        self.scrim(card, cx)
+    }
+
+    fn scrim(&self, card: impl IntoElement, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = &Theme::get(cx).colors;
         div()
             .absolute()
             .inset_0()
@@ -147,38 +179,48 @@ impl RemoteTab {
             .items_center()
             .justify_center()
             .when(self.picture.is_some(), |scrim| scrim.bg(colors.scrim))
+            .child(card)
+    }
+
+    fn card_box(
+        &self,
+        title: String,
+        body: String,
+        buttons: Vec<TextButton>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        div()
+            .id("remote-card")
+            .occlude()
+            .w(CARD_WIDTH)
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .p(space::S6)
+            .rounded(theme.radius.lg)
+            .bg(colors.panel)
+            .shadow(theme.float())
             .child(
                 div()
-                    .id("remote-card")
-                    .occlude()
-                    .w(CARD_WIDTH)
+                    .text_size(text::PAGE)
+                    .text_color(colors.text)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(text::BODY)
+                    .text_color(colors.text_secondary)
+                    .child(body),
+            )
+            .child(
+                div()
                     .flex()
-                    .flex_col()
+                    .justify_end()
                     .gap(space::S2)
-                    .p(space::S6)
-                    .rounded(theme.radius.lg)
-                    .bg(colors.panel)
-                    .shadow(theme.float())
-                    .child(
-                        div()
-                            .text_size(text::PAGE)
-                            .text_color(colors.text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(text::BODY)
-                            .text_color(colors.text_secondary)
-                            .child(body),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(space::S2)
-                            .pt(space::S3)
-                            .children(buttons),
-                    ),
+                    .pt(space::S3)
+                    .children(buttons),
             )
     }
 }

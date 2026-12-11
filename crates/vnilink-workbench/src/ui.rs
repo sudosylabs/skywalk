@@ -20,8 +20,9 @@ pub use self::{
 };
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window,
     base::{Button, Radio, RadioGroup, Switch},
     div,
     prelude::FluentBuilder as _,
@@ -57,6 +58,7 @@ pub struct TextButton {
     icon: Option<Icon>,
     disabled: bool,
     focus_on_click: bool,
+    focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -69,8 +71,15 @@ impl TextButton {
             icon: None,
             disabled: false,
             focus_on_click: false,
+            focus: None,
             on_click: None,
         }
+    }
+
+    /// Gives the button `focus`, so its owner can put the keyboard on it.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -101,11 +110,13 @@ impl TextButton {
 
 impl RenderOnce for TextButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = self.focus_on_click.then(|| {
-            window
-                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone()
+        let focus = self.focus.clone().or_else(|| {
+            self.focus_on_click.then(|| {
+                window
+                    .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone()
+            })
         });
         let theme = Theme::get(cx);
         let colors = &theme.colors;
