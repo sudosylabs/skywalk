@@ -215,8 +215,9 @@ pub fn open_window(
         move |window, cx| {
             let theme = Theme::get(cx);
             if theme.available() == Material::Vibrancy {
-                crate::platform::show_material(window, theme.scheme);
+                crate::platform::show_material(window);
             }
+            crate::platform::follow_scheme(window, theme.scheme);
             if follows_theme {
                 window
                     .observe_window_appearance(follow_theme_setting)

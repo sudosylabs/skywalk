@@ -132,12 +132,12 @@ fn has_mica() -> bool {
     false
 }
 
-/// Puts the system's sidebar material behind the window's content, drawn in `scheme`. GPUI's
+/// Puts the system's sidebar material behind the window's content. GPUI's
 /// own blur strips the material's tint and saturation, leaving a grey blur; this view keeps
 /// them, follows the window's active state and honours Reduce Transparency, as Finder's
 /// sidebar does. The window's background must be transparent for it to show.
 #[cfg(target_os = "macos")]
-pub fn show_material(window: &gpui_kit::Window, scheme: Scheme) {
+pub fn show_material(window: &gpui_kit::Window) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
         NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
@@ -163,7 +163,6 @@ pub fn show_material(window: &gpui_kit::Window, scheme: Scheme) {
     let Some(content) = ns_window.contentView() else {
         return;
     };
-    set_appearance(&ns_window, scheme);
     let material = NSVisualEffectView::initWithFrame(mtm.alloc(), content.bounds());
     material.setMaterial(NSVisualEffectMaterial::Sidebar);
     material.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
@@ -174,8 +173,9 @@ pub fn show_material(window: &gpui_kit::Window, scheme: Scheme) {
     content.addSubview_positioned_relativeTo(&material, NSWindowOrderingMode::Below, None);
 }
 
-/// Draws the window's own parts (the material, the traffic lights) light or dark as `scheme`
-/// is, which the Theme setting may choose against the system's appearance.
+/// Draws the window's own parts (the material, the traffic lights on macOS, Mica and the
+/// window's border on Windows) light or dark as `scheme` is, which the Theme setting may
+/// choose against the system's appearance.
 #[cfg(target_os = "macos")]
 pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme) {
     use objc2_app_kit::NSView;
@@ -210,8 +210,43 @@ fn set_appearance(ns_window: &objc2_app_kit::NSWindow, scheme: Scheme) {
     ns_window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn show_material(_: &gpui_kit::Window, _: Scheme) {}
+#[cfg(windows)]
+pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            window: isize,
+            attribute: u32,
+            value: *const std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    /// `DWMWA_USE_IMMERSIVE_DARK_MODE`: Windows 10 20H1 and later.
+    const IMMERSIVE_DARK_MODE: u32 = 20;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let dark = i32::from(matches!(scheme, Scheme::Dark | Scheme::HighContrast));
+    // SAFETY: the handle is the window's live HWND, and the attribute's value is a BOOL, read
+    // for its size. A Windows without the attribute refuses it, which leaves the system's own.
+    unsafe {
+        DwmSetWindowAttribute(
+            handle.hwnd.get(),
+            IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            size_of::<i32>() as u32,
+        );
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
+pub fn show_material(_: &gpui_kit::Window) {}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn follow_scheme(_: &gpui_kit::Window, _: Scheme) {}
