@@ -98,14 +98,15 @@ impl SettingsPage {
                     PromptLevel::Warning,
                     &words.settings_use_public_relays_title(),
                     Some(&words.settings_use_public_relays_detail(count)),
+                    // Cancel comes first, so Return keeps the relays.
                     &[
-                        words.settings_use_public_relays().as_str(),
                         words.settings_cancel().as_str(),
+                        words.settings_use_public_relays().as_str(),
                     ],
                     cx,
                 );
                 cx.spawn(async move |page, cx| {
-                    if answer.await.ok() != Some(0) {
+                    if answer.await.ok() != Some(1) {
                         // The choice shown is the relays kept, which did not change.
                         page.update(cx, |_, cx| cx.notify()).ok();
                         return;
