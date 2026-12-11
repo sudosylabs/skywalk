@@ -12,11 +12,11 @@
 //! between tabs and Enter opens one, as gpui-base's tab list provides.
 
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    WindowControlArea,
+    AnyElement, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, PathBuilder, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea,
     base::{Button, Tab, Tabs},
-    div,
+    canvas, div, point,
     prelude::FluentBuilder as _,
     px,
 };
@@ -24,7 +24,7 @@ use gpui_kit::{
 use crate::{
     icons::Icon,
     platform::Platform,
-    theme::{Theme, inset_ring, size, space, text},
+    theme::{Theme, size, space, text},
     ui::presence_dot,
     workbench::tabs::{TabService, TabsChanged},
 };
@@ -46,6 +46,7 @@ impl Titlebar {
     fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let colors = theme.colors.clone();
+        let high_contrast = theme.is_high_contrast();
         let service = self.tabs.read(cx);
         let count = service.tabs().len();
         let items: Vec<AnyElement> = service
@@ -59,57 +60,39 @@ impl Titlebar {
                 let label = tab.label(cx);
                 let icon = tab.icon(cx);
                 let presence = tab.presence(cx);
-                let (background, foreground, lift) = match (selected, theme.is_high_contrast()) {
-                    (true, true) => (colors.selected, colors.on_ink, None),
-                    (true, false) => (colors.selected, colors.text, Some(colors.line)),
-                    (false, true) => (colors.window, colors.text, Some(colors.text)),
-                    (false, false) => (colors.window, colors.text_muted, None),
+                let surface = tab.surface(cx).color(&colors);
+                let foreground = match selected || high_contrast {
+                    true => colors.text,
+                    false => colors.text_muted,
                 };
                 let tabs = self.tabs.clone();
                 let close_tabs = self.tabs.clone();
                 let middle_tabs = self.tabs.clone();
                 let focused = theme.focus_ring(colors.window);
                 let group = SharedString::from(format!("tab-{index}"));
-                Tab::new(("tab", id.as_u64()))
-                    .selected(selected)
-                    .accessibility_label(label.clone())
-                    .set_position(index + 1, count)
-                    .group(group.clone())
+                // The tab's own row; below it the stem that reaches the titlebar's line.
+                let row = div()
                     .flex()
-                    .flex_none()
                     .items_center()
                     .h(size::CONTROL)
+                    .gap(space::S1H)
                     .rounded(theme.radius.md)
-                    .bg(background)
-                    .text_color(foreground)
-                    .text_size(text::CONTROL)
-                    .when_some(lift, |tab, line| tab.shadow(vec![inset_ring(line, px(1.))]))
-                    .when(!selected, |tab| {
-                        tab.hover(|style| style.bg(colors.hover).text_color(colors.text))
+                    .when(!selected, |row| {
+                        row.group_hover(group.clone(), |style| style.bg(colors.hover))
                     })
-                    .focus_visible(|style| style.shadow(focused))
-                    .on_click(move |_, window, cx| {
-                        tabs.update(cx, |tabs, cx| tabs.select(id, window, cx));
-                    })
-                    .when(permanent, |tab| {
+                    .when(permanent, |row| {
                         // Home cannot close, so it is only as wide as its name.
-                        tab.gap(space::S1H)
-                            .px(space::S2H)
+                        row.px(space::S2H)
                             .child(icon.render(size::ICON_TAB, foreground))
                             .child(label.clone())
                     })
-                    .when(!permanent, |tab| {
-                        tab.w(size::TAB_WIDTH)
-                            .gap(space::S1H)
+                    .when(!permanent, |row| {
+                        row.w_full()
                             .pl(space::S2H)
                             .pr(space::S1)
-                            .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-                                cx.stop_propagation();
-                                middle_tabs.update(cx, |tabs, cx| tabs.close(id, window, cx));
-                            })
                             .child(icon.render(size::ICON_TAB, foreground))
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                            .when_some(presence, |tab, tone| tab.child(presence_dot(tone, cx)))
+                            .when_some(presence, |row, tone| row.child(presence_dot(tone, cx)))
                             .child(
                                 Button::new(("close", id.as_u64()))
                                     .accessibility_label(SharedString::from(
@@ -126,7 +109,7 @@ impl Titlebar {
                                     .when(!selected, |close| {
                                         close
                                             .invisible()
-                                            .group_hover(group, |style| style.visible())
+                                            .group_hover(group.clone(), |style| style.visible())
                                     })
                                     .hover(|style| style.bg(colors.pressed))
                                     .on_click(move |_, window, cx| {
@@ -137,16 +120,56 @@ impl Titlebar {
                                     })
                                     .child(Icon::Close.render(px(11.), foreground)),
                             )
+                    });
+                Tab::new(("tab", id.as_u64()))
+                    .selected(selected)
+                    .accessibility_label(label.clone())
+                    .set_position(index + 1, count)
+                    .group(group.clone())
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .h(size::CONTROL + space::S2H)
+                    .pb(space::S2H)
+                    .rounded_t(theme.radius.md)
+                    .text_color(foreground)
+                    .text_size(text::CONTROL)
+                    .when(selected, |tab| {
+                        let edge = match high_contrast {
+                            true => colors.selected,
+                            false => colors.line,
+                        };
+                        tab.bg(surface)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(joined(surface, edge, theme.radius.md))
                     })
+                    .when(!selected, |tab| {
+                        tab.hover(|style| style.text_color(colors.text))
+                    })
+                    .when(!permanent, |tab| {
+                        tab.w(size::TAB_WIDTH)
+                            .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                                cx.stop_propagation();
+                                middle_tabs.update(cx, |tabs, cx| tabs.close(id, window, cx));
+                            })
+                    })
+                    .focus_visible(|style| style.shadow(focused))
+                    .on_click(move |_, window, cx| {
+                        tabs.update(cx, |tabs, cx| tabs.select(id, window, cx));
+                    })
+                    .child(row)
                     .into_any_element()
             })
             .collect();
         Tabs::new("open-views")
             .aria_label(crate::language::messages(cx).tabs_open_views())
             .flex()
-            .items_center()
+            .items_end()
+            .h_full()
             .gap(space::S1)
             .min_w_0()
+            // The joined tab's curves reach past its sides, into the gap beside it.
+            .px(SHOULDER)
             .overflow_hidden()
             // A press on a tab selects it; it must not also start dragging the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -229,6 +252,7 @@ impl Render for Titlebar {
             .w_full()
             .pl(platform.leading_inset())
             .when(!platform.draws_window_controls(), |bar| bar.pr(space::S2))
+            .relative()
             .bg(theme.colors.window)
             .text_color(theme.colors.text)
             .window_control_area(WindowControlArea::Drag)
@@ -239,11 +263,84 @@ impl Render for Titlebar {
                     window.start_window_move();
                 }
             })
+            // The line the views hang from; the active tab is cut from it, so it is drawn first.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme.colors.line),
+            )
             .child(self.tab_strip(cx))
             .child(div().flex_1().min_w(space::S6))
             .when(platform.draws_window_controls(), |bar| {
                 bar.child(self.window_controls(window, cx))
             })
             .font_weight(FontWeight::NORMAL)
+    }
+}
+
+/// How far the active tab's curves reach past its sides.
+const SHOULDER: Pixels = px(8.);
+
+/// The active tab's outline, which carries the titlebar's line up and around the tab, and the
+/// curves that join the tab to that line on each side, filled with the view's colour.
+fn joined(surface: Hsla, edge: Hsla, radius: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| paint_joined(bounds, surface, edge, radius, window),
+    )
+    .absolute()
+    .top_0()
+    .bottom_0()
+    .left(-SHOULDER)
+    .right(-SHOULDER)
+}
+
+fn paint_joined(
+    bounds: Bounds<Pixels>,
+    surface: Hsla,
+    edge: Hsla,
+    radius: Pixels,
+    window: &mut Window,
+) {
+    // Lines are 1 px wide, so their centres sit half a pixel in.
+    let half = px(0.5);
+    let curve = SHOULDER - px(1.);
+    let corner = radius - half;
+    let top = bounds.top() + half;
+    let bottom = bounds.bottom();
+    let line = bottom - half;
+    let left = bounds.left() + SHOULDER + half;
+    let right = bounds.right() - SHOULDER - half;
+
+    // Each curve is filled with the view's colour, over the titlebar's line beneath it.
+    for (side, out) in [(left, -curve), (right, curve)] {
+        let inside = side - out.signum() * px(1.);
+        let mut fill = PathBuilder::fill();
+        fill.move_to(point(side, line - curve));
+        fill.arc_to(point(curve, curve), px(0.), false, out < px(0.), point(side + out, line));
+        fill.line_to(point(side + out, bottom));
+        fill.line_to(point(inside, bottom));
+        fill.line_to(point(inside, line - curve));
+        fill.close();
+        if let Ok(path) = fill.build() {
+            window.paint_path(path, surface);
+        }
+    }
+
+    let mut outline = PathBuilder::stroke(px(1.));
+    outline.move_to(point(left - curve, line));
+    outline.arc_to(point(curve, curve), px(0.), false, false, point(left, line - curve));
+    outline.line_to(point(left, top + corner));
+    outline.arc_to(point(corner, corner), px(0.), false, true, point(left + corner, top));
+    outline.line_to(point(right - corner, top));
+    outline.arc_to(point(corner, corner), px(0.), false, true, point(right, top + corner));
+    outline.line_to(point(right, line - curve));
+    outline.arc_to(point(curve, curve), px(0.), false, false, point(right + curve, line));
+    if let Ok(path) = outline.build() {
+        window.paint_path(path, edge);
     }
 }

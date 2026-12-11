@@ -373,8 +373,7 @@ impl Render for Home {
                     .justify_between()
                     .w(size::SIDEBAR)
                     .h_full()
-                    .px(space::S2)
-                    .pb(space::S2)
+                    .p(space::S2)
                     .child(
                         div()
                             .id("sidebar-pages")
@@ -389,6 +388,7 @@ impl Render for Home {
                     .role(gpui_kit::Role::Main)
                     .flex_1()
                     .min_w_0()
+                    .mt(space::S2)
                     .mr(space::S2)
                     .mb(space::S2)
                     .rounded(theme.radius.lg)

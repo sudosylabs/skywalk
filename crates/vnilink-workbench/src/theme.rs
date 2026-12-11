@@ -203,7 +203,7 @@ pub mod space {
     pub const S1: Pixels = px(4.);
     /// An icon to its label in a tab.
     pub const S1H: Pixels = px(6.);
-    /// The panel's inset; the gap between pill tabs.
+    /// The panel's inset; the gap between tabs.
     pub const S2: Pixels = px(8.);
     /// A sidebar row's padding.
     pub const S2H: Pixels = px(10.);

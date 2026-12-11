@@ -49,9 +49,9 @@ use crate::{
         Settings,
         model::{PictureSize, Typing},
     },
-    theme::Theme,
+    theme::{Theme, space},
     ui::Tone,
-    workbench::tabs::{TabItem, TabService},
+    workbench::tabs::{Surface, TabItem, TabService},
 };
 
 /// Shows `device`'s remote desktop: its tab when one is open, else a new one.
@@ -697,11 +697,15 @@ impl TabItem for RemoteTab {
             Phase::Ended(_) => Tone::Idle,
         })
     }
+
+    fn surface(&self) -> Surface {
+        Surface::Stage
+    }
 }
 
 impl Render for RemoteTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
+        let theme = Theme::get(cx).clone();
         let phase = self.session.read(cx).phase().clone();
         let live = phase == Phase::Live;
         let controlling = live && self.session.read(cx).controlling();
@@ -746,6 +750,19 @@ impl Render for RemoteTab {
             }
             phase => stage = stage.child(self.card(phase, cx)),
         }
-        stage
+        // The stage hangs from the titlebar's line, which the active tab is cut from.
+        div()
+            .size_full()
+            .px(space::S2)
+            .pb(space::S2)
+            .bg(theme.colors.window)
+            .child(
+                stage
+                    .rounded_b(theme.radius.lg)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(theme.colors.line),
+            )
     }
 }

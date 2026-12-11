@@ -692,8 +692,7 @@ impl Render for FilesTab {
             .flex()
             .flex_col()
             .gap(space::S2H)
-            .px(space::S2)
-            .pb(space::S2)
+            .p(space::S2)
             .bg(theme.colors.window)
             .child(
                 div()

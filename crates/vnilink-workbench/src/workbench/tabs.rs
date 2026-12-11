@@ -23,7 +23,31 @@ use gpui_kit::{
     SharedString, Task, Window,
 };
 
-use crate::{icons::Icon, ui::Tone};
+use crate::{
+    icons::Icon,
+    theme::Colors,
+    ui::Tone,
+};
+
+/// The surface a tab's view meets the titlebar with. The active tab is cut from it, so it
+/// takes its colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    /// The window's own colour: Home, Files.
+    #[default]
+    Window,
+    /// The stage behind a remote desktop.
+    Stage,
+}
+
+impl Surface {
+    pub fn color(self, colors: &Colors) -> gpui_kit::Hsla {
+        match self {
+            Self::Window => colors.window,
+            Self::Stage => colors.stage,
+        }
+    }
+}
 
 /// A view that can be shown in a tab.
 pub trait TabItem: Render + Focusable {
@@ -41,6 +65,11 @@ pub trait TabItem: Render + Focusable {
         None
     }
 
+    /// The surface the view meets the titlebar with.
+    fn surface(&self) -> Surface {
+        Surface::Window
+    }
+
     /// Whether the tab may close now. A view with work to keep can ask its person first.
     fn can_close(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Task<bool> {
         Task::ready(true)
@@ -54,6 +83,7 @@ pub trait TabHandle: 'static {
     fn icon(&self, cx: &App) -> Icon;
     fn permanent(&self, cx: &App) -> bool;
     fn presence(&self, cx: &App) -> Option<Tone>;
+    fn surface(&self, cx: &App) -> Surface;
     fn view(&self) -> AnyView;
     fn focus(&self, window: &mut Window, cx: &mut App);
     /// Whether keyboard focus is in the tab's view.
@@ -80,6 +110,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn presence(&self, cx: &App) -> Option<Tone> {
         self.read(cx).presence(cx)
+    }
+
+    fn surface(&self, cx: &App) -> Surface {
+        self.read(cx).surface()
     }
 
     fn view(&self) -> AnyView {
