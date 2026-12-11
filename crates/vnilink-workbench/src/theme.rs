@@ -56,7 +56,7 @@ pub enum Material {
     /// wherever the system is set to reduce transparency.
     #[default]
     None,
-    /// macOS: the desktop behind the window, blurred, under a light or dark veil.
+    /// macOS: the sidebar material, which blurs and tints the desktop behind the window.
     Vibrancy,
     /// Windows 11: the Mica backdrop, which the system tints itself.
     Mica,
@@ -67,7 +67,9 @@ impl Material {
     pub fn background(self) -> WindowBackgroundAppearance {
         match self {
             Self::None => WindowBackgroundAppearance::Opaque,
-            Self::Vibrancy => WindowBackgroundAppearance::Blurred,
+            // The material itself is the platform's view behind the window's content
+            // ([`crate::platform::show_material`]); GPUI's blur strips its tint.
+            Self::Vibrancy => WindowBackgroundAppearance::Transparent,
             Self::Mica => WindowBackgroundAppearance::MicaBackdrop,
         }
     }
@@ -384,15 +386,12 @@ impl Theme {
     }
 
     /// The chrome's fill: the titlebar and Home's sidebar, painted once under the whole
-    /// window so that neither tints the material twice. Over vibrancy it is a veil, since the
-    /// blur alone leaves text at the mercy of the desktop; Mica brings its own tint. An inactive
-    /// window's chrome is the opaque window colour, as the system's own windows turn solid.
-    pub fn chrome(&self, active: bool) -> Hsla {
-        match (self.material(), active, self.scheme) {
-            (Material::None, _, _) | (_, false, _) => self.colors.window,
-            (Material::Mica, true, _) => transparent(),
-            (Material::Vibrancy, true, Scheme::Light) => hsla(240. / 360., 0.1, 0.97, 0.7),
-            (Material::Vibrancy, true, _) => hsla(240. / 360., 0.07, 0.08, 0.8),
+    /// window. Over a material it is clear: the system tints the material itself, and greys
+    /// it while the window is inactive, as it does its own windows'.
+    pub fn chrome(&self) -> Hsla {
+        match self.material() {
+            Material::None => self.colors.window,
+            Material::Vibrancy | Material::Mica => transparent(),
         }
     }
 
@@ -523,14 +522,13 @@ mod tests {
     #[test]
     fn the_chrome_is_solid_without_a_material_inactive_or_in_high_contrast() {
         let vibrancy = Theme::new(Scheme::Dark, Platform::MacOs).with_material(Material::Vibrancy);
-        assert!(vibrancy.chrome(true).a < 1.);
-        assert_eq!(vibrancy.chrome(false), vibrancy.colors.window);
-        let mica = Theme::new(Scheme::Light, Platform::Windows).with_material(Material::Mica);
-        assert_eq!(mica.chrome(true), transparent());
+        assert_eq!(vibrancy.chrome(), transparent());
+        let plain = Theme::new(Scheme::Light, Platform::Linux);
+        assert_eq!(plain.chrome(), plain.colors.window);
         let contrast =
             Theme::new(Scheme::HighContrast, Platform::Windows).with_material(Material::Mica);
         assert_eq!(contrast.material(), Material::None);
-        assert_eq!(contrast.chrome(true), contrast.colors.window);
+        assert_eq!(contrast.chrome(), contrast.colors.window);
     }
 
     #[test]

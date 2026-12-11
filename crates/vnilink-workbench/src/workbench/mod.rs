@@ -59,7 +59,6 @@ pub struct Workbench {
     asking: Option<u64>,
     _tabs_changed: Subscription,
     _engine: Subscription,
-    _activation: Subscription,
     _pairing: Subscription,
 }
 
@@ -79,8 +78,6 @@ impl Workbench {
         let engine = cx.subscribe_in(&Engine::global(cx), window, Self::engine_event);
         let pairing = cx.new(|cx| PairingSheet::new(window, cx));
         let shown = cx.observe(&Pairing::global(cx), |_, _, cx| cx.notify());
-        // The chrome turns solid while the window is inactive.
-        let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
         Self {
             tabs,
             titlebar,
@@ -90,7 +87,6 @@ impl Workbench {
             asking: None,
             _tabs_changed: subscription,
             _engine: engine,
-            _activation: activation,
         }
     }
 
@@ -166,7 +162,7 @@ impl Workbench {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let active = self.tabs.read(cx).active().map(|tab| tab.view());
         let pairing = Pairing::global(cx)
@@ -200,7 +196,7 @@ impl Render for Workbench {
             .size_full()
             // The chrome, once, under the whole window: the titlebar and Home's sidebar draw
             // no fill of their own, and every view below them paints its own opaque surface.
-            .bg(theme.chrome(window.is_window_active()))
+            .bg(theme.chrome())
             .text_color(theme.colors.text)
             .font_family(theme.font_family)
             .child(

@@ -40,7 +40,7 @@ use crate::{
     },
     platform::Platform,
     settings::Settings,
-    theme::{Scheme, Theme},
+    theme::{Material, Scheme, Theme},
     workbench::{CloseTab, KEY_CONTEXT, Workbench},
 };
 
@@ -213,6 +213,10 @@ pub fn open_window(
         },
         cx,
         move |window, cx| {
+            let theme = Theme::get(cx);
+            if theme.available() == Material::Vibrancy {
+                crate::platform::show_material(window, theme.scheme);
+            }
             if follows_theme {
                 window
                     .observe_window_appearance(follow_theme_setting)
@@ -325,6 +329,7 @@ fn follow_theme_setting(window: &mut Window, cx: &mut App) {
     if current.scheme != scheme {
         let theme = Theme::new(scheme, Platform::CURRENT).with_material(current.available());
         window.set_background_appearance(theme.material().background());
+        crate::platform::follow_scheme(window, scheme);
         cx.set_global(theme);
         window.refresh();
     }

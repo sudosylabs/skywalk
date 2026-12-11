@@ -11,7 +11,7 @@
 
 use gpui_kit::{Pixels, Point, TitlebarOptions, WindowDecorations, point, px};
 
-use crate::theme::Material;
+use crate::theme::{Material, Scheme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -131,3 +131,87 @@ fn has_mica() -> bool {
 fn has_mica() -> bool {
     false
 }
+
+/// Puts the system's sidebar material behind the window's content, drawn in `scheme`. GPUI's
+/// own blur strips the material's tint and saturation, leaving a grey blur; this view keeps
+/// them, follows the window's active state and honours Reduce Transparency, as Finder's
+/// sidebar does. The window's background must be transparent for it to show.
+#[cfg(target_os = "macos")]
+pub fn show_material(window: &gpui_kit::Window, scheme: Scheme) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+        NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: an AppKit window handle points at the window's live NSView, used on the main
+    // thread while the window is borrowed.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    let Some(content) = ns_window.contentView() else {
+        return;
+    };
+    set_appearance(&ns_window, scheme);
+    let material = NSVisualEffectView::initWithFrame(mtm.alloc(), content.bounds());
+    material.setMaterial(NSVisualEffectMaterial::Sidebar);
+    material.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    material.setState(NSVisualEffectState::FollowsWindowActiveState);
+    material.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    content.addSubview_positioned_relativeTo(&material, NSWindowOrderingMode::Below, None);
+}
+
+/// Draws the window's own parts (the material, the traffic lights) light or dark as `scheme`
+/// is, which the Theme setting may choose against the system's appearance.
+#[cfg(target_os = "macos")]
+pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme) {
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: as in `show_material`.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    if let Some(ns_window) = view.window() {
+        set_appearance(&ns_window, scheme);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_appearance(ns_window: &objc2_app_kit::NSWindow, scheme: Scheme) {
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    };
+
+    // SAFETY: the appearance names are AppKit's constants.
+    let name = unsafe {
+        match scheme {
+            Scheme::Light => NSAppearanceNameAqua,
+            Scheme::Dark | Scheme::HighContrast => NSAppearanceNameDarkAqua,
+        }
+    };
+    ns_window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_material(_: &gpui_kit::Window, _: Scheme) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn follow_scheme(_: &gpui_kit::Window, _: Scheme) {}
