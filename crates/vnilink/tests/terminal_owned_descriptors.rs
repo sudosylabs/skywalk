@@ -25,8 +25,12 @@ use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 static OWNED: AtomicI32 = AtomicI32::new(-1);
 
 /// Chromium's `close`, in miniature: closing the owned descriptor aborts.
+///
+/// # Safety
+///
+/// The C library's contract for `close(2)`, which this stands in for.
 #[no_mangle]
-pub extern "C" fn close(fd: libc::c_int) -> libc::c_int {
+pub unsafe extern "C" fn close(fd: libc::c_int) -> libc::c_int {
     if fd == OWNED.load(Ordering::Relaxed) {
         let message = b"Crashing due to FD ownership violation\n";
         // SAFETY: writes a static buffer to stderr, then aborts; both are
