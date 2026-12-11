@@ -5,8 +5,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! VideoToolbox stays on a Rust worker. Swift polls one latest decoded picture.
+//! This Mac as a host: the displays it captures and their cursor, and the VideoToolbox
+//! codecs it offers. Showing another computer's pictures is [`crate::viewer`]'s.
 // trace: records every ignored failure
+use crate::viewer::{CursorImage, CursorUpdate};
 use crate::{FfiError, VnilinkCore};
 use std::collections::HashMap;
 use std::sync::{
@@ -14,76 +16,8 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Duration;
-use vnilink::{Core, EncodedFrame, SessionPhase};
-use vnilink_media::{
-    ControllerOutput, ControllerVideo, EncodeParams, RawFrame, VideoDecoder, VideoEncoder,
-};
-
-pub struct MacFrameBuffer {
-    pub width: u16,
-    pub height: u16,
-    pub stride: u32,
-    pub address: u64,
-    pub byte_count: u64,
-}
-
-/// Immutable decoded pixels owned by this in-process object. The native image
-/// provider retains the object until it finishes drawing; pixels never travel
-/// through byte-by-byte language-binding serialization.
-pub struct MacFrame {
-    picture: RawFrame,
-    display_id: u64,
-    revision: u64,
-}
-
-impl MacFrame {
-    /// Read-only BGRA memory, valid for as long as this frame is retained.
-    /// Only the native macOS adapter may use this process-local address.
-    pub fn buffer(&self) -> MacFrameBuffer {
-        MacFrameBuffer {
-            width: self.picture.width(),
-            height: self.picture.height(),
-            stride: self.picture.stride() as u32,
-            address: self.picture.pixels().as_ptr() as usize as u64,
-            byte_count: self.picture.pixels().len() as u64,
-        }
-    }
-    /// The picture's size in pixels.
-    pub fn size(&self) -> (u16, u16) {
-        (self.picture.width(), self.picture.height())
-    }
-    /// Bytes from one row of the picture to the next; at least four per pixel.
-    pub fn stride(&self) -> usize {
-        self.picture.stride()
-    }
-    /// The picture's BGRA pixels, row after row.
-    pub fn pixels(&self) -> &[u8] {
-        self.picture.pixels()
-    }
-    /// Topology display id attested by the encoded frame. Zero means
-    /// unstamped: the viewer must fence pointer input, never guess.
-    pub fn display_id(&self) -> u64 {
-        self.display_id
-    }
-    /// Topology revision the frame was captured under.
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-}
-
-pub struct MacCursorImage {
-    pub width: u16,
-    pub height: u16,
-    pub hotspot_x: u16,
-    pub hotspot_y: u16,
-    pub bgra: Vec<u8>,
-}
-pub struct MacCursorUpdate {
-    pub x: i32,
-    pub y: i32,
-    pub visible: bool,
-    pub image: Option<MacCursorImage>,
-}
+use vnilink::{Core, EncodedFrame};
+use vnilink_media::{EncodeParams, RawFrame, VideoDecoder, VideoEncoder};
 
 /// Live Mac hosts per Core. Each host streams its own display through the
 /// shared session and topology; only the first host owns shared setup
@@ -129,98 +63,6 @@ fn decrement_locked(hosts: &mut HashMap<usize, usize>, key: usize) -> bool {
         hosts.remove(&key);
     }
     last
-}
-
-struct ViewerState {
-    frame: Option<Arc<MacFrame>>,
-    error: Option<String>,
-}
-
-pub struct MacViewer {
-    stop: Arc<AtomicBool>,
-    state: Arc<Mutex<ViewerState>>,
-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    desktop: Arc<vnilink::RemoteDesktopService>,
-    cursor: Mutex<Option<Arc<vnilink::CursorState>>>,
-}
-
-impl MacViewer {
-    pub fn separate_cursor(&self) -> bool {
-        self.desktop
-            .desktop_info()
-            .is_ok_and(|info| info.separate_cursor)
-    }
-    pub fn poll_cursor(&self) -> Option<MacCursorUpdate> {
-        if self.stop.load(Ordering::Acquire) {
-            return None;
-        }
-        let current = self.desktop.cursor().ok()??;
-        let mut previous = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
-        if previous
-            .as_ref()
-            .is_some_and(|old| Arc::ptr_eq(old, &current))
-        {
-            return None;
-        }
-        let image = current
-            .image
-            .as_ref()
-            .filter(|image| previous.as_ref().and_then(|old| old.image.as_ref()) != Some(image));
-        let update = MacCursorUpdate {
-            x: current.position.0,
-            y: current.position.1,
-            visible: current.visible,
-            image: image.map(|image| MacCursorImage {
-                width: image.width(),
-                height: image.height(),
-                hotspot_x: image.hotspot().0,
-                hotspot_y: image.hotspot().1,
-                bgra: image.pixels().to_vec(),
-            }),
-        };
-        *previous = Some(current);
-        Some(update)
-    }
-
-    /// Takes the latest frame; old pictures never accumulate behind the UI.
-    pub fn poll(&self) -> Option<Arc<MacFrame>> {
-        if self.desktop.is_cancelled() {
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).frame = None;
-            return None;
-        }
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .frame
-            .take()
-    }
-    pub fn error(&self) -> Option<String> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .error
-            .clone()
-    }
-    pub fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            if worker.join().is_err() {
-                tracing::warn!(target: vnilink::trace::CAPTURE, "a capture worker panicked");
-            }
-        }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).frame = None;
-    }
-}
-impl Drop for MacViewer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn current(core: &Core, id: u64, generation: u64) -> bool {
-    core.controller_session(id).ok().is_some_and(|s| {
-        s.id == id && s.generation == generation && s.phase == SessionPhase::Active
-    })
 }
 
 /// Probe real encode/decode with synthetic pixels; no screen permission needed.
@@ -312,240 +154,11 @@ impl VnilinkCore {
             .set_video_codecs(caps)
             .map_err(crate::error::map_error)
     }
-    /// Decode one service-owned Desktop. Closing the handle ends this worker;
-    /// stopping the viewer alone does not disconnect its owner or parent.
-    pub fn mac_desktop_viewer(
-        &self,
-        desktop: Arc<crate::services::DesktopService>,
-    ) -> Result<MacViewer, FfiError> {
-        if !desktop
-            .core
-            .upgrade()
-            .is_some_and(|core| Arc::ptr_eq(&core, &self.inner))
-        {
-            return Err(FfiError::InvalidSetting {
-                message: "Desktop belongs to another core".into(),
-            });
-        }
-        let info = desktop
-            .inner
-            .desktop_info()
-            .map_err(crate::error::map_error)?;
-        self.build_mac_viewer(
-            info.service.connection_id,
-            info.service.generation,
-            desktop.inner.clone(),
-        )
-    }
-}
-
-impl VnilinkCore {
-    fn build_mac_viewer(
-        &self,
-        session_id: u64,
-        generation: u64,
-        desktop: Arc<vnilink::RemoteDesktopService>,
-    ) -> Result<MacViewer, FfiError> {
-        if !current(&self.inner, session_id, generation) {
-            return Err(FfiError::InvalidSetting {
-                message: "The desktop session is no longer active".into(),
-            });
-        }
-        let subscription = desktop.subscribe_video().map_err(crate::error::map_error)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(Mutex::new(ViewerState {
-            frame: None,
-            error: None,
-        }));
-        let core = Arc::clone(&self.inner);
-        let alive_desktop = desktop.clone();
-        let report_desktop = desktop.clone();
-        let worker = spawn_decoder(
-            stop.clone(),
-            state.clone(),
-            move |wait| subscription.recv_timeout(wait),
-            move || current(&core, session_id, generation) && !alive_desktop.is_cancelled(),
-            move |took| {
-                // Adaptation runs owner-side in Core (`Adaptive::step`); the worker only
-                // decodes and reports decode durations.
-                vnilink::ignored!(
-                    vnilink::trace::DECODE,
-                    "a decode time for a closed service is not needed",
-                    report_desktop.report_decode_duration(took)
-                );
-            },
-        );
-        Ok(MacViewer {
-            stop,
-            state,
-            worker: Mutex::new(Some(worker)),
-            desktop,
-            cursor: Mutex::new(None),
-        })
-    }
-}
-
-/// Decodes the frames `next` gives, while `alive` holds, into `state`'s latest picture on a
-/// worker of its own; `report` hears how long each decode took, in microseconds. A frame
-/// that cannot be decoded ends the worker with a message.
-fn spawn_decoder(
-    stop: Arc<AtomicBool>,
-    state: Arc<Mutex<ViewerState>>,
-    mut next: impl FnMut(Duration) -> Option<EncodedFrame> + Send + 'static,
-    alive: impl Fn() -> bool + Send + 'static,
-    report: impl Fn(u64) + Send + 'static,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut decoder = ControllerVideo::new(vnilink_macos::MacDecoder::new());
-        while !stop.load(Ordering::Acquire) && alive() {
-            let Some(frame) = next(Duration::from_millis(100)) else {
-                continue;
-            };
-            let began = std::time::Instant::now();
-            let result = decoder.push(&frame);
-            if matches!(&result, Ok(ControllerOutput::Decoded(_))) {
-                report(began.elapsed().as_micros().min(5_000_000) as u64);
-            }
-            match result {
-                Ok(ControllerOutput::Decoded(decoded)) => {
-                    if !alive() {
-                        break;
-                    }
-                    state.lock().unwrap_or_else(|e| e.into_inner()).frame =
-                        Some(Arc::new(MacFrame {
-                            picture: decoded.frame,
-                            display_id: decoded.display_id,
-                            revision: decoded.revision,
-                        }));
-                }
-                Ok(ControllerOutput::Skipped) => {}
-                Err(_) => {
-                    state.lock().unwrap_or_else(|e| e.into_inner()).error = Some(
-                        "The remote video could not be decoded. Reconnect to try again.".into(),
-                    );
-                    break;
-                }
-            }
-        }
-    })
-}
-
-/// Decodes a paired computer's camera into pictures, as [`MacViewer`] does its desktop.
-/// Stopping the viewer leaves the camera service open; closing the service ends the viewer.
-pub struct MacCameraViewer {
-    stop: Arc<AtomicBool>,
-    state: Arc<Mutex<ViewerState>>,
-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    camera: Arc<crate::CameraService>,
-}
-
-impl MacCameraViewer {
-    /// Takes the latest picture; older ones never pile up behind the window.
-    pub fn poll(&self) -> Option<Arc<MacFrame>> {
-        if self.camera.is_cancelled() {
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).frame = None;
-            return None;
-        }
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .frame
-            .take()
-    }
-    pub fn error(&self) -> Option<String> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .error
-            .clone()
-    }
-    pub fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            if worker.join().is_err() {
-                tracing::warn!(target: vnilink::trace::CAPTURE, "a camera decoder panicked");
-            }
-        }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).frame = None;
-    }
-}
-
-impl Drop for MacCameraViewer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-impl VnilinkCore {
-    /// Decodes `camera`, a camera service this core opened, while its connection is active.
-    pub fn mac_camera_viewer(
-        &self,
-        camera: Arc<crate::CameraService>,
-    ) -> Result<MacCameraViewer, FfiError> {
-        let info = camera.info();
-        if !current(&self.inner, info.connection_id, info.generation) {
-            return Err(FfiError::InvalidSetting {
-                message: "The camera's connection is no longer active".into(),
-            });
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(Mutex::new(ViewerState {
-            frame: None,
-            error: None,
-        }));
-        let core = Arc::clone(&self.inner);
-        let (frames, alive) = (camera.clone(), camera.clone());
-        let (connection, generation) = (info.connection_id, info.generation);
-        let worker = spawn_decoder(
-            stop.clone(),
-            state.clone(),
-            move |wait| frames.remote().recv_timeout(wait),
-            move || current(&core, connection, generation) && !alive.is_cancelled(),
-            |_| {},
-        );
-        Ok(MacCameraViewer {
-            stop,
-            state,
-            worker: Mutex::new(Some(worker)),
-            camera,
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_retained_frame_keeps_its_pixel_buffer_alive() {
-        let frame = Arc::new(MacFrame {
-            picture: RawFrame::bgra(8, 8, 0, vec![42; 256]).unwrap(),
-            display_id: 3,
-            revision: 9,
-        });
-        let provider_owner = Arc::clone(&frame);
-        let weak = Arc::downgrade(&frame);
-        let buffer = frame.buffer();
-        assert_eq!(
-            (
-                buffer.width,
-                buffer.height,
-                buffer.stride,
-                buffer.byte_count
-            ),
-            (8, 8, 32, 256)
-        );
-        assert_eq!(
-            buffer.address,
-            frame.picture.pixels().as_ptr() as usize as u64
-        );
-        drop(frame);
-        assert_eq!(provider_owner.buffer().address, buffer.address);
-        assert_eq!(provider_owner.picture.pixels(), &[42; 256]);
-        assert!(weak.upgrade().is_some());
-        drop(provider_owner);
-        assert!(weak.upgrade().is_none());
-    }
 
     #[test]
     fn mac_video_probe_uses_synthetic_pixels() {
@@ -646,7 +259,7 @@ impl MacHost {
     }
     /// Cursor updates never inject input. Retain a shape across position-only
     /// samples and resend it when a new hosted generation negotiates metadata.
-    pub fn update_cursor(&self, update: MacCursorUpdate) -> Result<(), FfiError> {
+    pub fn update_cursor(&self, update: CursorUpdate) -> Result<(), FfiError> {
         if self.stop.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -1020,6 +633,7 @@ impl VnilinkCore {
 #[cfg(test)]
 mod viewer_tests {
     use super::*;
+    use vnilink::SessionPhase;
     struct Desktop;
     impl vnilink::HostDesktop for Desktop {
         fn apply(&mut self, _: vnilink::InputEvent) -> Result<(), vnilink::Error> {
@@ -1564,10 +1178,10 @@ mod viewer_tests {
         let handle = controller
             .open_desktop_service(owner.id, owner.generation)
             .unwrap();
-        assert!(unrelated.mac_desktop_viewer(handle.clone()).is_err());
+        assert!(unrelated.desktop_viewer(handle.clone()).is_err());
         let target = host_target(&host.inner).unwrap();
-        let viewer = controller.mac_desktop_viewer(handle.clone()).unwrap();
-        assert!(controller.mac_desktop_viewer(handle.clone()).is_err());
+        let viewer = controller.desktop_viewer(handle.clone()).unwrap();
+        assert!(controller.desktop_viewer(handle.clone()).is_err());
         let mut encoder = vnilink_macos::MacVideoEncoder::open(
             64,
             64,
@@ -1606,13 +1220,13 @@ mod viewer_tests {
         )
         .unwrap();
         let frame = crate::wait::wait_for("the viewer to decode a frame", || viewer.poll());
-        assert_eq!((frame.buffer().width, frame.buffer().height), (64, 64));
+        assert_eq!(frame.size(), (64, 64));
         viewer.stop();
         assert!(
             !handle.is_cancelled(),
             "stopping a decoder is not a disconnect"
         );
-        let next_viewer = controller.mac_desktop_viewer(handle.clone()).unwrap();
+        let next_viewer = controller.desktop_viewer(handle.clone()).unwrap();
         target.close(&host.inner); // capture/encode failure cleanup uses this path
         crate::wait::wait_until("the handle to be cancelled", || handle.is_cancelled());
         assert!(next_viewer.poll().is_none());
@@ -1632,7 +1246,7 @@ mod viewer_tests {
         assert_ne!(replacement.stamp(), target.stamp());
         target.close(&host.inner);
         assert!(!fresh.is_cancelled());
-        controller.mac_desktop_viewer(fresh).unwrap().stop();
+        controller.desktop_viewer(fresh).unwrap().stop();
     }
     #[test]
     fn loopback_viewer_decodes_pixels_and_releases_its_subscription() {
@@ -1662,9 +1276,9 @@ mod viewer_tests {
         let handle = controller
             .open_desktop_service(owner.id, owner.generation)
             .unwrap();
-        let viewer = controller.mac_desktop_viewer(handle.clone()).unwrap();
+        let viewer = controller.desktop_viewer(handle.clone()).unwrap();
         assert!(
-            controller.mac_desktop_viewer(handle.clone()).is_err(),
+            controller.desktop_viewer(handle.clone()).is_err(),
             "one viewer decodes a Desktop at a time"
         );
         let mut pixels = vec![0; 64 * 64 * 4];
@@ -1713,18 +1327,17 @@ mod viewer_tests {
         )
         .unwrap();
         let frame = crate::wait::wait_for("the viewer to decode a frame", || viewer.poll());
-        let buffer = frame.buffer();
-        assert_eq!((buffer.width, buffer.height), (64, 64));
-        let pixel = &frame.picture.pixels()[32 * buffer.stride as usize + 32 * 4..][..4];
+        assert_eq!(frame.size(), (64, 64));
+        let pixel = &frame.pixels()[32 * frame.stride() + 32 * 4..][..4];
         assert!(pixel[2] > 128 && pixel[2] > pixel[0] && pixel[2] > pixel[1]);
         assert_eq!(pixel[3], 255);
         viewer.stop();
         assert!(viewer.poll().is_none());
-        let replacement = controller.mac_desktop_viewer(handle.clone()).unwrap();
+        let replacement = controller.desktop_viewer(handle.clone()).unwrap();
         replacement.stop();
         controller.disconnect_session(parent.id).unwrap();
         crate::wait::wait_until("a Desktop on a closed connection to take no viewer", || {
-            controller.mac_desktop_viewer(handle.clone()).is_err()
+            controller.desktop_viewer(handle.clone()).is_err()
         });
         controller.shutdown();
         host.shutdown();
@@ -1960,7 +1573,7 @@ fn publish_host_cursor(
     capture_size: (u16, u16),
     logical_size: (u16, u16),
     cache: &Mutex<HostCursorState>,
-    update: MacCursorUpdate,
+    update: CursorUpdate,
 ) -> Result<(), FfiError> {
     let routing = match core.video_routing() {
         Ok(targets) => targets,
@@ -2023,11 +1636,11 @@ fn follow_pointer(
             })
         });
         if image.is_some() || position != Some(at) || sent.elapsed() >= REFRESH {
-            let update = MacCursorUpdate {
+            let update = CursorUpdate {
                 x: at.0,
                 y: at.1,
                 visible: true,
-                image: image.as_ref().map(|image| MacCursorImage {
+                image: image.as_ref().map(|image| CursorImage {
                     width: image.width,
                     height: image.height,
                     hotspot_x: image.hotspot.0,
@@ -2052,7 +1665,7 @@ fn follow_pointer(
 
 fn merge_host_cursor(
     previous: Option<&vnilink::CursorState>,
-    update: MacCursorUpdate,
+    update: CursorUpdate,
 ) -> Result<vnilink::CursorState, FfiError> {
     let image = match update.image {
         Some(image) => Some(Arc::new(
@@ -2150,11 +1763,11 @@ mod host_cursor_tests {
     fn host_cursor_retains_shape_for_motion_and_validates_replacements() {
         let first = merge_host_cursor(
             None,
-            MacCursorUpdate {
+            CursorUpdate {
                 x: 10,
                 y: 20,
                 visible: true,
-                image: Some(MacCursorImage {
+                image: Some(CursorImage {
                     width: 2,
                     height: 2,
                     hotspot_x: 1,
@@ -2166,7 +1779,7 @@ mod host_cursor_tests {
         .unwrap();
         let moved = merge_host_cursor(
             Some(&first),
-            MacCursorUpdate {
+            CursorUpdate {
                 x: 30,
                 y: 40,
                 visible: true,
@@ -2181,7 +1794,7 @@ mod host_cursor_tests {
         assert_eq!(moved.position, (30, 40));
         let hidden = merge_host_cursor(
             Some(&moved),
-            MacCursorUpdate {
+            CursorUpdate {
                 x: 30,
                 y: 40,
                 visible: false,
@@ -2192,11 +1805,11 @@ mod host_cursor_tests {
         assert!(!hidden.visible);
         assert!(merge_host_cursor(
             Some(&first),
-            MacCursorUpdate {
+            CursorUpdate {
                 x: 0,
                 y: 0,
                 visible: true,
-                image: Some(MacCursorImage {
+                image: Some(CursorImage {
                     width: 2,
                     height: 2,
                     hotspot_x: 2,

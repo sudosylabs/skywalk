@@ -34,7 +34,7 @@ use vnilink_app::{
     RecordingHandle, VnilinkCore,
 };
 
-pub use viewer::{AVAILABLE, CameraViewer};
+pub use viewer::CameraViewer;
 
 use crate::{
     computers::Device,
@@ -70,8 +70,6 @@ pub enum Phase {
     NoCamera,
     /// The camera there stopped sending pictures.
     Stopped,
-    /// This computer has no decoder for a camera yet.
-    CantShow,
     Ended(Ending),
 }
 
@@ -194,11 +192,7 @@ impl CameraSession {
         let release = cx.on_release(|this: &mut Self, cx: &mut App| this.close(cx));
         let mut this = Self::empty(device, Phase::Connecting);
         this._release = Some(release);
-        if AVAILABLE {
-            this.connect(cx);
-        } else {
-            this.phase = Phase::CantShow;
-        }
+        this.connect(cx);
         this
     }
 

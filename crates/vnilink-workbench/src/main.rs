@@ -33,7 +33,7 @@
 //!   `not-shared` or `lost`. Give a `--devices` sample with it.
 //! - `--camera <state>`: a Camera tab on the first sample computer, without connecting:
 //!   `live`, `recording`, `saved` (just after a picture), `reconnecting`, `no-camera`,
-//!   `stopped`, `cant-show`, or why there is no camera, such as `declined` or `not-shared`.
+//!   `stopped`, or why there is no camera, such as `declined` or `not-shared`.
 //!   Give a `--devices` sample with it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.

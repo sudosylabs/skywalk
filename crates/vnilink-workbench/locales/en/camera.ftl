@@ -33,5 +33,3 @@ camera-no-camera-title = { $name } shares no camera.
 camera-no-camera-help = Someone at { $name } can choose the cameras it shares in VniLink › Audio & Camera.
 camera-stopped-title = The camera on { $name } stopped.
 camera-stopped-help = It may have been unplugged, or another app may be using it.
-camera-cant-show-title = This computer can’t show a camera yet.
-camera-cant-show-help = Showing another computer’s camera works on macOS for now.

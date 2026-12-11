@@ -96,7 +96,6 @@ pub enum Sample {
     Reconnecting,
     NoCamera,
     Stopped,
-    CantShow,
     /// No camera, for this reason.
     Ended(Ending),
 }
@@ -110,7 +109,6 @@ impl Sample {
             "reconnecting" => Self::Reconnecting,
             "no-camera" => Self::NoCamera,
             "stopped" => Self::Stopped,
-            "cant-show" => Self::CantShow,
             other => Self::Ended(Ending::sample(other)?),
         })
     }
@@ -153,7 +151,6 @@ impl CameraTab {
             Sample::Reconnecting => Phase::Reconnecting,
             Sample::NoCamera => Phase::NoCamera,
             Sample::Stopped => Phase::Stopped,
-            Sample::CantShow => Phase::CantShow,
             Sample::Ended(ending) => Phase::Ended(ending),
         };
         let recorded = (sample == Sample::Recording).then(|| Duration::from_secs(42));
@@ -567,11 +564,6 @@ impl CameraTab {
                 words.camera_stopped_help(),
                 true,
             ),
-            Phase::CantShow => (
-                words.camera_cant_show_title(),
-                words.camera_cant_show_help(),
-                false,
-            ),
             Phase::Ended(ending) => {
                 let wording = ending.wording(Service::Camera, name, words);
                 (wording.title, wording.body, wording.retry)
@@ -752,7 +744,7 @@ impl TabItem for CameraTab {
         Some(match self.session.read(cx).phase() {
             Phase::Live => Tone::Ok,
             Phase::Connecting | Phase::Waiting | Phase::Reconnecting => Tone::Waiting,
-            Phase::NoCamera | Phase::Stopped | Phase::CantShow | Phase::Ended(_) => Tone::Idle,
+            Phase::NoCamera | Phase::Stopped | Phase::Ended(_) => Tone::Idle,
         })
     }
 

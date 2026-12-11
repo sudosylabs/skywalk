@@ -1174,6 +1174,92 @@ fn native_camera_callback_and_frame_queue_cross_ffi() {
     );
 }
 
+/// A desktop's pictures reach this computer and its viewer decodes them, on every platform:
+/// a software codec takes the same path through each platform's decoder as H.264 does
+/// through the native one.
+#[test]
+fn a_desktop_viewer_decodes_what_the_other_computer_sends() {
+    use vnilink_media::VideoEncoder as _;
+    let host = core();
+    let controller = core();
+    pair(&host, &controller, false, false);
+    // Both offer VP9 alone, so the desktop is sent in it.
+    let vp9 = || {
+        vnilink::VideoCodecCaps {
+            additional: vec![vnilink::CodecSupport {
+                codec: vnilink::VideoCodec::Vp9,
+                encode: true,
+                decode: true,
+                hardware: false,
+            }],
+            max_width: 4096,
+            max_height: 4096,
+            ..Default::default()
+        }
+        .into()
+    };
+    host.set_video_codecs(vp9()).unwrap();
+    controller.set_video_codecs(vp9()).unwrap();
+    let (_, desktop) = neutral_desktop(&host, &controller);
+    let remote = host
+        .hosted_services()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == FfiServiceKind::Desktop)
+        .unwrap();
+    let viewer = controller.desktop_viewer(desktop.clone()).unwrap();
+    let mut encoder = vnilink_media::SoftwareEncoder::open(
+        vnilink::VideoCodec::Vp9,
+        vnilink::YuvMatrix::Bt709,
+        64,
+        64,
+        30,
+        500_000,
+    )
+    .unwrap();
+    // A red picture.
+    let raw = vnilink_media::RawFrame::bgra(64, 64, 0, [40, 40, 220, 255].repeat(64 * 64)).unwrap();
+    let sample = encoder
+        .encode(
+            &raw,
+            &vnilink_media::EncodeParams {
+                force_keyframe: true,
+                recovery: false,
+                bitrate_bps: 500_000,
+                frame_rate: 30,
+            },
+        )
+        .unwrap();
+    host.publish_desktop_frame(
+        remote.id,
+        remote.generation,
+        FfiEncodedFrame {
+            codec: crate::FfiVideoCodec::Vp9,
+            keyframe: sample.keyframe(),
+            timestamp_us: 1,
+            payload: sample.bytes().to_vec(),
+            display_id: 0,
+            revision: 0,
+            role: Default::default(),
+            regions: None,
+            timing: Default::default(),
+        },
+    )
+    .unwrap();
+    let picture = crate::wait::wait_for("the desktop picture", || viewer.poll());
+    assert_eq!(picture.size(), (64, 64));
+    let pixel = &picture.pixels()[32 * picture.stride() + 32 * 4..][..4];
+    assert!(
+        pixel[2] > 160 && pixel[0] < 90 && pixel[1] < 90,
+        "the picture is still red: {pixel:?}"
+    );
+    assert_eq!(viewer.error(), None);
+    viewer.stop();
+    assert!(viewer.poll().is_none());
+    controller.inner.shutdown();
+    host.inner.shutdown();
+}
+
 /// A camera's H.264 reaches this computer and is decoded into pictures of its size.
 #[cfg(target_os = "macos")]
 #[test]
@@ -1221,7 +1307,7 @@ fn a_camera_stream_is_decoded_into_pictures() {
             },
         )
         .unwrap();
-    let viewer = controller.mac_camera_viewer(camera.clone()).unwrap();
+    let viewer = controller.camera_viewer(camera.clone()).unwrap();
     let source = produced.lock().unwrap().clone().unwrap();
     let mut encoder =
         vnilink_macos::MacEncoder::open(64, 64, 30, 500_000, false, vnilink::YuvMatrix::Bt709)

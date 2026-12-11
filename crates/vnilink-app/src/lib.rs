@@ -21,9 +21,10 @@
 //! platform credential store. Store records contain secrets and must never be
 //! logged or exposed to the UI.
 //!
-//! Media adapters remain available to Rust callers. The workbench shows a
-//! remote desktop with `MacViewer` on macOS, and reads the key and hides the
-//! pointer through [`pressed_key_usage`] and [`hide_pointer`].
+//! Media adapters remain available to Rust callers. The workbench shows another
+//! computer's desktop and camera through [`DesktopViewer`] and [`CameraViewer`],
+//! and reads the key and hides the pointer through [`pressed_key_usage`] and
+//! [`hide_pointer`].
 
 mod audio;
 mod audio_native;
@@ -68,7 +69,9 @@ pub use permissions::{
     os_permission_status, request_os_permission, OsPermission, OsPermissionStatus,
 };
 mod power;
+mod viewer;
 mod viewer_input;
+pub use viewer::{CameraViewer, CursorImage, CursorUpdate, DesktopViewer, Picture};
 pub use viewer_input::{hide_pointer, pressed_key_usage};
 mod recording;
 #[cfg(windows)]
@@ -107,7 +110,7 @@ pub use installation::Channel;
 #[cfg(target_os = "linux")]
 pub use linux::LinuxHost;
 #[cfg(target_os = "macos")]
-pub use macos::{main_display, MacCameraViewer, MacFrame, MacHost, MacViewer, MainDisplay};
+pub use macos::{main_display, MacHost, MainDisplay};
 pub use storage::{CredentialStore, FfiRelay, FfiRelayInput};
 #[cfg(windows)]
 pub use windows::WindowsHost;
