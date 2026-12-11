@@ -10,7 +10,8 @@
 //! manager would act on here, such as switching applications. A platform hook
 //! asks [`SystemKeys`] about every key it sees and sends the keys it takes to
 //! the desktop as physical keys; it leaves the rest to the window, which
-//! sends them with what they type.
+//! sends them with what they type. Control-Alt-Home is never taken: it is
+//! how the window takes the keyboard back from the other computer.
 
 use crate::input::usage;
 use crate::OperatingSystem;
@@ -68,6 +69,9 @@ impl SystemKeys {
         let meta = self.held([usage::LEFT_META, usage::RIGHT_META]);
         let control = self.held([usage::LEFT_CONTROL, usage::RIGHT_CONTROL]);
         let alt = self.held([usage::LEFT_ALT, usage::RIGHT_ALT]);
+        if control && alt && key == usage::HOME {
+            return false;
+        }
         match self.system {
             // Command and Control shortcuts belong to the system, as with
             // Command-Tab and Control-arrows, or to this application's menus.
@@ -149,6 +153,25 @@ mod tests {
             (vec![false, false], vec![false, false]),
             "typing stays the window's"
         );
+    }
+
+    #[test]
+    fn control_alt_home_stays_with_the_window_on_every_system() {
+        for system in [
+            OperatingSystem::Macos,
+            OperatingSystem::Windows,
+            OperatingSystem::Linux,
+        ] {
+            let mut keys = SystemKeys::new(system);
+            assert_eq!(
+                chord(
+                    &mut keys,
+                    &[usage::LEFT_CONTROL, usage::LEFT_ALT, usage::HOME]
+                ),
+                (vec![false, false, false], vec![false, false, false]),
+                "{system:?} leaves the release keys to the window"
+            );
+        }
     }
 
     #[test]
