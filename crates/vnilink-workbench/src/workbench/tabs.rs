@@ -33,7 +33,10 @@ use crate::{
 /// takes its colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surface {
-    /// The window's own colour: Home, Files.
+    /// The window's chrome, which shows the window's material where there is one: Home,
+    /// whose sidebar is chrome.
+    Chrome,
+    /// The window's own opaque colour: Files.
     #[default]
     Window,
     /// A remote desktop's page: the stage it shows the picture on, which is dark in every
@@ -45,6 +48,9 @@ pub enum Surface {
 impl Surface {
     pub fn color(self, theme: &Theme) -> gpui_kit::Hsla {
         match (self, theme.scheme) {
+            // The workbench paints the chrome under everything, so a tab joined to it draws
+            // nothing of its own and the material is never tinted twice.
+            (Self::Chrome, _) => gpui_kit::hsla(0., 0., 0., 0.),
             (Self::Window, _) => theme.colors.window,
             (Self::Stage, Scheme::Light) => theme.colors.panel,
             (Self::Stage, Scheme::Dark | Scheme::HighContrast) => theme.colors.stage,

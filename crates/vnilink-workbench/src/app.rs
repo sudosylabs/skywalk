@@ -207,6 +207,7 @@ pub fn open_window(
             window_min_size: Some(size(px(760.), px(480.))),
             titlebar: Some(platform.titlebar()),
             window_decorations: platform.decorations(),
+            window_background: Theme::get(cx).material().background(),
             app_id: Some(env!("VNILINK_APP_ID").into()),
             ..Default::default()
         },
@@ -320,8 +321,11 @@ fn percent_decoded(text: &str) -> Option<String> {
 fn follow_theme_setting(window: &mut Window, cx: &mut App) {
     let theme = Settings::global(cx).read(cx).get().appearance.theme;
     let scheme = Scheme::for_setting(theme, window.appearance());
-    if Theme::get(cx).scheme != scheme {
-        cx.set_global(Theme::new(scheme, Platform::CURRENT));
+    let current = Theme::get(cx);
+    if current.scheme != scheme {
+        let theme = Theme::new(scheme, Platform::CURRENT).with_material(current.available());
+        window.set_background_appearance(theme.material().background());
+        cx.set_global(theme);
         window.refresh();
     }
 }

@@ -13,7 +13,10 @@
 //! grey step or a 1 px hairline. High contrast follows the system's forced colours (Canvas,
 //! CanvasText, Highlight, HighlightText, GrayText) and drops every shadow.
 
-use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, WindowAppearance, hsla, point, px, rgb};
+use gpui_kit::{
+    App, BoxShadow, Global, Hsla, Pixels, WindowAppearance, WindowBackgroundAppearance, hsla,
+    point, px, rgb,
+};
 
 use crate::{platform::Platform, settings};
 
@@ -41,6 +44,31 @@ impl Scheme {
             settings::model::Theme::Light => Self::Light,
             settings::model::Theme::Dark => Self::Dark,
             settings::model::Theme::System => Self::for_appearance(appearance),
+        }
+    }
+}
+
+/// The system material the window's chrome shows: the titlebar, and the sidebar on Home.
+/// Everything else (the panel, the Files panes, a remote desktop) is drawn opaque over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Material {
+    /// The chrome is the window's own opaque colour: Linux, Windows before 11 22H2, and
+    /// wherever the system is set to reduce transparency.
+    #[default]
+    None,
+    /// macOS: the desktop behind the window, blurred, under a light or dark veil.
+    Vibrancy,
+    /// Windows 11: the Mica backdrop, which the system tints itself.
+    Mica,
+}
+
+impl Material {
+    /// What the window asks the system to draw behind its content.
+    pub fn background(self) -> WindowBackgroundAppearance {
+        match self {
+            Self::None => WindowBackgroundAppearance::Opaque,
+            Self::Vibrancy => WindowBackgroundAppearance::Blurred,
+            Self::Mica => WindowBackgroundAppearance::MicaBackdrop,
         }
     }
 }
@@ -310,6 +338,8 @@ impl Radii {
 pub struct Theme {
     pub scheme: Scheme,
     pub platform: Platform,
+    /// The material the system offers; [`Theme::material`] is the one drawn.
+    available: Material,
     pub colors: Colors,
     pub radius: Radii,
     pub font_family: &'static str,
@@ -327,9 +357,42 @@ impl Theme {
         Self {
             scheme,
             platform,
+            available: Material::None,
             colors,
             radius: Radii::for_platform(platform),
             font_family: platform.ui_font(),
+        }
+    }
+
+    /// The theme drawn over `material` where the scheme allows one.
+    pub fn with_material(mut self, material: Material) -> Self {
+        self.available = material;
+        self
+    }
+
+    /// The material the system offers, whatever the scheme.
+    pub fn available(&self) -> Material {
+        self.available
+    }
+
+    /// The material the chrome shows. High contrast draws only forced colours, so none.
+    pub fn material(&self) -> Material {
+        match self.scheme {
+            Scheme::HighContrast => Material::None,
+            Scheme::Dark | Scheme::Light => self.available,
+        }
+    }
+
+    /// The chrome's fill: the titlebar and Home's sidebar, painted once under the whole
+    /// window so that neither tints the material twice. Over vibrancy it is a veil, since the
+    /// blur alone leaves text at the mercy of the desktop; Mica brings its own tint. An inactive
+    /// window's chrome is the opaque window colour, as the system's own windows turn solid.
+    pub fn chrome(&self, active: bool) -> Hsla {
+        match (self.material(), active, self.scheme) {
+            (Material::None, _, _) | (_, false, _) => self.colors.window,
+            (Material::Mica, true, _) => transparent(),
+            (Material::Vibrancy, true, Scheme::Light) => hsla(240. / 360., 0.1, 0.97, 0.7),
+            (Material::Vibrancy, true, _) => hsla(240. / 360., 0.07, 0.08, 0.8),
         }
     }
 
@@ -455,6 +518,19 @@ mod tests {
         ] {
             assert!(forced.contains(&color), "{color:?} is not a forced colour");
         }
+    }
+
+    #[test]
+    fn the_chrome_is_solid_without_a_material_inactive_or_in_high_contrast() {
+        let vibrancy = Theme::new(Scheme::Dark, Platform::MacOs).with_material(Material::Vibrancy);
+        assert!(vibrancy.chrome(true).a < 1.);
+        assert_eq!(vibrancy.chrome(false), vibrancy.colors.window);
+        let mica = Theme::new(Scheme::Light, Platform::Windows).with_material(Material::Mica);
+        assert_eq!(mica.chrome(true), transparent());
+        let contrast =
+            Theme::new(Scheme::HighContrast, Platform::Windows).with_material(Material::Mica);
+        assert_eq!(contrast.material(), Material::None);
+        assert_eq!(contrast.chrome(true), contrast.colors.window);
     }
 
     #[test]

@@ -11,6 +11,8 @@
 
 use gpui_kit::{Pixels, Point, TitlebarOptions, WindowDecorations, point, px};
 
+use crate::theme::Material;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     MacOs,
@@ -72,6 +74,16 @@ impl Platform {
         }
     }
 
+    /// The material this system offers the window's chrome, read when the window opens: none
+    /// where the person asked the system to reduce transparency.
+    pub fn material(self) -> Material {
+        match self {
+            Self::MacOs if !reduces_transparency() => Material::Vibrancy,
+            Self::Windows if !reduces_transparency() && has_mica() => Material::Mica,
+            Self::MacOs | Self::Windows | Self::Linux => Material::None,
+        }
+    }
+
     /// Linux draws its own decorations, so the window can be shaped like on the other systems.
     pub fn decorations(self) -> Option<WindowDecorations> {
         matches!(self, Self::Linux).then_some(WindowDecorations::Client)
@@ -82,4 +94,40 @@ fn traffic_lights() -> Point<Pixels> {
     // A tab runs from 12 px down to the titlebar's 48 px line, so its content is centred
     // 30 px down; the lights are 14 px tall.
     point(px(16.), px(23.))
+}
+
+/// Whether macOS's Reduce Transparency is on.
+#[cfg(target_os = "macos")]
+fn reduces_transparency() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+}
+
+/// Whether Windows' Transparency effects are off.
+#[cfg(windows)]
+fn reduces_transparency() -> bool {
+    windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("EnableTransparency"))
+        .is_ok_and(|enabled| enabled == 0)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn reduces_transparency() -> bool {
+    true
+}
+
+/// Whether Windows draws Mica as a system backdrop: Windows 11 22H2 (build 22621) and later.
+#[cfg(windows)]
+fn has_mica() -> bool {
+    windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_string("CurrentBuildNumber"))
+        .ok()
+        .and_then(|build| build.parse::<u32>().ok())
+        .is_some_and(|build| build >= 22621)
+}
+
+#[cfg(not(windows))]
+fn has_mica() -> bool {
+    false
 }

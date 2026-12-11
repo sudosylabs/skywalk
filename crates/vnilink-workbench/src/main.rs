@@ -278,7 +278,7 @@ fn main() {
             let theme = settings.read(cx).get().appearance.theme;
             Scheme::for_setting(theme, cx.window_appearance())
         });
-        cx.set_global(Theme::new(scheme, platform));
+        cx.set_global(Theme::new(scheme, platform).with_material(platform.material()));
         app::init(options.scheme.is_none(), cx);
         let (remote, files_sample) = (options.remote.clone(), options.files);
         app::open_window(

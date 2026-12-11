@@ -11,12 +11,14 @@
 //! The tabs are one tab list (crate::language::messages(cx).tabs_open_views()) with Home first: one tab stop, the arrow keys move
 //! between tabs and Enter opens one, as gpui-base's tab list provides.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::{
     AnyElement, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, PathBuilder, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea,
     base::{Button, Tab, Tabs},
-    canvas, div, point,
+    canvas, div, fill, point,
     prelude::FluentBuilder as _,
     px,
 };
@@ -43,7 +45,7 @@ impl Titlebar {
         }
     }
 
-    fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab_strip(&self, cut: &Cut, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let colors = theme.colors.clone();
         let high_contrast = theme.is_high_contrast();
@@ -137,17 +139,19 @@ impl Titlebar {
                         };
                         tab.bg(surface)
                             .font_weight(FontWeight::MEDIUM)
-                            .child(joined(surface, edge, theme.radius.md))
+                            .child(joined(surface, edge, theme.radius.md, cut.clone()))
                     })
                     .when(!selected, |tab| {
                         tab.hover(|style| style.bg(colors.hover).text_color(colors.text))
                     })
                     .when(!permanent, |tab| {
-                        tab.w(size::TAB_WIDTH)
-                            .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                        tab.w(size::TAB_WIDTH).on_mouse_down(
+                            MouseButton::Middle,
+                            move |_, window, cx| {
                                 cx.stop_propagation();
                                 middle_tabs.update(cx, |tabs, cx| tabs.close(id, window, cx));
-                            })
+                            },
+                        )
                     })
                     .focus_visible(|style| style.shadow(focused))
                     .on_click(move |_, window, cx| {
@@ -239,6 +243,8 @@ impl Render for Titlebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let platform = theme.platform;
+        let cut = Cut::default();
+        let line = theme.colors.line;
         div()
             .id("titlebar")
             .flex()
@@ -249,7 +255,6 @@ impl Render for Titlebar {
             .pl(platform.leading_inset())
             .when(!platform.draws_window_controls(), |bar| bar.pr(space::S2))
             .relative()
-            .bg(theme.colors.window)
             .text_color(theme.colors.text)
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -259,17 +264,22 @@ impl Render for Titlebar {
                     window.start_window_move();
                 }
             })
-            // The line the views hang from; the active tab is cut from it, so it is drawn first.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(theme.colors.line),
-            )
-            .child(self.tab_strip(cx))
+            // The line the views hang from. The titlebar has no fill of its own (the workbench
+            // paints the chrome under it), so the active tab cannot cover the line: it is drawn
+            // on each side of the tab instead.
+            .child({
+                let cut = cut.clone();
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| paint_line(bounds, cut.get(), line, window),
+                )
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(1.))
+            })
+            .child(self.tab_strip(&cut, cx))
             .child(div().flex_1().min_w(space::S6))
             .when(platform.draws_window_controls(), |bar| {
                 bar.child(self.window_controls(window, cx))
@@ -281,11 +291,47 @@ impl Render for Titlebar {
 /// How far the active tab's curves reach past its sides.
 const SHOULDER: Pixels = px(8.);
 
+/// Where the active tab's outline leaves the titlebar's line, left and right: recorded as the
+/// tab is laid out, read when the line is painted.
+type Cut = Rc<Cell<Option<(Pixels, Pixels)>>>;
+
+/// The titlebar's line, with a gap where the active tab's outline takes it up and around.
+fn paint_line(
+    bounds: Bounds<Pixels>,
+    cut: Option<(Pixels, Pixels)>,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let (left, right) = cut
+        .map(|(left, right)| {
+            (
+                left.clamp(bounds.left(), bounds.right()),
+                right.clamp(bounds.left(), bounds.right()),
+            )
+        })
+        .unwrap_or((bounds.right(), bounds.right()));
+    for (start, end) in [(bounds.left(), left), (right, bounds.right())] {
+        if end > start {
+            let segment =
+                Bounds::from_corners(point(start, bounds.top()), point(end, bounds.bottom()));
+            window.paint_quad(fill(segment, color));
+        }
+    }
+}
+
 /// The active tab's outline, which carries the titlebar's line up and around the tab, and the
 /// curves that join the tab to that line on each side, filled with the view's colour.
-fn joined(surface: Hsla, edge: Hsla, radius: Pixels) -> impl IntoElement {
+fn joined(surface: Hsla, edge: Hsla, radius: Pixels, cut: Cut) -> impl IntoElement {
     canvas(
-        |_, _, _| (),
+        move |bounds, _, _| {
+            // The outline starts and ends one curve outside the tab's sides.
+            let curve = SHOULDER - px(1.);
+            let half = px(0.5);
+            cut.set(Some((
+                bounds.left() + SHOULDER + half - curve,
+                bounds.right() - SHOULDER - half + curve,
+            )));
+        },
         move |bounds, (), window, _| paint_joined(bounds, surface, edge, radius, window),
     )
     .absolute()
@@ -317,7 +363,13 @@ fn paint_joined(
         let inside = side - out.signum() * px(1.);
         let mut fill = PathBuilder::fill();
         fill.move_to(point(side, line - curve));
-        fill.arc_to(point(curve, curve), px(0.), false, out < px(0.), point(side + out, line));
+        fill.arc_to(
+            point(curve, curve),
+            px(0.),
+            false,
+            out < px(0.),
+            point(side + out, line),
+        );
         fill.line_to(point(side + out, bottom));
         fill.line_to(point(inside, bottom));
         fill.line_to(point(inside, line - curve));
@@ -329,13 +381,37 @@ fn paint_joined(
 
     let mut outline = PathBuilder::stroke(px(1.));
     outline.move_to(point(left - curve, line));
-    outline.arc_to(point(curve, curve), px(0.), false, false, point(left, line - curve));
+    outline.arc_to(
+        point(curve, curve),
+        px(0.),
+        false,
+        false,
+        point(left, line - curve),
+    );
     outline.line_to(point(left, top + corner));
-    outline.arc_to(point(corner, corner), px(0.), false, true, point(left + corner, top));
+    outline.arc_to(
+        point(corner, corner),
+        px(0.),
+        false,
+        true,
+        point(left + corner, top),
+    );
     outline.line_to(point(right - corner, top));
-    outline.arc_to(point(corner, corner), px(0.), false, true, point(right, top + corner));
+    outline.arc_to(
+        point(corner, corner),
+        px(0.),
+        false,
+        true,
+        point(right, top + corner),
+    );
     outline.line_to(point(right, line - curve));
-    outline.arc_to(point(curve, curve), px(0.), false, false, point(right + curve, line));
+    outline.arc_to(
+        point(curve, curve),
+        px(0.),
+        false,
+        false,
+        point(right + curve, line),
+    );
     if let Ok(path) = outline.build() {
         window.paint_path(path, edge);
     }

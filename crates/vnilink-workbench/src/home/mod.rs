@@ -36,7 +36,7 @@ use crate::{
     settings::Settings,
     theme::{Theme, inset_ring, size, space, text},
     ui::{Toggle, Tone, presence_dot},
-    workbench::tabs::{TabItem, TabService},
+    workbench::tabs::{Surface, TabItem, TabService},
 };
 
 pub struct Home {
@@ -180,7 +180,8 @@ impl Home {
             let (background, foreground) = match (selected, high_contrast) {
                 (true, true) => (colors.selected, colors.on_ink),
                 (true, false) => (colors.selected, colors.text),
-                (false, _) => (colors.window, colors.text_muted),
+                // On the chrome: no fill, so the material shows through.
+                (false, _) => (gpui_kit::transparent_black(), colors.text_muted),
             };
             let home = cx.entity().downgrade();
             let id = page.id;
@@ -350,6 +351,11 @@ impl TabItem for Home {
 
     fn permanent(&self) -> bool {
         true
+    }
+
+    /// Home's sidebar is the window's chrome, so its tab is too.
+    fn surface(&self) -> Surface {
+        Surface::Chrome
     }
 }
 
