@@ -10,7 +10,7 @@
 //! The bar names the computer and whether this one controls it, then holds the picture's
 //! size, the display shown, sound, privacy mode, a More menu and full screen. It shows when
 //! the desktop goes live, then steps aside until the pointer reaches the top edge; it stays
-//! while one of its menus is open, while the picture doesn't have the keyboard, and while
+//! while the pointer is on it or on what is wrong beside it, while one of its menus is open, while the picture doesn't have the keyboard, and while
 //! this computer only views. What is wrong with the picture shows beside it whatever the
 //! bar does, and opens the picture's details. Under it, a notice says what became of a
 //! command for a few seconds; at the bottom left a hint says how keys are typed.
@@ -51,6 +51,10 @@ const DETAILS_WIDTH: Pixels = px(260.);
 
 pub(super) struct Bar {
     near_top: bool,
+    /// Whether the pointer is on the bar or on the condition beside it. Both hide the stage
+    /// from the pointer, so the stage alone would take the pointer for gone and hide them.
+    over_bar: bool,
+    over_condition: bool,
     revealed: bool,
     reveal: Option<Task<()>>,
     pub(super) details: bool,
@@ -108,6 +112,8 @@ impl Bar {
             .into();
         let bar = Self {
             near_top: false,
+            over_bar: false,
+            over_condition: false,
             revealed: false,
             reveal: None,
             details: false,
@@ -120,6 +126,9 @@ impl Bar {
 
     /// Shows the bar for a moment, as when the desktop goes live.
     pub(super) fn reveal(&mut self, cx: &mut Context<RemoteTab>) {
+        // A bar that went with the last desktop never heard the pointer leave it.
+        self.over_bar = false;
+        self.over_condition = false;
         self.revealed = true;
         self.reveal = Some(cx.spawn(async move |tab, cx| {
             cx.background_executor().timer(FIRST_SHOWN).await;
@@ -381,6 +390,8 @@ impl RemoteTab {
             .map(|picture| picture.details(&name, messages(cx)));
         let shown = self.bar.revealed
             || self.bar.near_top
+            || self.bar.over_bar
+            || self.bar.over_condition
             || self.bar.menu_open(cx)
             || !focused
             || !controlling
@@ -440,6 +451,10 @@ impl RemoteTab {
                 messages(cx).remote_session(name.as_ref()),
             ))
             .occlude()
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.bar.over_bar = *over;
+                cx.notify();
+            }))
             .flex()
             .items_center()
             .gap(space::S1)
@@ -539,6 +554,10 @@ impl RemoteTab {
             .focus_visible(|style| style.shadow(focused))
             .child(Icon::Warning.render(size::ICON_TAB, colors.waiting))
             .child(condition)
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.bar.over_condition = *over;
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.bar.details = true;
                 cx.notify();
