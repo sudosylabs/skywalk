@@ -35,7 +35,8 @@ use gpui_kit::{
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     NavigationDirection, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, canvas, div, px, size,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, canvas, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use vnilink_app::{FfiDisplay, FfiPointerButton};
 
@@ -55,7 +56,7 @@ use crate::{
     },
     theme::{Theme, space},
     ui::Tone,
-    workbench::tabs::{Surface, TabItem, TabService},
+    workbench::tabs::{Part, Surface, TabItem, TabService},
 };
 
 /// Shows `device`'s remote desktop: its tab when one is open, else a new one.
@@ -753,6 +754,16 @@ impl TabItem for RemoteTab {
     fn surface(&self) -> Surface {
         Surface::Stage
     }
+
+    /// A desktop this computer controls is one part that takes the keyboard itself; any other
+    /// state is a card whose first button does.
+    fn parts(&self, cx: &App) -> Vec<Part> {
+        let session = self.session.read(cx);
+        match *session.phase() == Phase::Live && session.controlling() && !self.confirming {
+            true => vec![Part::Itself(self.focus.clone())],
+            false => vec![Part::Within(self.focus.clone())],
+        }
+    }
 }
 
 impl Render for RemoteTab {
@@ -766,7 +777,11 @@ impl Render for RemoteTab {
         vnilink_app::hide_pointer(hide && !self.confirming);
         let mut stage = div()
             .id("remote")
-            .key_context(KEY_CONTEXT)
+            // F6 and the release keys are kept from the other computer only while it is
+            // controlled.
+            .when(controlling && !self.confirming, |stage| {
+                stage.key_context(KEY_CONTEXT)
+            })
             .track_focus(&self.focus)
             .relative()
             .size_full()

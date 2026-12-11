@@ -8,7 +8,8 @@
 //! The window: its titlebar of tabs above the active tab's view,
 //! the tab service they share, and the commands that act on them. The window also puts the engine's admission requests
 //! to its person, one at a time, with Decline as the default answer, and shows the pairing
-//! sheet over everything while pairing is on screen.
+//! sheet over everything while pairing is on screen. F6 and Shift+F6 move the keyboard
+//! between the window's parts: the titlebar's tabs, then the parts of the active tab.
 
 pub mod files;
 pub mod remote;
@@ -18,13 +19,13 @@ pub mod titlebar;
 use std::collections::VecDeque;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, PromptLevel,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    actions, div, prelude::FluentBuilder as _,
+    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    PromptLevel, Render, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    Window, actions, div, prelude::FluentBuilder as _,
 };
 
 use self::{
-    tabs::{TabService, TabsChanged},
+    tabs::{Part, TabService, TabsChanged},
     titlebar::Titlebar,
 };
 use crate::{
@@ -38,7 +39,16 @@ use crate::{
     theme::Theme,
 };
 
-actions!(workbench, [CloseTab]);
+actions!(
+    workbench,
+    [
+        CloseTab,
+        /// Moves the keyboard to the window's next part.
+        FocusNextPart,
+        /// Moves the keyboard to the window's previous part.
+        FocusPreviousPart,
+    ]
+);
 
 /// The key context the workbench's bindings apply in.
 pub const KEY_CONTEXT: &str = "Workbench";
@@ -153,6 +163,31 @@ impl Workbench {
         .detach();
     }
 
+    /// The window's parts in order: the titlebar's tabs, then the active tab's own.
+    fn parts(&self, cx: &App) -> Vec<Part> {
+        let mut parts = vec![self.titlebar.read(cx).part()];
+        if let Some(tab) = self.tabs.read(cx).active() {
+            parts.extend(tab.parts(cx));
+        }
+        parts
+    }
+
+    /// Moves the keyboard `step` parts on, wrapping; from outside every part, F6 starts at
+    /// the first and Shift+F6 at the last.
+    fn focus_part(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let parts = self.parts(cx);
+        let count = parts.len() as isize;
+        let next = match parts
+            .iter()
+            .position(|part| part.contains_focus(window, cx))
+        {
+            Some(current) => (current as isize + step).rem_euclid(count),
+            None if step > 0 => 0,
+            None => count - 1,
+        };
+        parts[next as usize].focus(window, cx);
+    }
+
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.tabs.read(cx).active().map(|tab| tab.id()) else {
             return;
@@ -176,6 +211,12 @@ impl Render for Workbench {
                 root.on_action(cx.listener(Self::close_tab))
                     .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                         home::show_page(&this.tabs, PageId::General, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusNextPart, window, cx| {
+                        this.focus_part(1, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusPreviousPart, window, cx| {
+                        this.focus_part(-1, window, cx)
                     }))
                     .on_action(cx.listener(|_, _: &PairComputer, _, cx| {
                         Pairing::global(cx).update(cx, |pairing, cx| pairing.show(cx))
@@ -318,6 +359,137 @@ mod tests {
                 "the initiating Devices button regains focus"
             );
         });
+    }
+
+    #[gpui::test]
+    fn f6_moves_between_the_parts_and_the_arrows_between_device_cards(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            base::{Root, test_support::snapshots},
+            px, size,
+        };
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys([
+                KeyBinding::new("f6", FocusNextPart, Some(KEY_CONTEXT)),
+                KeyBinding::new("shift-f6", FocusPreviousPart, Some(KEY_CONTEXT)),
+            ]);
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(Pairing::new);
+            Pairing::set_global(pairing, cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let workbench = cx.new(|cx| Workbench::new(PageId::Devices, window, cx));
+            Root::new(workbench, window, cx)
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        // What has the keyboard after each key: the start of its screen-reader label.
+        let mut story = Vec::new();
+        for key in [
+            "f6", "f6", "f6", "f6", "shift-f6", "tab", "tab", "right", "down", "end", "up", "tab",
+        ] {
+            cx.simulate_keystrokes(key);
+            let focused = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                snapshots(window)
+                    .iter()
+                    .filter(|element| element.focused() == Some(true))
+                    .filter_map(|element| element.label().map(str::to_owned))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            });
+            let focused = focused.replace(['\u{2068}', '\u{2069}'], "");
+            story.push(format!(
+                "{key}: {}",
+                focused.split(',').next().unwrap_or("")
+            ));
+        }
+        assert_eq!(
+            story,
+            [
+                "f6: Home",
+                "f6: Devices",
+                "f6: All",
+                "f6: Home",
+                "shift-f6: All",
+                "tab: Pair a computer",
+                "tab: Studio Mac",
+                "right: Build box",
+                "down: Build box",
+                "end: Living-room PC",
+                "up: Studio Mac",
+                "tab: Home",
+            ],
+            "F6 visits the tabs, the sidebar and the page; the grid is one tab stop"
+        );
+    }
+
+    #[gpui::test]
+    fn f6_goes_to_a_controlled_computer_but_moves_on_from_its_session_bar(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            Focusable,
+            base::{Root, test_support::snapshots},
+        };
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys(crate::app::key_bindings(Platform::CURRENT));
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(Pairing::new);
+            Pairing::set_global(pairing, cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let workbench = cx.new(|cx| Workbench::new(PageId::Devices, window, cx));
+            Root::new(workbench, window, cx)
+        });
+        let Devices::Ready(devices) = Sample::List.devices() else {
+            unreachable!("the list sample is ready");
+        };
+        let remote = cx.update(|window, cx| {
+            let workbench = root
+                .read(cx)
+                .view()
+                .clone()
+                .downcast::<Workbench>()
+                .unwrap();
+            let tabs = workbench.read(cx).tabs.clone();
+            tabs::open_new(&tabs, window, cx, |window, cx| {
+                RemoteTab::sample(devices[0].clone(), crate::desktop::Phase::Live, window, cx)
+            })
+        });
+        let picture_has_keys = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                remote.read(cx).focus_handle(cx).is_focused(window)
+            })
+        };
+        assert!(picture_has_keys(cx), "an opened desktop has the keyboard");
+        cx.simulate_keystrokes("f6");
+        assert!(picture_has_keys(cx), "F6 belongs to the other computer");
+
+        cx.simulate_keystrokes(crate::workbench::remote::release_keys(Platform::CURRENT));
+        cx.simulate_keystrokes("f6");
+        let tab_has_keys = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            snapshots(window).iter().any(|element| {
+                element.focused() == Some(true)
+                    && element
+                        .label()
+                        .is_some_and(|label| label.contains("Studio Mac"))
+            })
+        });
+        assert!(
+            tab_has_keys,
+            "from the session bar, F6 moves to the titlebar's tabs"
+        );
     }
 
     #[gpui::test]

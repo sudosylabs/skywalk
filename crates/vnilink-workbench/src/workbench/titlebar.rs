@@ -8,14 +8,15 @@
 //! The titlebar: the open tabs and, on Windows and Linux the window's own
 //! controls. It is also where the window is dragged from.
 //!
-//! The tabs are one tab list (crate::language::messages(cx).tabs_open_views()) with Home first: one tab stop, the arrow keys move
-//! between tabs and Enter opens one, as gpui-base's tab list provides.
+//! The tabs are one tab list, "Open views", with Home first: one tab stop, the arrow keys move
+//! between tabs and Enter opens one, as gpui-base's tab list provides. The list is the
+//! window's first part ([`Part`]), where F6 starts.
 
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, PathBuilder, Pixels, Render, SharedString,
+    AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea,
     base::{Button, Tab, Tabs},
     canvas, div, fill, point,
@@ -28,11 +29,13 @@ use crate::{
     platform::Platform,
     theme::{Theme, size, space, text},
     ui::presence_dot,
-    workbench::tabs::{TabService, TabsChanged},
+    workbench::tabs::{Part, TabService, TabsChanged},
 };
 
 pub struct Titlebar {
     tabs: Entity<TabService>,
+    /// The tab list's area, the window's first part.
+    focus: FocusHandle,
     _tabs_changed: Subscription,
 }
 
@@ -41,8 +44,13 @@ impl Titlebar {
         let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
         Self {
             tabs,
+            focus: cx.focus_handle(),
             _tabs_changed: subscription,
         }
+    }
+
+    pub fn part(&self) -> Part {
+        Part::Within(self.focus.clone())
     }
 
     fn tab_strip(&self, cut: &Cut, cx: &mut Context<Self>) -> impl IntoElement {
@@ -279,7 +287,16 @@ impl Render for Titlebar {
                 .bottom_0()
                 .h(px(1.))
             })
-            .child(self.tab_strip(&cut, cx))
+            .child(
+                div()
+                    .track_focus(&self.focus)
+                    // The area is a part only for F6: a press on it leaves the keyboard alone.
+                    .on_any_mouse_down(|_, window, _| window.prevent_default())
+                    .flex()
+                    .h_full()
+                    .min_w_0()
+                    .child(self.tab_strip(&cut, cx)),
+            )
             .child(div().flex_1().min_w(space::S6))
             .when(platform.draws_window_controls(), |bar| {
                 bar.child(self.window_controls(window, cx))

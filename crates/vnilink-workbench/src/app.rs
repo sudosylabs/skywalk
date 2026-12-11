@@ -26,7 +26,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, OsAction,
+    App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, NoAction, OsAction,
     SystemMenuType, Window, WindowBounds, WindowOptions, actions,
     base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
     px, size,
@@ -42,7 +42,7 @@ use crate::{
     settings::Settings,
     theme::{Material, Scheme, Theme},
     workbench::{
-        CloseTab, KEY_CONTEXT, Workbench,
+        CloseTab, FocusNextPart, FocusPreviousPart, KEY_CONTEXT, Workbench,
         remote::{self, ReleaseKeyboard, ReturnToPicture},
     },
 };
@@ -95,7 +95,7 @@ pub fn init(follows_theme: bool, cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
 }
 
-fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
+pub(crate) fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
     let mac = platform == Platform::MacOs;
     let [quit, close_tab, open_invitation, settings] = match mac {
         true => ["cmd-q", "cmd-w", "cmd-o", "cmd-,"],
@@ -113,6 +113,14 @@ fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
             Some(remote::KEY_CONTEXT),
         ),
         KeyBinding::new("escape", ReturnToPicture, Some(remote::BAR_KEY_CONTEXT)),
+        KeyBinding::new("f6", FocusNextPart, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-f6", FocusPreviousPart, Some(KEY_CONTEXT)),
+        // The other computer's programs have F6 too: the picture sends it there, and the
+        // session bar, which is the window's again, moves on.
+        KeyBinding::new("f6", NoAction, Some(remote::KEY_CONTEXT)),
+        KeyBinding::new("shift-f6", NoAction, Some(remote::KEY_CONTEXT)),
+        KeyBinding::new("f6", FocusNextPart, Some(remote::BAR_KEY_CONTEXT)),
+        KeyBinding::new("shift-f6", FocusPreviousPart, Some(remote::BAR_KEY_CONTEXT)),
         KeyBinding::new("enter", Submit, Some(sheet::KEY_CONTEXT)),
         KeyBinding::new(
             "escape",

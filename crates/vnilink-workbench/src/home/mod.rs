@@ -36,7 +36,7 @@ use crate::{
     settings::Settings,
     theme::{Theme, inset_ring, size, space, text},
     ui::{Toggle, Tone, presence_dot},
-    workbench::tabs::{Surface, TabItem, TabService},
+    workbench::tabs::{Part, Surface, TabItem, TabService},
 };
 
 pub struct Home {
@@ -44,6 +44,9 @@ pub struct Home {
     page: PageId,
     views: HashMap<PageId, AnyView>,
     focus: FocusHandle,
+    /// The sidebar and the panel, Home's two parts.
+    sidebar: FocusHandle,
+    panel: FocusHandle,
     _settings: Subscription,
     _engine: Subscription,
 }
@@ -133,6 +136,8 @@ impl Home {
             page,
             views: HashMap::new(),
             focus: cx.focus_handle(),
+            sidebar: cx.focus_handle(),
+            panel: cx.focus_handle(),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
             _engine: cx.observe(&Engine::global(cx), |_, _, cx| cx.notify()),
         }
@@ -357,6 +362,13 @@ impl TabItem for Home {
     fn surface(&self) -> Surface {
         Surface::Chrome
     }
+
+    fn parts(&self, _: &App) -> Vec<Part> {
+        vec![
+            Part::Within(self.sidebar.clone()),
+            Part::Within(self.panel.clone()),
+        ]
+    }
 }
 
 impl Render for Home {
@@ -373,6 +385,7 @@ impl Render for Home {
             .child(
                 div()
                     .id("sidebar")
+                    .track_focus(&self.sidebar)
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -391,6 +404,7 @@ impl Render for Home {
             .child(
                 div()
                     .id("panel")
+                    .track_focus(&self.panel)
                     .role(gpui_kit::Role::Main)
                     .flex_1()
                     .min_w_0()

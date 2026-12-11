@@ -15,12 +15,14 @@
 //! - Closing asks the view first ([`TabItem::can_close`]); a second close while the first is
 //!   asking joins it. The tab to the left is selected next, and takes keyboard focus, so focus
 //!   never stays on a tab that is gone.
+//! - A view names its parts ([`TabItem::parts`]): the areas F6 moves between after the
+//!   titlebar.
 
 use std::collections::HashSet;
 
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, Focusable, Render,
-    SharedString, Task, Window,
+    AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    Render, SharedString, Task, Window,
 };
 
 use crate::{
@@ -28,6 +30,42 @@ use crate::{
     theme::{Scheme, Theme},
     ui::Tone,
 };
+
+/// An area of the window that F6 and Shift+F6 move the keyboard between, as VS Code's parts.
+#[derive(Clone)]
+pub enum Part {
+    /// An area that takes the keyboard itself, as a remote desktop's picture does.
+    Itself(FocusHandle),
+    /// An area whose first control takes the keyboard, as a sidebar or a page.
+    Within(FocusHandle),
+}
+
+impl Part {
+    fn handle(&self) -> &FocusHandle {
+        match self {
+            Self::Itself(handle) | Self::Within(handle) => handle,
+        }
+    }
+
+    /// Whether the keyboard is in this part.
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.handle().contains_focused(window, cx)
+    }
+
+    /// Puts the keyboard in this part: on the part itself, or on its first control. A part
+    /// with no control keeps the keyboard on its own area.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = match self {
+            Self::Itself(handle) => return handle.focus(window, cx),
+            Self::Within(handle) => handle,
+        };
+        handle.focus(window, cx);
+        window.focus_next(cx);
+        if !handle.contains_focused(window, cx) {
+            handle.focus(window, cx);
+        }
+    }
+}
 
 /// The surface a tab's view meets the titlebar with. The active tab is cut from it, so it
 /// takes its colour.
@@ -83,6 +121,11 @@ pub trait TabItem: Render + Focusable {
     fn can_close(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Task<bool> {
         Task::ready(true)
     }
+
+    /// The view's parts, in order. By default the view is one part.
+    fn parts(&self, cx: &App) -> Vec<Part> {
+        vec![Part::Within(self.focus_handle(cx))]
+    }
 }
 
 /// A type-erased open tab, as the service and the titlebar hold it.
@@ -98,6 +141,7 @@ pub trait TabHandle: 'static {
     /// Whether keyboard focus is in the tab's view.
     fn contains_focus(&self, window: &Window, cx: &App) -> bool;
     fn can_close(&self, window: &mut Window, cx: &mut App) -> Task<bool>;
+    fn parts(&self, cx: &App) -> Vec<Part>;
 }
 
 impl<T: TabItem> TabHandle for Entity<T> {
@@ -139,6 +183,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn can_close(&self, window: &mut Window, cx: &mut App) -> Task<bool> {
         self.update(cx, |item, cx| item.can_close(window, cx))
+    }
+
+    fn parts(&self, cx: &App) -> Vec<Part> {
+        self.read(cx).parts(cx)
     }
 }
 
