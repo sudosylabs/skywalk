@@ -160,6 +160,10 @@ impl CameraService {
     pub fn lagged(&self) -> u64 {
         self.inner.lagged()
     }
+    /// Whether the other computer lets this one record its camera now.
+    pub fn recording_allowed(&self) -> bool {
+        self.inner.recording_allowed()
+    }
     pub(crate) fn remote(&self) -> &vnilink::RemoteCameraService {
         &self.inner
     }
