@@ -11,6 +11,7 @@
 //! sheet over everything while pairing is on screen. F6 and Shift+F6 move the keyboard
 //! between the window's parts: the titlebar's tabs, then the parts of the active tab.
 
+pub mod camera;
 pub mod files;
 pub mod remote;
 pub mod tabs;

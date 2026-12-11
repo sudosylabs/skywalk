@@ -31,6 +31,10 @@
 //! - `--terminal <state>`: a Terminal tab on the first sample computer, without connecting:
 //!   `live`, `exited`, `reconnecting`, `find`, or why there is no shell, such as `declined`,
 //!   `not-shared` or `lost`. Give a `--devices` sample with it.
+//! - `--camera <state>`: a Camera tab on the first sample computer, without connecting:
+//!   `live`, `recording`, `saved` (just after a picture), `reconnecting`, `no-camera`,
+//!   `stopped`, `cant-show`, or why there is no camera, such as `declined` or `not-shared`.
+//!   Give a `--devices` sample with it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.
 //! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
@@ -52,7 +56,7 @@ use gpui_kit::{App, AppContext as _, Entity, Window};
 use vnilink_app::Channel;
 use vnilink_workbench::{
     app,
-    computers::{Devices, Sample},
+    computers::{Device, Devices, Sample},
     desktop::Phase,
     diagnostics,
     engine::Engine,
@@ -64,7 +68,7 @@ use vnilink_workbench::{
     platform::Platform,
     settings::Settings,
     theme::{Scheme, Theme},
-    workbench::{Workbench, files, remote::RemoteTab, tabs, terminal},
+    workbench::{Workbench, camera, files, remote::RemoteTab, tabs, terminal},
 };
 
 struct Options {
@@ -73,6 +77,7 @@ struct Options {
     remote: Option<(Phase, Option<String>)>,
     files: Option<files::Sample>,
     terminal: Option<terminal::Sample>,
+    camera: Option<camera::Sample>,
     /// An invitation named on the command line, as a file association does.
     invitation: Option<String>,
     page: PageId,
@@ -90,6 +95,7 @@ impl Options {
             remote: None,
             files: None,
             terminal: None,
+            camera: None,
             page: PageId::Devices,
             scheme: None,
             user_data: None,
@@ -137,6 +143,13 @@ impl Options {
                     let name = value()?;
                     options.terminal = Some(
                         terminal::Sample::parse(&name)
+                            .ok_or_else(|| words.startup_unknown_state(&name))?,
+                    );
+                }
+                "--camera" => {
+                    let name = value()?;
+                    options.camera = Some(
+                        camera::Sample::parse(&name)
                             .ok_or_else(|| words.startup_unknown_state(&name))?,
                     );
                 }
@@ -228,12 +241,13 @@ fn open_files_sample(
     });
 }
 
-/// Opens a Terminal tab on the first sample computer, in `sample`'s state.
-fn open_terminal_sample(
+/// Opens a tab `make` makes for the first sample computer, as a `--terminal` or `--camera`
+/// sample asks.
+fn open_tab_sample<T: tabs::TabItem>(
     workbench: &Entity<Workbench>,
-    sample: terminal::Sample,
     window: &mut Window,
     cx: &mut App,
+    make: impl FnOnce(Device, &mut Window, &mut gpui_kit::Context<T>) -> T + 'static,
 ) {
     let device = match Engine::global(cx).read(cx).devices() {
         Devices::Ready(list) => list.first().cloned(),
@@ -244,9 +258,7 @@ fn open_terminal_sample(
         return;
     };
     let tabs = workbench.read(cx).tabs().clone();
-    tabs::open_new(&tabs, window, cx, |window, cx| {
-        terminal::TerminalTab::sample(device, sample, window, cx)
-    });
+    tabs::open_new(&tabs, window, cx, |window, cx| make(device, window, cx));
 }
 
 fn main() {
@@ -313,8 +325,12 @@ fn main() {
         });
         cx.set_global(Theme::new(scheme, platform).with_material(platform.material()));
         app::init(options.scheme.is_none(), cx);
-        let (remote, files_sample, terminal_sample) =
-            (options.remote.clone(), options.files, options.terminal);
+        let (remote, files_sample, terminal_sample, camera_sample) = (
+            options.remote.clone(),
+            options.files,
+            options.terminal,
+            options.camera,
+        );
         app::open_window(
             options.page,
             move |workbench, window, cx| {
@@ -325,7 +341,14 @@ fn main() {
                     open_files_sample(workbench, sample, window, cx);
                 }
                 if let Some(sample) = terminal_sample {
-                    open_terminal_sample(workbench, sample, window, cx);
+                    open_tab_sample(workbench, window, cx, move |device, window, cx| {
+                        terminal::TerminalTab::sample(device, sample, window, cx)
+                    });
+                }
+                if let Some(sample) = camera_sample {
+                    open_tab_sample(workbench, window, cx, move |device, window, cx| {
+                        camera::CameraTab::sample(device, sample, window, cx)
+                    });
                 }
             },
             cx,

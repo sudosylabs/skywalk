@@ -23,11 +23,14 @@
 //! - [`desktop`] connects a computer's tab to its desktop and turns this computer's input
 //!   into the other's; [`files`] opens a computer's Files service and follows its transfers.
 //! - [`terminal`] reads a computer's shell into the grid its terminal tab draws, and turns
-//!   keys into what the shell reads.
+//!   keys into what the shell reads; [`camera`] opens a computer's camera, and saves its
+//!   pictures and recordings.
 //! - [`diagnostics`] exports what explains a session, and shows where the logs are.
 //! - [`workbench`] owns the window: its titlebar, the tab service and the open tabs; a
 //!   computer's tab ([`workbench::remote`]) draws its desktop, and its Files tab
-//!   ([`workbench::files`]) both computers' folders and the transfers between them.
+//!   ([`workbench::files`]) both computers' folders and the transfers between them; its
+//!   Terminal and Camera tabs ([`workbench::terminal`], [`workbench::camera`]) its shell and
+//!   its camera.
 //! - [`home`] is the permanent first tab: a sidebar of pages, Devices first.
 
 // GPUI's test macro names the crate `gpui`.
@@ -35,6 +38,7 @@
 extern crate gpui_kit as gpui;
 
 pub mod app;
+pub mod camera;
 pub mod computers;
 pub mod connection;
 pub mod desktop;

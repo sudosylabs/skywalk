@@ -76,9 +76,14 @@ mod platform {
     }
 
     /// One decoded picture.
+    #[derive(Clone)]
     pub struct Frame(Arc<MacFrame>);
 
     impl Frame {
+        pub(crate) fn new(frame: Arc<MacFrame>) -> Self {
+            Self(frame)
+        }
+
         pub fn size(&self) -> Size<u32> {
             let (width, height) = self.0.size();
             size(u32::from(width), u32::from(height))
@@ -103,6 +108,7 @@ mod platform {
 mod platform {
     use super::*;
 
+    #[derive(Clone)]
     enum Never {}
 
     pub struct Viewer(Never);
@@ -135,6 +141,7 @@ mod platform {
         }
     }
 
+    #[derive(Clone)]
     pub struct Frame(Never);
 
     impl Frame {

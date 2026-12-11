@@ -128,6 +128,7 @@ pub async fn admit(
 pub enum Service {
     Files,
     Terminal,
+    Camera,
 }
 
 /// Why a computer's service is not open in its tab.
@@ -196,6 +197,11 @@ impl Ending {
                 words.terminal_not_shared_help(name),
                 true,
             ),
+            (Self::NotShared, Service::Camera) => (
+                words.camera_not_shared_title(name),
+                words.camera_not_shared_help(name),
+                true,
+            ),
             (Self::Declined, Service::Files) => (
                 words.files_declined_title(name),
                 words.files_declined_help(name),
@@ -203,6 +209,11 @@ impl Ending {
             ),
             (Self::Declined, Service::Terminal) => (
                 words.terminal_declined_title(name),
+                words.files_declined_help(name),
+                true,
+            ),
+            (Self::Declined, Service::Camera) => (
+                words.camera_declined_title(name),
                 words.files_declined_help(name),
                 true,
             ),
@@ -219,6 +230,9 @@ impl Ending {
                 words.terminal_lost_help(),
                 true,
             ),
+            (Self::Lost, Service::Camera) => {
+                (words.files_lost_title(name), words.camera_lost_help(), true)
+            }
             (Self::Unsupported, Service::Files) => (
                 words.files_unsupported_title(name),
                 words.files_unsupported_help(),
@@ -227,6 +241,11 @@ impl Ending {
             (Self::Unsupported, Service::Terminal) => (
                 words.terminal_unsupported_title(name),
                 words.terminal_unsupported_help(),
+                false,
+            ),
+            (Self::Unsupported, Service::Camera) => (
+                words.camera_unsupported_title(name),
+                words.camera_unsupported_help(),
                 false,
             ),
             (Self::NotPaired, _) => (
@@ -246,6 +265,11 @@ impl Ending {
             ),
             (Self::Failed, Service::Terminal) => (
                 words.terminal_failed_title(name),
+                words.desktop_failed_help(),
+                true,
+            ),
+            (Self::Failed, Service::Camera) => (
+                words.camera_failed_title(name),
                 words.desktop_failed_help(),
                 true,
             ),
@@ -283,12 +307,14 @@ mod tests {
                 title(Ending::Declined, Service::Files),
                 title(Ending::NotShared, Service::Terminal),
                 title(Ending::Unsupported, Service::Terminal),
+                title(Ending::NotShared, Service::Camera),
             ],
             [
                 "Build box declined the Terminal request.",
                 "Build box didn’t allow this computer.",
                 "Build box doesn’t share its terminal.",
                 "Build box can’t open a terminal.",
+                "Build box doesn’t share its camera.",
             ]
         );
         assert!(
