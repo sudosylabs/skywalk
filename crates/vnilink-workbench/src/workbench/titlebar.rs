@@ -70,16 +70,10 @@ impl Titlebar {
                 let middle_tabs = self.tabs.clone();
                 let focused = theme.focus_ring(colors.window);
                 let group = SharedString::from(format!("tab-{index}"));
-                // The tab's own row; below it the stem that reaches the titlebar's line.
                 let row = div()
                     .flex()
                     .items_center()
-                    .h(size::CONTROL)
                     .gap(space::S1H)
-                    .rounded(theme.radius.md)
-                    .when(!selected, |row| {
-                        row.group_hover(group.clone(), |style| style.bg(colors.hover))
-                    })
                     .when(permanent, |row| {
                         // Home cannot close, so it is only as wide as its name.
                         row.px(space::S2H)
@@ -87,9 +81,11 @@ impl Titlebar {
                             .child(label.clone())
                     })
                     .when(!permanent, |row| {
+                        // The close glyph sits as far from the right edge as the icon from
+                        // the left.
                         row.w_full()
                             .pl(space::S2H)
-                            .pr(space::S1)
+                            .pr(space::S1H)
                             .child(icon.render(size::ICON_TAB, foreground))
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                             .when_some(presence, |row, tone| row.child(presence_dot(tone, cx)))
@@ -129,8 +125,8 @@ impl Titlebar {
                     .relative()
                     .flex()
                     .flex_none()
-                    .h(size::CONTROL + space::S2H)
-                    .pb(space::S2H)
+                    .items_center()
+                    .h(size::TAB)
                     .rounded_t(theme.radius.md)
                     .text_color(foreground)
                     .text_size(text::CONTROL)
@@ -144,7 +140,7 @@ impl Titlebar {
                             .child(joined(surface, edge, theme.radius.md))
                     })
                     .when(!selected, |tab| {
-                        tab.hover(|style| style.text_color(colors.text))
+                        tab.hover(|style| style.bg(colors.hover).text_color(colors.text))
                     })
                     .when(!permanent, |tab| {
                         tab.w(size::TAB_WIDTH)

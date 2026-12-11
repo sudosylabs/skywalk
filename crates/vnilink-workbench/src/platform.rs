@@ -63,7 +63,7 @@ impl Platform {
     }
 
     /// The titlebar the window asks the system for: none drawn by the system, so the tabs can
-    /// sit in it, with the traffic lights centred in its 48 px on macOS.
+    /// sit in it, with the traffic lights centred on the tabs' content on macOS.
     pub fn titlebar(self) -> TitlebarOptions {
         TitlebarOptions {
             title: Some("VniLink".into()),
@@ -79,5 +79,7 @@ impl Platform {
 }
 
 fn traffic_lights() -> Point<Pixels> {
-    point(px(16.), px(17.))
+    // A tab runs from 12 px down to the titlebar's 48 px line, so its content is centred
+    // 30 px down; the lights are 14 px tall.
+    point(px(16.), px(23.))
 }

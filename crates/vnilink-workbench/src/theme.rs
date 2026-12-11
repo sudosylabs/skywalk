@@ -228,6 +228,8 @@ pub mod size {
     pub const PANEL_HEADER: Pixels = px(52.);
     pub const SEARCH: Pixels = px(240.);
     pub const TAB_WIDTH: Pixels = px(168.);
+    /// A tab, from its top to the titlebar's line; its content is centred in it.
+    pub const TAB: Pixels = px(36.);
     pub const CONTROL: Pixels = px(28.);
     pub const ICON_BUTTON: Pixels = px(26.);
     pub const SIDEBAR_ROW: Pixels = px(30.);
