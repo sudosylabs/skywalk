@@ -44,7 +44,7 @@ use crate::{
     platform::Platform,
     terminal::{Phase, TerminalSession, keys, screen::Size},
     theme::{Theme, size, space, text},
-    ui::{ButtonKind, FieldEvent, IconButton, TextButton, TextField, Tone},
+    ui::{ButtonKind, FieldEvent, IconButton, StatusCard, TextButton, TextField, Tone},
     workbench::{
         CloseTab,
         tabs::{Surface, TabItem, TabService},
@@ -576,8 +576,6 @@ impl TerminalTab {
 
     /// Why there is no shell, in the middle of the stage.
     fn ending(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = Theme::get(cx);
-        let colors = &theme.colors;
         let words = crate::language::messages(cx);
         let name = self.device.name.as_ref();
         let (title, body, retry) = match self.session.read(cx).phase() {
@@ -594,90 +592,30 @@ impl TerminalTab {
             Phase::Live | Phase::Reconnecting | Phase::Exited(_) => return None,
         };
         let ended = matches!(self.session.read(cx).phase(), Phase::Ended(_));
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(space::S6)
-                .child(
-                    div()
-                        .id("terminal-ending")
-                        .role(gpui_kit::Role::Status)
-                        .w(px(360.))
-                        .flex()
-                        .flex_col()
-                        .gap(space::S2H)
-                        .p(space::S5)
-                        .rounded(theme.radius.lg)
-                        .bg(colors.overlay)
-                        .shadow(theme.float())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2H)
-                                .child(
-                                    Icon::Terminal
-                                        .render(size::ICON_SIDEBAR, colors.text_secondary),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(text::PAGE)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(colors.text)
-                                        .child(title),
-                                ),
-                        )
-                        .when(!body.is_empty(), |card| {
-                            card.child(
-                                div()
-                                    .text_size(text::BODY)
-                                    .text_color(colors.text_muted)
-                                    .child(body),
-                            )
-                        })
-                        .when(ended, |card| {
-                            card.child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap(space::S2)
-                                    .pt(space::S2)
-                                    .child(
-                                        TextButton::new(
-                                            "terminal-close",
-                                            words.terminal_close_tab(),
-                                            ButtonKind::Secondary,
-                                        )
-                                        .on_click(
-                                            |_, window, cx| {
-                                                window.dispatch_action(Box::new(CloseTab), cx)
-                                            },
-                                        ),
-                                    )
-                                    .when(retry, |row| {
-                                        row.child(
-                                            TextButton::new(
-                                                "terminal-retry",
-                                                words.terminal_try_again(),
-                                                ButtonKind::Primary,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.session
-                                                        .update(cx, |session, cx| session.retry(cx))
-                                                }),
-                                            ),
-                                        )
-                                    }),
-                            )
-                        }),
+        let mut card = StatusCard::new("terminal-ending", Icon::Terminal, title).body(body);
+        if ended {
+            card = card.button(
+                TextButton::new(
+                    "terminal-close",
+                    words.terminal_close_tab(),
+                    ButtonKind::Secondary,
                 )
-                .into_any_element(),
-        )
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseTab), cx)),
+            );
+        }
+        if retry {
+            card = card.button(
+                TextButton::new(
+                    "terminal-retry",
+                    words.terminal_try_again(),
+                    ButtonKind::Primary,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.update(cx, |session, cx| session.retry(cx))
+                })),
+            );
+        }
+        Some(div().absolute().inset_0().child(card).into_any_element())
     }
 }
 

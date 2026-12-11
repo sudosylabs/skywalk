@@ -31,17 +31,17 @@ mod ime;
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    App, AppContext, Bounds, Context, DevicePixels, DynamicTexture, ElementInputHandler, Entity,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, canvas, div,
-    prelude::FluentBuilder as _, px, size,
+    App, AppContext, Bounds, Context, ElementInputHandler, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, ParentElement, Pixels,
+    Point, Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, actions, canvas, div, prelude::FluentBuilder as _, px, size,
 };
 use vnilink_app::{FfiDisplay, FfiPointerButton};
 
 use self::bar::Bar;
 pub use self::{bar::BAR_KEY_CONTEXT, card::CONFIRM_KEY_CONTEXT};
+use super::texture::Texture;
 use crate::{
     computers::Device,
     desktop::{
@@ -153,18 +153,6 @@ pub struct RemoteTab {
     _subscriptions: Vec<Subscription>,
 }
 
-/// A GPU texture holding a picture, released with it.
-struct Texture {
-    texture: DynamicTexture,
-    size: Size<u32>,
-}
-
-impl Drop for Texture {
-    fn drop(&mut self) {
-        self.texture.remove();
-    }
-}
-
 /// The other computer's cursor, when it comes apart from the picture.
 #[derive(Default)]
 struct Cursor {
@@ -191,13 +179,7 @@ impl RemoteTab {
         let mut tab = Self::with_session(device, session, window, cx);
         let picture = size(1920, 1080);
         let pixels = sample_picture(picture);
-        tab.picture = window
-            .create_dynamic_texture(device_size(picture), &pixels, picture.width * 4)
-            .ok()
-            .map(|texture| Texture {
-                texture,
-                size: picture,
-            });
+        tab.picture = Texture::new(picture, &pixels, picture.width * 4, window);
         tab.display = Some((
             FfiDisplay {
                 id: 1,
@@ -361,30 +343,14 @@ impl RemoteTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picture = frame.size();
-        let stride = frame.stride() as u32;
-        match &self.picture {
-            Some(shown) if shown.size == picture => {
-                let whole = Bounds::new(Point::default(), device_size(picture));
-                if let Err(error) =
-                    window.update_dynamic_texture(shown.texture, whole, frame.pixels(), stride)
-                {
-                    tracing::debug!(%error, "a picture was skipped");
-                }
-            }
-            _ => {
-                self.picture = None;
-                match window.create_dynamic_texture(device_size(picture), frame.pixels(), stride) {
-                    Ok(texture) => {
-                        self.picture = Some(Texture {
-                            texture,
-                            size: picture,
-                        });
-                        cx.notify();
-                    }
-                    Err(error) => tracing::warn!(%error, "the picture could not be drawn"),
-                }
-            }
+        if Texture::show(
+            &mut self.picture,
+            frame.size(),
+            frame.pixels(),
+            frame.stride() as u32,
+            window,
+        ) {
+            cx.notify();
         }
         let (id, revision) = frame.display();
         if self.display.as_ref().map(|(display, at)| (display.id, *at)) != Some((id, revision)) {
@@ -405,13 +371,7 @@ impl RemoteTab {
         if let Some(image) = update.image {
             self.cursor.image = None;
             let width = image.size.width * 4;
-            if let Ok(texture) =
-                window.create_dynamic_texture(device_size(image.size), &image.bgra, width)
-            {
-                let texture = Texture {
-                    texture,
-                    size: image.size,
-                };
+            if let Some(texture) = Texture::new(image.size, &image.bgra, width, window) {
                 self.cursor.image = Some((texture, image.hotspot));
             }
         }
@@ -711,13 +671,6 @@ impl RemoteTab {
         )
         .absolute()
         .size_full()
-    }
-}
-
-fn device_size(size: Size<u32>) -> Size<DevicePixels> {
-    Size {
-        width: DevicePixels(size.width as i32),
-        height: DevicePixels(size.height as i32),
     }
 }
 

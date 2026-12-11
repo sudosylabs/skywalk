@@ -467,3 +467,95 @@ pub fn vertical_divider(cx: &App) -> impl IntoElement {
 fn transparent() -> Hsla {
     gpui_kit::hsla(0., 0., 0., 0.)
 }
+
+/// What a tab shows in its middle when it has nothing else to show: the computer it is
+/// still reaching, or why it ended and what can be done. It fills what it is put in and
+/// centres itself there.
+#[derive(IntoElement)]
+pub struct StatusCard {
+    id: ElementId,
+    icon: Icon,
+    title: SharedString,
+    body: Option<SharedString>,
+    buttons: Vec<TextButton>,
+}
+
+impl StatusCard {
+    pub fn new(id: impl Into<ElementId>, icon: Icon, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            title: title.into(),
+            body: None,
+            buttons: Vec::new(),
+        }
+    }
+
+    /// What to know or do; nothing is shown for empty words.
+    pub fn body(mut self, body: impl Into<SharedString>) -> Self {
+        self.body = Some(body.into()).filter(|body| !body.is_empty());
+        self
+    }
+
+    /// A button along the bottom, after those added before it.
+    pub fn button(mut self, button: TextButton) -> Self {
+        self.buttons.push(button);
+        self
+    }
+}
+
+impl RenderOnce for StatusCard {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let colors = &theme.colors;
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(space::S6)
+            .child(
+                div()
+                    .id(self.id)
+                    .role(gpui_kit::Role::Status)
+                    .w(px(360.))
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2H)
+                    .p(space::S5)
+                    .rounded(theme.radius.lg)
+                    .bg(colors.overlay)
+                    .shadow(theme.float())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2H)
+                            .child(self.icon.render(size::ICON_SIDEBAR, colors.text_secondary))
+                            .child(
+                                div()
+                                    .text_size(text::PAGE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.text)
+                                    .child(self.title),
+                            ),
+                    )
+                    .children(self.body.map(|body| {
+                        div()
+                            .text_size(text::BODY)
+                            .text_color(colors.text_muted)
+                            .child(body)
+                    }))
+                    .when(!self.buttons.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(space::S2)
+                                .pt(space::S2)
+                                .children(self.buttons),
+                        )
+                    }),
+            )
+    }
+}

@@ -34,7 +34,7 @@ use crate::{
     files::{Entry, Listing, Location, Phase, Removal, Side, entry_size, item_count, modified},
     icons::Icon,
     theme::{Theme, inset_ring, size, space, text},
-    ui::{ButtonKind, IconButton, TextButton, TextField},
+    ui::{ButtonKind, IconButton, StatusCard, TextButton, TextField},
 };
 
 const ROW: gpui_kit::Pixels = px(30.);
@@ -906,8 +906,6 @@ impl FilesTab {
 
     /// Why the other computer's files aren't shown, and what can be done.
     fn ending(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::get(cx);
-        let colors = &theme.colors;
         let words = crate::language::messages(cx);
         let name = self.device.name.as_ref();
         let (title, body, retry) = match self.session.read(cx).phase().clone() {
@@ -928,63 +926,20 @@ impl FilesTab {
             }
             Phase::Live => unreachable!("a live pane shows its folder"),
         };
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(space::S6)
-            .child(
-                div()
-                    .id("files-ending")
-                    .role(gpui_kit::Role::Status)
-                    .w(px(340.))
-                    .flex()
-                    .flex_col()
-                    .gap(space::S2H)
-                    .p(space::S5)
-                    .rounded(theme.radius.lg)
-                    .bg(colors.overlay)
-                    .shadow(theme.float())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2H)
-                            .child(Icon::Files.render(size::ICON_SIDEBAR, colors.text_secondary))
-                            .child(
-                                div()
-                                    .text_size(text::PAGE)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            ),
-                    )
-                    .when(!body.is_empty(), |card| {
-                        card.child(
-                            div()
-                                .text_size(text::SMALL)
-                                .text_color(colors.text_muted)
-                                .child(body),
-                        )
-                    })
-                    .when(retry, |card| {
-                        card.child(
-                            div().flex().justify_end().child(
-                                TextButton::new(
-                                    "files-retry",
-                                    words.files_try_again(),
-                                    ButtonKind::Secondary,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.session.update(cx, |session, cx| session.retry(cx))
-                                    },
-                                )),
-                            ),
-                        )
-                    }),
-            )
-            .into_any_element()
+        let mut card = StatusCard::new("files-ending", Icon::Files, title).body(body);
+        if retry {
+            card = card.button(
+                TextButton::new(
+                    "files-retry",
+                    words.files_try_again(),
+                    ButtonKind::Secondary,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.update(cx, |session, cx| session.retry(cx))
+                })),
+            );
+        }
+        div().flex_1().child(card).into_any_element()
     }
 
     fn problem(&self, side: Side, problem: Problem, cx: &mut Context<Self>) -> AnyElement {
