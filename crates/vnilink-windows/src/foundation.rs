@@ -8,10 +8,16 @@
 //! One balanced Media Foundation startup. `MFStartup` counts its callers and
 //! `MFShutdown` must answer each, or every encoder and decoder opened leaves
 //! the platform one reference higher for the life of the process.
+//!
+//! Media Foundation needs COM on the thread that starts it. A thread of the
+//! app's own, such as a viewer's decoder, may have none, so starting joins the
+//! multithreaded apartment first, as capture does; a thread already in an
+//! apartment keeps it.
 // trace: records every ignored failure
 use windows::Win32::Media::MediaFoundation::{
     MFShutdown, MFStartup, MFSTARTUP_NOSOCKET, MF_VERSION,
 };
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 /// Media Foundation, started for as long as this value lives. A transform
 /// must be released before it, so owners declare it after their transforms.
@@ -20,7 +26,15 @@ pub(crate) struct MediaFoundation(());
 
 impl MediaFoundation {
     pub(crate) fn start() -> windows::core::Result<Self> {
-        // SAFETY: MFStartup has no preconditions beyond COM being usable on the thread.
+        // SAFETY: joining an apartment has no preconditions; the thread stays in it.
+        unsafe {
+            ignored_hr!(
+                vnilink::trace::ENCODE,
+                "a thread with COM already set up keeps it",
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok()
+            );
+        }
+        // SAFETY: COM is usable on the thread, MFStartup's one precondition.
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }?;
         Ok(Self(()))
     }
