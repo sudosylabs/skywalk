@@ -1174,6 +1174,93 @@ fn native_camera_callback_and_frame_queue_cross_ffi() {
     );
 }
 
+/// A camera's H.264 reaches this computer and is decoded into pictures of its size.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_camera_stream_is_decoded_into_pictures() {
+    struct Provider(Arc<Mutex<Option<Arc<CameraSource>>>>);
+    impl CameraProvider for Provider {
+        fn devices(&self) -> Result<Vec<FfiCameraDevice>, FfiError> {
+            Ok(vec![FfiCameraDevice {
+                id: "test-camera".into(),
+                name: "Test camera".into(),
+            }])
+        }
+        fn start_capture(
+            &self,
+            requested: FfiCameraConfig,
+            startup: Arc<BackendStartup>,
+        ) -> Result<Arc<CameraSource>, FfiError> {
+            startup.check()?;
+            let source = CameraSource::new(requested)?;
+            *self.0.lock().unwrap() = Some(source.clone());
+            Ok(source)
+        }
+    }
+    let host = core();
+    let controller = core();
+    let produced = Arc::new(Mutex::new(None));
+    host.install_camera_provider(Box::new(Provider(produced.clone())))
+        .unwrap();
+    pair(&host, &controller, false, false);
+    host.set_service_sharing(FfiServiceKind::Camera, true)
+        .unwrap();
+    let connection = services_connection(&host, &controller);
+    let owner = controller
+        .attach_controller_service(connection.id, connection.generation, FfiServiceKind::Camera)
+        .unwrap();
+    let camera = controller
+        .open_camera_service(
+            owner.id,
+            owner.generation,
+            FfiCameraConfig {
+                device_id: "test-camera".into(),
+                width: 64,
+                height: 64,
+                fps: 30,
+            },
+        )
+        .unwrap();
+    let viewer = controller.mac_camera_viewer(camera.clone()).unwrap();
+    let source = produced.lock().unwrap().clone().unwrap();
+    let mut encoder =
+        vnilink_macos::MacEncoder::open(64, 64, 30, 500_000, false, vnilink::YuvMatrix::Bt709)
+            .unwrap();
+    use vnilink_media::VideoEncoder as _;
+    let raw = vnilink_media::RawFrame::bgra(64, 64, 0, vec![200; 64 * 64 * 4]).unwrap();
+    let sample = encoder
+        .encode(
+            &raw,
+            &vnilink_media::EncodeParams {
+                force_keyframe: true,
+                recovery: false,
+                bitrate_bps: 500_000,
+                frame_rate: 30,
+            },
+        )
+        .unwrap();
+    source
+        .publish(FfiEncodedFrame {
+            codec: crate::FfiVideoCodec::H264,
+            keyframe: sample.keyframe(),
+            timestamp_us: 1,
+            payload: sample.bytes().to_vec(),
+            display_id: 0,
+            revision: 0,
+            role: Default::default(),
+            regions: None,
+            timing: Default::default(),
+        })
+        .unwrap();
+    let picture = crate::wait::wait_for("the camera picture", || viewer.poll());
+    assert_eq!(picture.size(), (64, 64));
+    assert_eq!(viewer.error(), None);
+    camera.close();
+    viewer.stop();
+    controller.inner.shutdown();
+    host.inner.shutdown();
+}
+
 #[test]
 fn ffi_pointer_policy_preserves_fractional_motion_and_swapped_button_cleanup() {
     let host = core();

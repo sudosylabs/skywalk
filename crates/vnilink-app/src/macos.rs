@@ -358,60 +358,156 @@ impl VnilinkCore {
             error: None,
         }));
         let core = Arc::clone(&self.inner);
-        let worker_stop = Arc::clone(&stop);
-        let worker_state = Arc::clone(&state);
-        let worker_desktop = desktop.clone();
-        let worker = std::thread::spawn(move || {
-            let mut decoder = ControllerVideo::new(vnilink_macos::MacDecoder::new());
-            while !worker_stop.load(Ordering::Acquire)
-                && current(&core, session_id, generation)
-                && !worker_desktop.is_cancelled()
-            {
-                // Adaptation runs owner-side in Core (`Adaptive::step`);
-                // this worker only decodes and reports decode durations.
-                let Some(frame) = subscription.recv_timeout(Duration::from_millis(100)) else {
-                    continue;
-                };
-                let began = std::time::Instant::now();
-                let result = decoder.push(&frame);
-                if matches!(&result, Ok(ControllerOutput::Decoded(_))) {
-                    vnilink::ignored!(
-                        vnilink::trace::DECODE,
-                        "a decode time for a closed service is not needed",
-                        worker_desktop.report_decode_duration(
-                            began.elapsed().as_micros().min(5_000_000) as u64,
-                        )
-                    );
-                }
-                match result {
-                    Ok(ControllerOutput::Decoded(decoded)) => {
-                        if !current(&core, session_id, generation) || worker_desktop.is_cancelled()
-                        {
-                            break;
-                        }
-                        worker_state.lock().unwrap_or_else(|e| e.into_inner()).frame =
-                            Some(Arc::new(MacFrame {
-                                picture: decoded.frame,
-                                display_id: decoded.display_id,
-                                revision: decoded.revision,
-                            }));
-                    }
-                    Ok(ControllerOutput::Skipped) => {}
-                    Err(_) => {
-                        worker_state.lock().unwrap_or_else(|e| e.into_inner()).error = Some(
-                            "The remote video could not be decoded. Reconnect to try again.".into(),
-                        );
-                        break;
-                    }
-                }
-            }
-        });
+        let alive_desktop = desktop.clone();
+        let report_desktop = desktop.clone();
+        let worker = spawn_decoder(
+            stop.clone(),
+            state.clone(),
+            move |wait| subscription.recv_timeout(wait),
+            move || current(&core, session_id, generation) && !alive_desktop.is_cancelled(),
+            move |took| {
+                // Adaptation runs owner-side in Core (`Adaptive::step`); the worker only
+                // decodes and reports decode durations.
+                vnilink::ignored!(
+                    vnilink::trace::DECODE,
+                    "a decode time for a closed service is not needed",
+                    report_desktop.report_decode_duration(took)
+                );
+            },
+        );
         Ok(MacViewer {
             stop,
             state,
             worker: Mutex::new(Some(worker)),
             desktop,
             cursor: Mutex::new(None),
+        })
+    }
+}
+
+/// Decodes the frames `next` gives, while `alive` holds, into `state`'s latest picture on a
+/// worker of its own; `report` hears how long each decode took, in microseconds. A frame
+/// that cannot be decoded ends the worker with a message.
+fn spawn_decoder(
+    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<ViewerState>>,
+    mut next: impl FnMut(Duration) -> Option<EncodedFrame> + Send + 'static,
+    alive: impl Fn() -> bool + Send + 'static,
+    report: impl Fn(u64) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut decoder = ControllerVideo::new(vnilink_macos::MacDecoder::new());
+        while !stop.load(Ordering::Acquire) && alive() {
+            let Some(frame) = next(Duration::from_millis(100)) else {
+                continue;
+            };
+            let began = std::time::Instant::now();
+            let result = decoder.push(&frame);
+            if matches!(&result, Ok(ControllerOutput::Decoded(_))) {
+                report(began.elapsed().as_micros().min(5_000_000) as u64);
+            }
+            match result {
+                Ok(ControllerOutput::Decoded(decoded)) => {
+                    if !alive() {
+                        break;
+                    }
+                    state.lock().unwrap_or_else(|e| e.into_inner()).frame =
+                        Some(Arc::new(MacFrame {
+                            picture: decoded.frame,
+                            display_id: decoded.display_id,
+                            revision: decoded.revision,
+                        }));
+                }
+                Ok(ControllerOutput::Skipped) => {}
+                Err(_) => {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).error = Some(
+                        "The remote video could not be decoded. Reconnect to try again.".into(),
+                    );
+                    break;
+                }
+            }
+        }
+    })
+}
+
+/// Decodes a paired computer's camera into pictures, as [`MacViewer`] does its desktop.
+/// Stopping the viewer leaves the camera service open; closing the service ends the viewer.
+pub struct MacCameraViewer {
+    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<ViewerState>>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    camera: Arc<crate::CameraService>,
+}
+
+impl MacCameraViewer {
+    /// Takes the latest picture; older ones never pile up behind the window.
+    pub fn poll(&self) -> Option<Arc<MacFrame>> {
+        if self.camera.is_cancelled() {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).frame = None;
+            return None;
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .frame
+            .take()
+    }
+    pub fn error(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .error
+            .clone()
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if worker.join().is_err() {
+                tracing::warn!(target: vnilink::trace::CAPTURE, "a camera decoder panicked");
+            }
+        }
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).frame = None;
+    }
+}
+
+impl Drop for MacCameraViewer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl VnilinkCore {
+    /// Decodes `camera`, a camera service this core opened, while its connection is active.
+    pub fn mac_camera_viewer(
+        &self,
+        camera: Arc<crate::CameraService>,
+    ) -> Result<MacCameraViewer, FfiError> {
+        let info = camera.info();
+        if !current(&self.inner, info.connection_id, info.generation) {
+            return Err(FfiError::InvalidSetting {
+                message: "The camera's connection is no longer active".into(),
+            });
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(ViewerState {
+            frame: None,
+            error: None,
+        }));
+        let core = Arc::clone(&self.inner);
+        let (frames, alive) = (camera.clone(), camera.clone());
+        let (connection, generation) = (info.connection_id, info.generation);
+        let worker = spawn_decoder(
+            stop.clone(),
+            state.clone(),
+            move |wait| frames.remote().recv_timeout(wait),
+            move || current(&core, connection, generation) && !alive.is_cancelled(),
+            |_| {},
+        );
+        Ok(MacCameraViewer {
+            stop,
+            state,
+            worker: Mutex::new(Some(worker)),
+            camera,
         })
     }
 }

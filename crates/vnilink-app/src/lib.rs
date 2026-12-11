@@ -107,7 +107,7 @@ pub use installation::Channel;
 #[cfg(target_os = "linux")]
 pub use linux::LinuxHost;
 #[cfg(target_os = "macos")]
-pub use macos::{main_display, MacFrame, MacHost, MacViewer, MainDisplay};
+pub use macos::{main_display, MacCameraViewer, MacFrame, MacHost, MacViewer, MainDisplay};
 pub use storage::{CredentialStore, FfiRelay, FfiRelayInput};
 #[cfg(windows)]
 pub use windows::WindowsHost;
