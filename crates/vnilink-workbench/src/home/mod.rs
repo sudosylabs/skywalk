@@ -396,6 +396,17 @@ impl Home {
                         .text_size(text::SMALL)
                         .child(error.message(crate::language::messages(cx))),
                 )
+                .child(
+                    TextButton::new(
+                        "reveal-settings",
+                        crate::language::messages(cx).settings_reveal_file(),
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(|_, _, cx| {
+                        let path = Settings::global(cx).read(cx).file().to_path_buf();
+                        cx.reveal_path(&path);
+                    }),
+                )
             })
             .children(
                 users

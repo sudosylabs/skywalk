@@ -36,7 +36,13 @@
 //! [`Engine::sample`] stands in with the design canvas's computers and never opens an
 //! installation, for reviewing the window.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use futures::{
     SinkExt as _, StreamExt as _,
@@ -312,6 +318,8 @@ pub struct Engine {
     /// Whether the engine accepts connections now, as it last said.
     hosting: bool,
     hosting_failed: bool,
+    host_gate: Arc<HostGate>,
+    failed_sources: FailedSources,
     in_use_by: Option<SharedString>,
     /// Read with the rest; `None` until the first reading.
     access: Option<Access>,
@@ -383,6 +391,8 @@ impl Engine {
             this_computer: SharedString::default(),
             hosting: false,
             hosting_failed: false,
+            host_gate: Arc::default(),
+            failed_sources: FailedSources::default(),
             in_use_by: None,
             access: None,
             kept: None,
@@ -418,6 +428,8 @@ impl Engine {
             this_computer: sample.this_computer(),
             hosting: true,
             hosting_failed: false,
+            host_gate: Arc::default(),
+            failed_sources: FailedSources::default(),
             in_use_by: sample.in_use_by(),
             access: Some(sample_access()),
             kept: Some(sample_settings(&sample.this_computer())),
@@ -524,6 +536,7 @@ impl Engine {
     pub fn access_notice(&self, cx: &App) -> Option<String> {
         let words = crate::language::messages(cx);
         match self.access_write {
+            AccessWrite::Idle if self.failed_sources.any() => Some(words.settings_sources_failed()),
             AccessWrite::Idle => None,
             AccessWrite::Saving | AccessWrite::Checking { .. } => {
                 Some(words.settings_access_saving())
@@ -1110,6 +1123,18 @@ impl Engine {
         if self.asked.as_ref() == Some(&wanted) && !retry_shell {
             return;
         }
+        let gate = self.host_gate.clone();
+        // Queue the stop immediately, even while a previous settings write is
+        // enumerating cameras. Every later enable still waits for this stop.
+        let stop = if !wanted.hosting && self.asked.as_ref().is_none_or(|old| old.hosting) {
+            gate.invalidate();
+            let gate = gate.clone();
+            let core = core.clone();
+            Some(cx.background_spawn(async move { gate.serialized(|| core.stop_hosting()) }))
+        } else {
+            None
+        };
+        let ticket = gate.ticket();
         self.asked = Some(wanted.clone());
         let core = core.clone();
         let previous = self.settings_change.take();
@@ -1117,17 +1142,32 @@ impl Engine {
             if let Some(previous) = previous {
                 previous.await;
             }
-            let Ok(before) = this.read_with(cx, |engine, _| engine.applied.clone()) else {
+            let mut stop_failed = false;
+            if let Some(stop) = stop && let Err(error) = stop.await {
+                tracing::warn!(target: "vnilink::workbench", %error, "hosting could not be stopped");
+                stop_failed = true;
+            }
+            let Ok((before, failed)) = this.read_with(cx, |engine, _| (engine.applied.clone(), engine.failed_sources)) else {
                 return;
             };
             let (wanted, applied) = cx
                 .background_spawn(async move {
-                    let result = wanted.apply(&core, before.as_ref(), retry_shell);
+                    let mut result = wanted.apply(&core, before.as_ref(), retry_shell, failed);
+                    result.hosting_failed = stop_failed;
+                    if wanted.hosting && before.as_ref().is_none_or(|old| !old.hosting)
+                        && let Some(Err(error)) = gate.enable(ticket, || core.start_hosting()) {
+                        tracing::warn!(target: "vnilink::workbench", %error, "hosting could not be started");
+                        result.hosting_failed = true;
+                    }
                     (wanted, result)
                 })
                 .await;
             this.update(cx, |engine, cx| {
                 engine.shell_waits |= applied.shell_waits;
+                engine.failed_sources = applied.failed_sources;
+                if applied.failed_sources.any() && engine.asked.as_ref() == Some(&wanted) {
+                    engine.asked = None;
+                }
                 if applied.hosting_failed {
                     if engine.asked.as_ref() == Some(&wanted) {
                         engine.asked = None;
@@ -1186,17 +1226,15 @@ impl Asked {
 
     /// Writes what differs from `before`, everything when nothing was asked before, and the
     /// shell again when `retry_shell`. Blocks: run it off the foreground.
-    fn apply(&self, core: &VnilinkCore, before: Option<&Self>, retry_shell: bool) -> Applied {
+    fn apply(
+        &self,
+        core: &VnilinkCore,
+        before: Option<&Self>,
+        retry_shell: bool,
+        failed: FailedSources,
+    ) -> Applied {
         let mut applied = Applied::default();
         let changed = |differs: &dyn Fn(&Self) -> bool| before.is_none_or(differs);
-        let toggle = changed(&|before| before.hosting != self.hosting);
-        if toggle
-            && !self.hosting
-            && let Err(error) = core.stop_hosting()
-        {
-            tracing::warn!(target: "vnilink::workbench", %error, "hosting could not be stopped");
-            applied.hosting_failed = true;
-        }
         if changed(&|before| before.codec != self.codec)
             && let Err(error) = core.prefer_codec(self.codec)
         {
@@ -1218,31 +1256,36 @@ impl Asked {
                 }
             }
         }
-        if changed(&|before| before.media.camera != self.media.camera) {
+        if failed.camera || changed(&|before| before.media.camera != self.media.camera) {
             let offered = match &self.media.camera {
                 Camera::Off => core.disable_camera(),
                 Camera::All => core.enable_native_camera(vec![ALL_CAMERAS.to_owned()]),
                 Camera::Only(id) => core.enable_native_camera(vec![id.clone()]),
             };
             if let Err(error) = offered {
+                applied.failed_sources.camera = true;
                 tracing::warn!(target: "vnilink::workbench", %error, "the cameras could not be offered");
             }
         }
-        for (kind, source, default, previous) in [
+        for (kind, source, default, previous, retry, failure) in [
             (
                 FfiAudioKind::Microphone,
                 &self.media.microphone,
                 DEFAULT_MICROPHONE,
                 before.map(|previous| &previous.media.microphone),
+                failed.microphone,
+                &mut applied.failed_sources.microphone,
             ),
             (
                 FfiAudioKind::System,
                 &self.media.system_audio,
                 DEFAULT_SYSTEM,
                 before.map(|previous| &previous.media.system_audio),
+                failed.system_audio,
+                &mut applied.failed_sources.system_audio,
             ),
         ] {
-            if previous == Some(source) {
+            if !retry && previous == Some(source) {
                 continue;
             }
             let ids = match source {
@@ -1251,17 +1294,51 @@ impl Asked {
                 AudioSource::Device(id) => vec![id.clone()],
             };
             if let Err(error) = core.set_native_audio_source(kind, ids) {
+                *failure = true;
                 tracing::warn!(target: "vnilink::workbench", %error, ?kind, "the sound source could not be offered");
             }
         }
-        if toggle
-            && self.hosting
-            && let Err(error) = core.start_hosting()
-        {
-            tracing::warn!(target: "vnilink::workbench", %error, "hosting could not be started");
-            applied.hosting_failed = true;
-        }
         applied
+    }
+}
+
+/// Only native start and stop take this lock, always off the foreground.
+/// A stop invalidates all older enables before it waits for an in-flight call.
+#[derive(Default)]
+struct HostGate {
+    revision: AtomicU64,
+    order: Mutex<()>,
+}
+
+impl HostGate {
+    fn ticket(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    fn invalidate(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn serialized<T>(&self, action: impl FnOnce() -> T) -> T {
+        let _guard = self.order.lock().unwrap_or_else(|error| error.into_inner());
+        action()
+    }
+
+    fn enable<T>(&self, ticket: u64, start: impl FnOnce() -> T) -> Option<T> {
+        self.serialized(|| (ticket == self.ticket()).then(start))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FailedSources {
+    camera: bool,
+    microphone: bool,
+    system_audio: bool,
+}
+
+impl FailedSources {
+    fn any(self) -> bool {
+        self.camera || self.microphone || self.system_audio
     }
 }
 
@@ -1269,6 +1346,7 @@ impl Asked {
 #[derive(Debug, Default)]
 struct Applied {
     hosting_failed: bool,
+    failed_sources: FailedSources,
     /// The shell was refused while a terminal is open, so it is asked for again later.
     shell_waits: bool,
 }
@@ -1285,6 +1363,16 @@ mod tests {
     use vnilink_app::domain::{DeviceInfo, DevicePresence, Grants, OperatingSystem};
 
     use super::*;
+
+    #[test]
+    fn stop_fences_every_queued_enable_even_after_a_new_enable() {
+        let gate = HostGate::default();
+        let stale = gate.ticket();
+        gate.invalidate();
+        assert_eq!(gate.enable(stale, || panic!("obsolete start")), None::<()>);
+        assert_eq!(gate.enable(gate.ticket(), || true), Some(true));
+        assert_eq!(gate.enable(stale, || panic!("late start")), None::<()>);
+    }
 
     #[test]
     fn a_stalled_foreground_has_a_fixed_event_budget_and_recovers() {

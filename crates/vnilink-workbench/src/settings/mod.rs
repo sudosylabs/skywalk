@@ -135,6 +135,10 @@ impl Settings {
         !self.stopped && self.current.general.accept_connections
     }
 
+    pub(crate) fn file(&self) -> &Path {
+        &self.path
+    }
+
     pub fn hosting_error(&self) -> Option<SaveError> {
         self.error().or_else(|| self.hosting_error.clone())
     }
