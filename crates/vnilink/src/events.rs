@@ -180,6 +180,15 @@ impl EventSubscription {
         self.rx.recv_timeout(timeout).ok()
     }
 
+    /// A forwarding thread must distinguish a quiet engine from one that has
+    /// closed its sender. A disconnected receiver returns immediately forever.
+    pub fn wait_event(
+        &self,
+        timeout: Duration,
+    ) -> Result<CoreEvent, std::sync::mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
     /// Events dropped because this subscriber was behind the bounded queue
     /// since the previous call. Reading resets the count, so a caller that
     /// resynchronises on a non-zero value does so once per overflow.

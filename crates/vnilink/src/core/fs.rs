@@ -844,6 +844,7 @@ mod listing_tests {
             peer_topology: Vec::new(),
             stop,
             link: None,
+            control_check: Weak::new(),
             remote_availability: None,
             changed: tokio::sync::watch::channel(()).0,
         };

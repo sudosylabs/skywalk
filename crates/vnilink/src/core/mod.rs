@@ -246,6 +246,8 @@ struct LiveSession {
     stop: tokio::sync::watch::Sender<bool>,
     /// Live connection. A test can close it without asking the session to stop.
     link: Option<iroh::endpoint::Connection>,
+    /// Only the controller waiting for this link's admission owns the digits.
+    control_check: Weak<String>,
     /// On a controller's link: the host's latest report of what it allows.
     remote_availability: Option<Vec<(crate::Capability, crate::RemoteStatus)>>,
     /// Sent on every phase change, so a watcher of this session sleeps
@@ -272,6 +274,7 @@ impl LiveSession {
             to = diagnostics::session_phase(&phase),
             "session phase"
         );
+        self.control_check = Weak::new();
         self.phase = phase;
         self.changed.send_replace(());
     }

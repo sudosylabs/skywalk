@@ -591,7 +591,16 @@ impl Pairing {
         match paired {
             Ok(with) => {
                 self.preview = None;
-                self.step = Step::Confirming { with, check: None };
+                // Accepting the file starts the dial before this callback.
+                // Its first check may already have reached the workbench.
+                let check = Engine::global(cx)
+                    .read(cx)
+                    .activity
+                    .checks
+                    .iter()
+                    .find(|(peer, _)| peer == &with)
+                    .map(|(_, digits)| SharedString::from(digits.clone()));
+                self.step = Step::Confirming { with, check };
             }
             Err(Error::PairingCheckMismatch) => self.problem = Some(Problem::WrongDigits),
             Err(Error::InvitationExpired) => self.problem = Some(Problem::FileExpired),
@@ -680,10 +689,19 @@ impl Pairing {
                 self.step = Step::Paired { with: with.clone() };
                 self.problem = None;
             }
-            (EngineEvent::ConnectFailed { endpoint }, Step::Confirming { with, .. })
-                if with == endpoint =>
-            {
-                self.problem = Some(Problem::TurnedAway);
+            (
+                EngineEvent::ControlCheckEnded { endpoint }
+                | EngineEvent::ConnectFailed { endpoint },
+                Step::Confirming { with, .. },
+            ) if with == endpoint => {
+                // A check also ends on approval, before the link becomes active.
+                self.step = Step::Confirming {
+                    with: with.clone(),
+                    check: None,
+                };
+                if matches!(event, EngineEvent::ConnectFailed { .. }) {
+                    self.problem = Some(Problem::TurnedAway);
+                }
             }
             _ => return,
         }
@@ -977,11 +995,56 @@ mod tests {
                 "shown, confirming studio None",
                 "shown, confirming studio None",
                 "shown, confirming studio Some(\"705268\")",
-                "shown, confirming studio Some(\"705268\"): TurnedAway",
+                "shown, confirming studio None: TurnedAway",
                 "shown, confirming studio Some(\"319004\")",
                 "shown, paired studio",
             ],
             "only the computer paired with counts, and a new ask shows its new digits"
+        );
+    }
+
+    #[gpui::test]
+    fn a_check_can_arrive_before_the_sheet_and_end_before_the_link_is_active(
+        cx: &mut TestAppContext,
+    ) {
+        let (engine, pairing) = start(cx);
+        engine.update(cx, |engine, _| {
+            engine.activity.checks = vec![
+                ("elsewhere".into(), "999999".into()),
+                ("studio".into(), "005123".into()),
+            ];
+        });
+        pairing.update(cx, |pairing, cx| {
+            pairing.show(cx);
+            pairing.paired(Ok("studio".into()), cx);
+        });
+        let mut story = vec![seen(&pairing, cx)];
+        for event in [
+            EngineEvent::ControlCheckEnded {
+                endpoint: "elsewhere".into(),
+            },
+            EngineEvent::ControlCheckEnded {
+                endpoint: "studio".into(),
+            },
+            EngineEvent::Reached {
+                endpoint: "studio".into(),
+            },
+            EngineEvent::ConnectFailed {
+                endpoint: "studio".into(),
+            },
+        ] {
+            emit(&engine, event, cx);
+            story.push(seen(&pairing, cx));
+        }
+        assert_eq!(
+            story,
+            [
+                "shown, confirming studio Some(\"005123\")",
+                "shown, confirming studio Some(\"005123\")",
+                "shown, confirming studio None",
+                "shown, paired studio",
+                "shown, paired studio",
+            ]
         );
     }
 

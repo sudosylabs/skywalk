@@ -203,12 +203,11 @@ impl FilesTab {
             cx.observe(&session, |_, _, cx| cx.notify()),
             cx.subscribe(&session, Self::session_event),
             cx.subscribe(&Engine::global(cx), |this, _, event: &EngineEvent, cx| {
-                if let EngineEvent::FolderChanged { watch } = event
-                    && this
-                        .local_watch
-                        .as_ref()
-                        .is_some_and(|local| local.id == *watch)
-                {
+                if this.local_watch.as_ref().is_some_and(|local| match event {
+                    EngineEvent::FolderChanged { watch } => local.id == *watch,
+                    EngineEvent::ReconcileFolders => true,
+                    _ => false,
+                }) {
                     this.reload(Side::Here, cx);
                 }
             }),

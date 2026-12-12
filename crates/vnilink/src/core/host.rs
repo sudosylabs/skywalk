@@ -577,6 +577,7 @@ pub(super) fn register_incoming(
             peer_topology: Vec::new(),
             stop: stop.clone(),
             link: None,
+            control_check: Weak::new(),
             remote_availability: None,
             changed: tokio::sync::watch::channel(()).0,
         },

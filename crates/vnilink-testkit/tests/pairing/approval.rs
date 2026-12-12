@@ -58,6 +58,29 @@ fn replacing_an_invitation_cancels_its_pending_request() -> TestResult {
     Ok(())
 }
 
+/// No subscriber saw the event. The late view recovers only the live
+/// check, and stopping the controller immediately withdraws it.
+#[test]
+fn a_late_view_recovers_the_check_until_the_controller_stops() -> TestResult {
+    let _trace = traced();
+    let host = Engine::start("host");
+    let controller = Engine::start("controller");
+    host.core.start_hosting()?;
+    exchange(&host.core, &controller.core, true)?;
+    let peer = host.endpoint();
+    let pending = controller.core.begin_connect_services(&peer)?;
+    wait_request(&host.core, ASKING);
+    wait_for("the active check without its event", ASKING, || {
+        let checks = controller.core.pending_control_checks().ok()?;
+        matches!(checks.as_slice(), [(id, digits)] if id == &peer && !digits.is_empty())
+            .then_some(())
+    });
+    assert!(host.core.pending_control_checks()?.is_empty());
+    controller.core.disconnect_session(pending.id)?;
+    assert!(controller.core.pending_control_checks()?.is_empty());
+    Ok(())
+}
+
 /// The controller keeps waiting while the host's owner reads the digits,
 /// longer than an ordinary frame read takes, and its link comes up once
 /// approved.
@@ -88,6 +111,7 @@ fn the_controller_waits_while_the_host_owner_types_the_digits() -> TestResult {
         },
     );
     let shown = wait_control_check(&events, ASKING);
+    assert!(controller.core.pending_control_checks()? == [(host.endpoint(), shown.clone())]);
     host.core.confirm_control_request(&shown)?;
     wait_for(
         "the approved link to come up",
@@ -97,6 +121,7 @@ fn the_controller_waits_while_the_host_owner_types_the_digits() -> TestResult {
                 .then_some(())
         },
     );
+    assert!(controller.core.pending_control_checks()?.is_empty());
     vnilink_testkit::assert_story(
         expect![[r#"
         controller:

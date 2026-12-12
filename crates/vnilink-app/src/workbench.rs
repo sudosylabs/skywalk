@@ -139,12 +139,16 @@ pub struct Activity {
     pub native_clipboard: bool,
     pub clipboard_targets: Vec<crate::ClipboardTarget>,
     pub control: Option<String>,
+    pub checks: Vec<(String, String)>,
     pub waiting: HashSet<String>,
 }
 
 impl Activity {
     pub fn pending(&self) -> bool {
-        self.control.is_some() || !self.notices.is_empty() || !self.requests.is_empty()
+        self.control.is_some()
+            || !self.checks.is_empty()
+            || !self.notices.is_empty()
+            || !self.requests.is_empty()
     }
 }
 
@@ -223,6 +227,7 @@ impl VnilinkCore {
             peers,
             waiting: core.awaiting_approval()?.into_iter().collect(),
             control: core.control_request()?.map(|request| request.endpoint_id),
+            checks: core.pending_control_checks()?,
         };
         Ok(Reading {
             devices: snapshot.devices,

@@ -63,6 +63,28 @@ use crate::{
 /// How long the event thread waits for an event before it checks whether the window still
 /// listens. Only bounds how long the thread outlives the engine entity.
 const EVENT_WAIT: Duration = Duration::from_millis(500);
+const EVENT_CAPACITY: usize = 64;
+
+type Delivery = (Option<CoreEvent>, bool);
+
+fn event_queue() -> (mpsc::Sender<Delivery>, mpsc::Receiver<Delivery>) {
+    // futures mpsc reserves one slot per sender. The reader thread owns
+    // the only sender and never clones it.
+    mpsc::channel(EVENT_CAPACITY - 1)
+}
+
+fn new_decision(old: &Activity, new: &Activity) -> bool {
+    (new.control.is_some() && old.control != new.control)
+        || new
+            .requests
+            .iter()
+            .any(|request| !old.requests.iter().any(|r| r.id == request.id))
+        || new.notices.iter().any(|notice| {
+            !old.notices
+                .iter()
+                .any(|n| n.operation_id == notice.operation_id)
+        })
+}
 
 /// What the window is told of beyond the published state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +99,9 @@ pub enum EngineEvent {
         endpoint: String,
         check: SharedString,
     },
+    /// The live connection no longer owns these digits. Its final disposition
+    /// can arrive later when the admission reply has been processed.
+    ControlCheckEnded { endpoint: String },
     /// This computer reached `endpoint`: it was let in.
     Reached { endpoint: String },
     /// This computer's connection to `endpoint` failed: it was turned away, or could not
@@ -84,6 +109,8 @@ pub enum EngineEvent {
     ConnectFailed { endpoint: String },
     /// A folder on this computer watched with `watch_folder` changed.
     FolderChanged { watch: u64 },
+    /// A lagging subscription may have lost the last change for any local watch.
+    ReconcileFolders,
 }
 
 pub use vnilink_app::workbench::{Access, Kept, Relay, RelayToken, Secret};
@@ -303,7 +330,8 @@ pub struct Engine {
     asked: Option<Asked>,
     applied: Option<Asked>,
     _open: Option<Task<()>>,
-    _events: Option<Task<()>>,
+    events: Option<Task<()>>,
+    _activity_timer: Option<Task<()>>,
     refresh: Option<Task<()>>,
     /// Whether the chosen shell waits for the terminals open here to close.
     shell_waits: bool,
@@ -370,7 +398,8 @@ impl Engine {
             screen_grant: None,
             shell_waits: false,
             _open: Some(open),
-            _events: None,
+            events: None,
+            _activity_timer: None,
             refresh: None,
             settings_change: None,
             write: None,
@@ -404,7 +433,8 @@ impl Engine {
             screen_grant: None,
             shell_waits: false,
             _open: None,
-            _events: None,
+            events: None,
+            _activity_timer: None,
             refresh: None,
             settings_change: None,
             write: None,
@@ -715,11 +745,30 @@ impl Engine {
         self.screen_grant = Some(opened.screen_grant);
         let core = Arc::new(opened.core);
         match core.workbench_events() {
-            Ok(subscription) => self._events = Some(self.follow(subscription, cx)),
+            Ok(subscription) => self.events = self.follow(subscription, cx),
             Err(error) => {
                 tracing::warn!(target: "vnilink::workbench", %error, "the engine's events could not be followed");
             }
         }
+        // Countdown paints cannot depend on an idle period on the event stream.
+        // If a subscriber is unavailable, still recover outstanding decisions.
+        self._activity_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EVENT_WAIT).await;
+                let active = this.update(cx, |engine, cx| {
+                    if !matches!(engine.status, Status::Open(_)) {
+                        return false;
+                    }
+                    if engine.events.is_none() || engine.activity.pending() {
+                        engine.refresh(cx);
+                    }
+                    true
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        }));
         self.list_shells(&core, cx);
         self.status = Status::Open(core);
         self.list_media(cx);
@@ -767,16 +816,22 @@ impl Engine {
         &self,
         subscription: vnilink_app::domain::EventSubscription,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let (mut sender, mut receiver) = mpsc::channel(64);
+    ) -> Option<Task<()>> {
+        let (mut sender, receiver) = event_queue();
         let thread = std::thread::Builder::new()
             .name("vnilink-workbench-events".into())
             .spawn(move || {
+                use std::sync::mpsc::RecvTimeoutError;
                 while !sender.is_closed() {
-                    let event = subscription.recv_timeout(EVENT_WAIT);
+                    let event = match subscription.wait_event(EVENT_WAIT) {
+                        Ok(event) => Some(event),
+                        Err(RecvTimeoutError::Disconnected) => return,
+                        Err(RecvTimeoutError::Timeout) => None,
+                    };
                     let missed = subscription.take_lagged() > 0;
-                    // Bound the handoff even if rendering stalls. The upstream ring
-                    // reports overflow so the foreground can reconcile from source.
+                    if event.is_none() && !missed {
+                        continue;
+                    }
                     if futures::executor::block_on(sender.send((event, missed))).is_err() {
                         break;
                     }
@@ -784,27 +839,53 @@ impl Engine {
             });
         if let Err(error) = thread {
             tracing::warn!(target: "vnilink::workbench", %error, "the engine's events could not be followed");
+            return None;
         }
-        cx.spawn(async move |this, cx| {
-            while let Some((event, missed)) = receiver.next().await {
+        Some(cx.spawn(async move |this, cx| {
+            let mut batches = receiver.ready_chunks(EVENT_CAPACITY);
+            while let Some(batch) = batches.next().await {
                 if this
-                    .update(cx, |engine, cx| {
-                        if missed || (event.is_none() && engine.activity.pending()) {
-                            engine.refresh(cx);
-                        }
-                        if let Some(event) = event {
-                            engine.handle(event, cx);
-                        }
-                    })
+                    .update(cx, |engine, cx| engine.deliver(batch, cx))
                     .is_err()
                 {
-                    break;
+                    return;
                 }
             }
-        })
+            this.update(cx, |engine, cx| {
+                engine.events = None;
+                engine.refresh(cx);
+            })
+            .ok();
+        }))
     }
 
-    fn handle(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+    fn deliver(&mut self, batch: Vec<Delivery>, cx: &mut Context<Self>) {
+        let missed = batch.iter().any(|(_, lost)| *lost);
+        let mut watches = std::collections::BTreeSet::new();
+        let mut refresh = missed;
+        for (event, _) in batch {
+            match event {
+                Some(CoreEvent::FolderChanged { watch }) => {
+                    watches.insert(watch);
+                }
+                Some(event) => refresh |= self.handle(event, cx),
+                None => {}
+            }
+        }
+        if missed {
+            cx.emit(EngineEvent::ReconcileFolders);
+        } else {
+            for watch in watches {
+                cx.emit(EngineEvent::FolderChanged { watch });
+            }
+        }
+        if refresh {
+            self.refresh(cx);
+        }
+    }
+
+    /// Preserve ordered connection outcomes, coalesce reads of replaceable state.
+    fn handle(&mut self, event: CoreEvent, cx: &mut Context<Self>) -> bool {
         match event {
             CoreEvent::AdmissionRequested { .. }
             | CoreEvent::AdmissionRequestEnded { .. }
@@ -812,13 +893,8 @@ impl Engine {
             | CoreEvent::ControlRequested { .. }
             | CoreEvent::ControlRequestEnded { .. }
             | CoreEvent::SystemActionScheduled { .. }
-            | CoreEvent::SystemActionEnded { .. } => self.refresh(cx),
-            CoreEvent::ControlCheck { endpoint_id, check } => {
-                cx.emit(EngineEvent::ControlCheck {
-                    endpoint: endpoint_id,
-                    check: check.into(),
-                });
-            }
+            | CoreEvent::SystemActionEnded { .. }
+            | CoreEvent::ControlCheck { .. } => true,
             CoreEvent::SessionChanged {
                 role: SessionRole::Controller,
                 phase,
@@ -832,7 +908,7 @@ impl Engine {
                     }
                     _ => {}
                 }
-                self.refresh(cx);
+                true
             }
             CoreEvent::PresenceChanged {
                 endpoint_id,
@@ -843,9 +919,8 @@ impl Engine {
                         endpoint: endpoint_id,
                     });
                 }
-                self.refresh(cx);
+                true
             }
-            CoreEvent::FolderChanged { watch } => cx.emit(EngineEvent::FolderChanged { watch }),
             CoreEvent::HostingChanged { .. }
             | CoreEvent::DevicePaired { .. }
             | CoreEvent::DeviceAuthorized { .. }
@@ -854,8 +929,8 @@ impl Engine {
             | CoreEvent::PeerRenamed { .. }
             | CoreEvent::RouteChanged { .. }
             | CoreEvent::SessionChanged { .. }
-            | CoreEvent::HostedServiceChanged { .. } => self.refresh(cx),
-            _ => {}
+            | CoreEvent::HostedServiceChanged { .. } => true,
+            _ => false,
         }
     }
 
@@ -889,9 +964,7 @@ impl Engine {
             this.update(cx, |engine, cx| {
                 engine.refresh.take();
                 // Do not publish a pre-write snapshot as a readback.
-                if std::mem::take(&mut engine.read_again) {
-                    engine.refresh(cx);
-                }
+                let again = std::mem::take(&mut engine.read_again);
                 match reading {
                 Ok(reading) => engine.publish_at(reading, epoch, cx),
                 Err(error) => {
@@ -903,10 +976,15 @@ impl Engine {
                     engine.devices = Devices::Unavailable(Unavailable::Failed);
                     if matches!(error, vnilink_app::domain::Error::ShutDown | vnilink_app::domain::Error::StoreRecoveryRequired) {
                         engine.status = Status::Failed;
+                        engine.events = None;
+                        engine._activity_timer = None;
                         engine.hosting = false;
                     }
                     cx.notify();
                 }
+                }
+                if again {
+                    engine.refresh(cx);
                 }
             })
             .ok();
@@ -919,6 +997,30 @@ impl Engine {
     }
 
     fn publish_at(&mut self, reading: Reading, epoch: u64, cx: &mut Context<Self>) {
+        for (endpoint, _) in &self.activity.checks {
+            if reading.activity.checks.iter().any(|(id, _)| id == endpoint) {
+                continue;
+            }
+            cx.emit(EngineEvent::ControlCheckEnded {
+                endpoint: endpoint.clone(),
+            });
+            let presence = reading
+                .devices
+                .iter()
+                .find(|peer| peer.endpoint_id == *endpoint)
+                .map(|peer| peer.presence);
+            match presence {
+                Some(DevicePresence::Connected) => cx.emit(EngineEvent::Reached {
+                    endpoint: endpoint.clone(),
+                }),
+                Some(DevicePresence::NotAccepting | DevicePresence::Disconnected) => {
+                    cx.emit(EngineEvent::ConnectFailed {
+                        endpoint: endpoint.clone(),
+                    })
+                }
+                _ => {}
+            }
+        }
         let devices: Vec<Device> = reading
             .devices
             .into_iter()
@@ -938,7 +1040,20 @@ impl Engine {
                 }
             })
             .collect();
-        let newly_pending = reading.activity.pending() && !self.activity.pending();
+        let newly_pending = new_decision(&self.activity, &reading.activity);
+        for (endpoint, check) in &reading.activity.checks {
+            if !self
+                .activity
+                .checks
+                .iter()
+                .any(|(id, digits)| id == endpoint && digits == check)
+            {
+                cx.emit(EngineEvent::ControlCheck {
+                    endpoint: endpoint.clone(),
+                    check: check.clone().into(),
+                });
+            }
+        }
         if self.activity.control != reading.activity.control {
             if let Some(endpoint) = self.activity.control.take() {
                 cx.emit(EngineEvent::ControlRequestEnded { endpoint });
@@ -1170,6 +1285,72 @@ mod tests {
     use vnilink_app::domain::{DeviceInfo, DevicePresence, Grants, OperatingSystem};
 
     use super::*;
+
+    #[test]
+    fn a_stalled_foreground_has_a_fixed_event_budget_and_recovers() {
+        let (mut sender, mut receiver) = event_queue();
+        let event = || (Some(CoreEvent::FolderChanged { watch: 42 }), false);
+        for _ in 0..EVENT_CAPACITY {
+            sender.try_send(event()).unwrap();
+        }
+        for _ in 0..10_000 {
+            assert!(sender.try_send(event()).unwrap_err().is_full());
+        }
+        assert_eq!(receiver.try_recv().unwrap(), event());
+        sender.try_send((None, true)).unwrap();
+        for _ in 1..EVENT_CAPACITY {
+            assert_eq!(receiver.try_recv().unwrap(), event());
+        }
+        assert_eq!(receiver.try_recv().unwrap(), (None, true));
+        drop(receiver);
+        assert!(sender.try_send(event()).unwrap_err().is_disconnected());
+    }
+
+    #[gpui::test]
+    fn folder_bursts_coalesce_and_overflow_reconciles_every_watch(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+        let engine = cx.new(|_| Engine::sample(Sample::Empty));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(&engine, move |_, event: &EngineEvent, _| {
+                events.borrow_mut().push(event.clone());
+            })
+        });
+        let changed = (Some(CoreEvent::FolderChanged { watch: 7 }), false);
+        engine.update(cx, |engine, cx| {
+            engine.deliver(vec![changed.clone(); EVENT_CAPACITY], cx)
+        });
+        engine.update(cx, |engine, cx| {
+            engine.deliver(vec![changed, (None, true)], cx)
+        });
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                EngineEvent::FolderChanged { watch: 7 },
+                EngineEvent::ReconcileFolders
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_decision_reopens_the_window_even_if_the_first_is_pending() {
+        use vnilink_app::domain::{ScheduledSystemAction, SystemAction};
+        let activity = |operation_id, remaining_ms| Activity {
+            control: Some("pairing".into()),
+            notices: vec![ScheduledSystemAction {
+                operation_id,
+                action: SystemAction::Restart,
+                endpoint_id: "peer".into(),
+                remaining_ms,
+            }],
+            ..Activity::default()
+        };
+        let old = activity(1, 2000);
+        assert!(!new_decision(&old, &activity(1, 1000)));
+        assert!(new_decision(&old, &activity(2, 1000)));
+        assert!(!new_decision(&old, &Activity::default()));
+    }
 
     fn device(id: &str, hostname: Option<&str>, pet_name: Option<&str>) -> DeviceInfo {
         DeviceInfo {

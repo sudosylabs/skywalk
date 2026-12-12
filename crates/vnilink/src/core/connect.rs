@@ -51,6 +51,25 @@ impl Drop for ControllerTasks {
 }
 
 impl Core {
+    /// Peer and digits for each controller still waiting for the host to
+    /// approve it. A late subscriber can recover these without replaying
+    /// old events or keeping a completed check alive.
+    pub fn pending_control_checks(&self) -> Result<Vec<(String, String)>, Error> {
+        let _engine = self.engine();
+        let state = self.alive_state()?;
+        let mut checks: Vec<_> = state
+            .outgoing
+            .values()
+            .filter_map(|session| {
+                let check = session.control_check.upgrade()?;
+                (session.link_open() && !*session.stop.borrow())
+                    .then(|| (session.peer_id.clone(), check.as_ref().clone()))
+            })
+            .collect();
+        checks.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(checks)
+    }
+
     pub fn set_desktop_sharing(&self, grants: Grants) -> Result<(), Error> {
         let _engine = self.engine();
         self.update_sharing_policy(|policy| {
@@ -316,6 +335,7 @@ pub(super) fn start_outgoing(
             peer_topology: Vec::new(),
             stop: stop.clone(),
             link: None,
+            control_check: Weak::new(),
             remote_availability: None,
             changed: tokio::sync::watch::channel(()).0,
         };
@@ -457,17 +477,34 @@ pub(super) async fn establish(
             // The host parked this Hello for its owner to type the digits
             // this connection and the two ids produce. Show them while the
             // answer is awaited.
-            if let Some(secret) = crate::pairing::control_secret(
+            let check = crate::pairing::control_secret(
                 &connection,
                 shared.secret.public().as_bytes(),
                 &device.endpoint_id,
-            ) {
+            )
+            .map(|secret| Arc::new(crate::pairing::control_digits(&secret)));
+            if let Some(digits) = &check {
+                {
+                    let mut state = lock(&shared.state);
+                    if state.shut_down || *stop_rx.borrow() {
+                        return Err(Error::NoSession);
+                    }
+                    let session = state.outgoing.get_mut(&local_id).ok_or(Error::NoSession)?;
+                    if !matches!(
+                        session.phase,
+                        SessionPhase::Connecting | SessionPhase::Reconnecting
+                    ) {
+                        return Err(Error::NoSession);
+                    }
+                    session.control_check = Arc::downgrade(digits);
+                }
                 shared.events.publish(CoreEvent::ControlCheck {
                     endpoint_id: device.display_id.clone(),
-                    check: crate::pairing::control_digits(&secret),
+                    check: digits.as_ref().clone(),
                 });
             }
             answer = read_frame_within(&mut recv, Some(super::HELLO_ANSWER_WAIT)).await?;
+            drop(check);
         }
         match answer {
             ControlMessage::Accept {
