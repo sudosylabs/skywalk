@@ -83,6 +83,9 @@ pub(super) fn preamble(stamp: SessionStamp, id: u64, op: u8, kind: u8) -> Vec<u8
     bytes.push(kind);
     bytes
 }
+/// The wire refusal of a service the host's system did not let it start.
+pub(super) const SYSTEM_REFUSED: u8 = 11;
+
 pub(super) fn status(bytes: &[u8]) -> Result<u8, Error> {
     if bytes.len() != 3 || bytes[0] != VERSION {
         return Err(Error::IncompatibleVersion);
@@ -95,6 +98,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<u8, Error> {
         4 => Err(Error::Busy),
         6 => Err(Error::Unauthorized),
         7 => Err(Error::NoSession),
+        SYSTEM_REFUSED => Err(Error::SystemRefused("the other computer's system")),
         super::admission::DECLINED => Err(Error::Declined),
         super::admission::NOT_ADMITTED => Err(Error::NotAdmitted),
         super::admission::UNANSWERED => Err(Error::Unanswered),
@@ -1010,6 +1014,7 @@ impl Drop for HostedEnding {
 fn refusal(status: u8) -> &'static str {
     match status {
         1 => "unsupported",
+        SYSTEM_REFUSED => "system refused",
         2 | 6 => "not permitted",
         3 => "stale session",
         4 => "busy",

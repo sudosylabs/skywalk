@@ -167,7 +167,7 @@ impl MacSystemAudio {
         startup.check()?;
         let id = selected_id(id)?;
         if !permission() {
-            return Err(vnilink::Error::Unsupported("system audio permission"));
+            return Err(vnilink::Error::SystemRefused("system audio"));
         }
         let content = SCShareableContent::get()
             .map_err(|_| vnilink::Error::Unsupported("system audio display"))?;

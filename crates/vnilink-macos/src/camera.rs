@@ -299,7 +299,7 @@ fn capture(
             AVMediaTypeVideo.ok_or(Error::Unsupported("AVFoundation video"))?,
         ) != AVAuthorizationStatus::Authorized
         {
-            return Err(Error::Unsupported("macOS camera permission"));
+            return Err(Error::SystemRefused("the camera"));
         }
     }
     // SAFETY: reads the device's identifier into an owned string.

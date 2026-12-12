@@ -276,7 +276,7 @@ impl HostAudioFactory for NativeFactory {
             return Err(vnilink::Error::Unauthorized);
         }
         if config.kind == AudioKind::Microphone && !microphone_permission() {
-            return Err(vnilink::Error::Unsupported("microphone permission"));
+            return Err(vnilink::Error::SystemRefused("the microphone"));
         }
         let requested = resolve_source(&config)?;
         // Display filters identify the same Mac system mix. Avoid duplicate

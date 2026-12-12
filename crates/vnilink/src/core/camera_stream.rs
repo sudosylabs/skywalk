@@ -666,6 +666,10 @@ pub(super) async fn serve(
                 write_status_only(&mut send, 4).await?;
                 return Err(Error::Busy);
             }
+            Ok(Err(Error::SystemRefused(reason))) => {
+                write_status_only(&mut send, super::service_stream::SYSTEM_REFUSED).await?;
+                return Err(Error::SystemRefused(reason));
+            }
             _ => {
                 write_status_only(&mut send, 1).await?;
                 return Err(Error::Unsupported("camera startup"));

@@ -94,6 +94,7 @@ pub fn snapshot_error_outcome(error: &FfiError) -> &'static str {
         FfiError::Busy => "busy",
         FfiError::Timeout => "timedOut",
         FfiError::Unsupported { .. } => "unsupported",
+        FfiError::SystemRefused { .. } => "systemRefused",
         _ => "failed",
     }
 }

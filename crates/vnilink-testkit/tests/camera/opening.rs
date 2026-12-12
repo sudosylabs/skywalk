@@ -192,6 +192,46 @@ impl HostCameraFactory for Failing {
     }
 }
 
+/// The host's camera its system will not open, as a Mac's before someone allows it.
+struct Refused;
+
+impl HostCameraFactory for Refused {
+    fn devices(&self) -> Result<Vec<CameraDevice>, Error> {
+        StandInCameras::default().devices()
+    }
+
+    fn open(&self, _: CameraConfig, _: BackendStartup) -> Result<CameraBackend, Error> {
+        Err(Error::SystemRefused("the camera"))
+    }
+}
+
+/// A camera the host's system refuses reaches the viewer as that refusal, not as a camera
+/// its version lacks, so the viewer can say that allowing it would work.
+#[test]
+fn a_camera_the_hosts_system_refuses_is_refused_as_such() -> TestResult {
+    let trace = traced();
+    let (pair, connection) = camera::connect(true, Arc::new(Refused))?;
+    let controller = &pair.controller.core;
+    let owner = pair.attach(&connection, ServiceKind::Camera);
+    assert!(
+        matches!(
+            controller.open_camera_service(owner.id, owner.generation, config()),
+            Err(Error::SystemRefused(_))
+        ),
+        "the viewer hears that the host's system refused"
+    );
+    trace.wait_for_records("camera not opened", 1);
+    vnilink_testkit::assert_story(
+        expect![[r#"
+            host:
+              camera: camera not opened error=system refused reason=the camera service=1
+              camera: camera stream ended ended=system refused service=1
+        "#]],
+        || trace.story(&["camera"]),
+    );
+    Ok(())
+}
+
 /// A camera that fails to open reads as failed in the host's availability,
 /// and one that opens later clears it.
 #[test]

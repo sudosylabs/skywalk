@@ -56,6 +56,10 @@ pub enum FfiError {
     StaleSession,
     #[error("not available: {message}")]
     Unsupported { message: String },
+    /// The computer's system did not let VniLink use what was asked; allowing
+    /// it in that system's settings makes it work.
+    #[error("the system did not allow {message}")]
+    SystemRefused { message: String },
     #[error("input was not applied: {message}")]
     InputFailed { message: String },
     #[error("the peer speaks a different protocol version")]
@@ -127,6 +131,9 @@ pub(crate) fn map_error(error: Error) -> FfiError {
         Error::NoSession => FfiError::NoSession,
         Error::StaleSession => FfiError::StaleSession,
         Error::Unsupported(message) => FfiError::Unsupported {
+            message: message.to_string(),
+        },
+        Error::SystemRefused(message) => FfiError::SystemRefused {
             message: message.to_string(),
         },
         Error::InputFailed(message) => FfiError::InputFailed {

@@ -57,6 +57,11 @@ pub enum Error {
     StaleSession,
     #[error("{0} is not available yet")]
     Unsupported(&'static str),
+    /// The computer's system did not let VniLink use what was asked, such as
+    /// its camera before someone allowed it in the privacy settings. Unlike
+    /// [`Self::Unsupported`], allowing it there makes it work.
+    #[error("the system did not allow {0}")]
+    SystemRefused(&'static str),
     #[error("input was not applied: {0}")]
     InputFailed(&'static str),
     #[error("the peer speaks a different protocol version")]
@@ -148,6 +153,7 @@ impl Error {
             Self::NoSession => "no session",
             Self::StaleSession => "stale session",
             Self::Unsupported(_) => "unsupported",
+            Self::SystemRefused(_) => "system refused",
             Self::InputFailed(_) => "input failed",
             Self::IncompatibleVersion => "incompatible version",
             Self::Malformed => "malformed",
@@ -177,6 +183,7 @@ impl Error {
             | Self::InvalidSetting(reason)
             | Self::InvalidInvitation(reason)
             | Self::Unsupported(reason)
+            | Self::SystemRefused(reason)
             | Self::InputFailed(reason) => Some(reason),
             Self::Disk(fault) => Some(fault.message()),
             _ => None,
