@@ -9,13 +9,9 @@
 //!
 //! An export is one JSON file. It holds the engine's diagnostic snapshot (stages, phases,
 //! counts, conditions and the last end), its flight recorder's recent events, and the end
-//! of this run's log file. The engine bounds what it exports. The log's path names the home
-//! folder `~`, so the file doesn't carry the account's name.
+//! of this run's log file. The engine bounds what it exports. The export omits the location of the log.
 
-use std::{
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{App, AppContext, Entity, PromptLevel, Subscription, Window};
 use serde_json::{Value, json};
@@ -165,10 +161,15 @@ fn not_collected(window: &mut Window, cx: &mut App) {
 /// The export: the snapshot as the engine wrote it, and the recorder and the log as events.
 fn collect(snapshot: &str) -> Value {
     // The log is a help, not a requirement: an export without it still explains the engine.
-    let log = vnilink_log::log_file().map(|file| {
+    let log = vnilink_log::log_location().map(|(root, filename)| {
+        let root = match root {
+            vnilink_log::LogRoot::Application => "application",
+            vnilink_log::LogRoot::Custom => "custom",
+        };
         let events = vnilink_log::export_tail(LOG_TAIL).unwrap_or_default();
         json!({
-            "path": home_as_tilde(&file, dirs::home_dir().as_deref()),
+            "root": root,
+            "filename": filename,
             "events": events,
         })
     });
@@ -179,19 +180,12 @@ fn collect(snapshot: &str) -> Value {
     })
 }
 
-/// Each line that is JSON, as a value; a line that isn't, as its text.
+/// Ignore malformed or incomplete lines. Raw fragments may contain private data.
 fn json_lines(text: &str) -> Vec<Value> {
     text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| Value::String(line.to_owned())))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(Value::is_object)
         .collect()
-}
-
-fn home_as_tilde(path: &Path, home: Option<&Path>) -> String {
-    match home.and_then(|home| path.strip_prefix(home).ok()) {
-        Some(inside) => PathBuf::from("~").join(inside).display().to_string(),
-        None => path.display().to_string(),
-    }
 }
 
 /// `time` in UTC as a file name can hold it: `2026-12-08T09-30-05Z`.

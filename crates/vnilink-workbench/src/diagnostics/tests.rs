@@ -17,6 +17,7 @@ async fn saved_levels_control_the_log_and_diagnostic_export(cx: &mut TestAppCont
     // parallel GPUI tests and run the same profile with an environment override.
     const CHILD: &str = "VNILINK_TEST_LOG_SETTINGS_CHILD";
     if std::env::var_os(CHILD).is_none() {
+        let custom = tempfile::tempdir().unwrap();
         for environment_off in [false, true] {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child
@@ -28,7 +29,9 @@ async fn saved_levels_control_the_log_and_diagnostic_export(cx: &mut TestAppCont
                 .env_remove(vnilink_log::LOG_ENV)
                 .env_remove(vnilink_log::LOG_DIR_ENV);
             if environment_off {
-                child.env(vnilink_log::LOG_ENV, "off");
+                child
+                    .env(vnilink_log::LOG_ENV, "off")
+                    .env(vnilink_log::LOG_DIR_ENV, custom.path().join("private-name"));
             }
             let result = child.output().unwrap();
             assert!(
@@ -49,6 +52,17 @@ async fn saved_levels_control_the_log_and_diagnostic_export(cx: &mut TestAppCont
     let settings = cx.new(|_| Settings::load(path.clone()));
     let _subscription = cx.update(|cx| follow_log_settings(&settings, cx));
     let environment_off = std::env::var_os(vnilink_log::LOG_ENV).is_some();
+    let report = collect("{}");
+    let log = &report["engineLog"];
+    let root = if environment_off {
+        "custom"
+    } else {
+        "application"
+    };
+    assert_eq!(log["root"], root);
+    assert_eq!(log["filename"], "engine.log");
+    assert!(log.get("path").is_none());
+    assert!(!report.to_string().contains("private-name"));
     let expected = |markers: &[&str]| {
         if environment_off {
             vec![]
@@ -139,32 +153,27 @@ fn exported_probes(round: u64) -> [Vec<String>; 2] {
 }
 
 #[test]
-fn the_file_is_named_for_the_moment_in_utc_and_the_log_path_hides_home() {
+fn exports_use_utc_and_omit_private_paths_and_unstructured_fragments() {
+    for path in [
+        "/home/person/logs/engine.log",
+        "/Volumes/Private/logs/engine.log",
+        r"C:\Users\person\logs\engine.log",
+        r"\\server\private\logs\engine.log",
+    ] {
+        let lines = format!("{path}\n{}\n", json!(path));
+        assert!(json_lines(&lines).is_empty());
+    }
     let moment = UNIX_EPOCH + Duration::from_secs(1_796_725_805);
     assert_eq!(
         (
             file_time(moment),
             file_time(UNIX_EPOCH + Duration::from_secs(951_825_600)),
-            home_as_tilde(
-                Path::new("/home/someone/.local/state/VniLink/logs/run.log"),
-                Some(Path::new("/home/someone"))
-            ),
-            home_as_tilde(
-                Path::new("/var/log/run.log"),
-                Some(Path::new("/home/someone"))
-            ),
             json_lines("{\"a\":1}\n\nnot json\n"),
         ),
         (
             "2026-12-08T10-30-05Z".to_owned(),
             "2000-02-29T12-00-00Z".to_owned(),
-            // `~` is joined with the platform's separator, `\` on Windows.
-            format!(
-                "~{}.local/state/VniLink/logs/run.log",
-                std::path::MAIN_SEPARATOR
-            ),
-            "/var/log/run.log".to_owned(),
-            vec![json!({ "a": 1 }), Value::String("not json".to_owned())],
+            vec![json!({ "a": 1 })],
         )
     );
 }

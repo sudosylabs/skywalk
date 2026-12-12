@@ -281,13 +281,29 @@ pub fn write_to(root: &Path) -> io::Result<PathBuf> {
     if let Some(open) = file.as_ref() {
         return Ok(open.path().to_path_buf());
     }
-    let root = std::env::var_os(LOG_DIR_ENV)
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| root.to_path_buf(), PathBuf::from);
-    let opened = file::LogFile::open_run(&root)?;
+    let custom = std::env::var_os(LOG_DIR_ENV).filter(|value| !value.is_empty());
+    let opened = match custom {
+        Some(path) => file::LogFile::open_run(Path::new(&path), LogRoot::Custom)?,
+        None => file::LogFile::open_run(root, LogRoot::Application)?,
+    };
     let path = opened.path().to_path_buf();
     *file = Some(opened);
     Ok(path)
+}
+
+/// Only the origin of the directory, never its user-selected name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogRoot {
+    Application,
+    Custom,
+}
+
+/// The root selected at open and the relative name inside a run. No path
+/// supplied by the environment or file system crosses this boundary.
+pub fn log_location() -> Option<(LogRoot, &'static str)> {
+    lock(&log().file)
+        .as_ref()
+        .map(|file| (file.root, file::FILE_NAME))
 }
 
 /// The log file this run writes, if any.

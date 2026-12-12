@@ -20,9 +20,10 @@ const FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Runs whose folders are kept, this one included.
 const RUNS_KEPT: usize = 10;
 
-const FILE_NAME: &str = "engine.log";
+pub(crate) const FILE_NAME: &str = "engine.log";
 
 pub(crate) struct LogFile {
+    pub(crate) root: super::LogRoot,
     path: PathBuf,
     file: File,
     written: u64,
@@ -30,7 +31,7 @@ pub(crate) struct LogFile {
 
 impl LogFile {
     /// A new run's folder under `root`, and its log file.
-    pub(crate) fn open_run(root: &Path) -> io::Result<Self> {
+    pub(crate) fn open_run(root: &Path, kind: super::LogRoot) -> io::Result<Self> {
         fs::create_dir_all(root)?;
         let stamp = run_name(SystemTime::now());
         let mut folder = root.join(&stamp);
@@ -44,6 +45,7 @@ impl LogFile {
         let path = folder.join(FILE_NAME);
         let file = File::create(&path)?;
         Ok(Self {
+            root: kind,
             path,
             file,
             written: 0,
