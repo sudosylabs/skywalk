@@ -22,9 +22,10 @@ pub mod titlebar;
 use std::collections::VecDeque;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    PromptLevel, Render, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    Window, actions, div, prelude::FluentBuilder as _,
+    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, MouseMoveEvent,
+    ParentElement, Pixels, PromptLevel, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use self::{
@@ -70,6 +71,9 @@ pub struct Workbench {
     admissions: VecDeque<Admission>,
     /// The request the person is being asked now.
     asking: Option<u64>,
+    /// In full screen the titlebar is hidden, and shown over the view while the pointer is
+    /// at the top of the screen.
+    titlebar_shown: bool,
     _tabs_changed: Subscription,
     _engine: Subscription,
     _pairing: Subscription,
@@ -98,6 +102,7 @@ impl Workbench {
             _pairing: shown,
             admissions: VecDeque::new(),
             asking: None,
+            titlebar_shown: false,
             _tabs_changed: subscription,
             _engine: engine,
         }
@@ -200,9 +205,13 @@ impl Workbench {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let active = self.tabs.read(cx).active().map(|tab| tab.view());
+        let full_screen = window.is_fullscreen();
+        if !full_screen {
+            self.titlebar_shown = false;
+        }
         let pairing = Pairing::global(cx)
             .read(cx)
             .is_shown()
@@ -231,6 +240,15 @@ impl Render for Workbench {
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .when(full_screen, |root| {
+                root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                    let shown = titlebar_shown_at(event.position.y, this.titlebar_shown);
+                    if shown != this.titlebar_shown {
+                        this.titlebar_shown = shown;
+                        cx.notify();
+                    }
+                }))
+            })
             .on_action(|_: &ExportDiagnostics, window, cx| crate::diagnostics::export(window, cx))
             .on_action(|_: &OpenLogsFolder, window, cx| {
                 crate::diagnostics::open_logs_folder(window, cx)
@@ -254,12 +272,32 @@ impl Render for Workbench {
                             .role(Role::Group)
                             .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
                     })
-                    .child(self.titlebar.clone())
+                    .when(!full_screen, |content| content.child(self.titlebar.clone()))
                     .child(div().flex_1().min_h_0().children(active)),
             )
+            .when(full_screen && self.titlebar_shown, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bg(theme.chrome())
+                        .child(self.titlebar.clone()),
+                )
+            })
             .children(pairing)
     }
 }
+
+/// Whether a full-screen window shows its titlebar with the pointer at `y`: once the pointer
+/// reaches the top edge, until it leaves the titlebar.
+fn titlebar_shown_at(y: Pixels, shown: bool) -> bool {
+    y <= REVEAL_EDGE || (shown && y <= crate::theme::size::TITLEBAR)
+}
+
+/// How close to the top of the screen the pointer brings a full-screen titlebar back.
+const REVEAL_EDGE: Pixels = px(2.);
 
 #[cfg(test)]
 mod tests {
@@ -272,6 +310,15 @@ mod tests {
         theme::Scheme,
         workbench::remote::RemoteTab,
     };
+
+    #[test]
+    fn a_full_screen_titlebar_shows_from_the_top_edge_until_the_pointer_leaves_it() {
+        let titlebar = crate::theme::size::TITLEBAR;
+        assert!(!titlebar_shown_at(px(40.), false));
+        assert!(titlebar_shown_at(px(0.), false));
+        assert!(titlebar_shown_at(titlebar - px(1.), true));
+        assert!(!titlebar_shown_at(titlebar + px(1.), true));
+    }
 
     #[gpui::test]
     fn pairing_keeps_keyboard_focus_through_step_changes_and_returns_it_to_devices(
