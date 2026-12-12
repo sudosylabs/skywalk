@@ -420,6 +420,9 @@ pub struct DesktopSession {
     picture: Option<PictureStatus>,
     displays: Vec<FfiDisplay>,
     privacy: bool,
+    /// The display the other computer was asked to show and take input on, for this
+    /// desktop. Its pointer refuses input until one is.
+    selected: Option<u64>,
     /// A request to the other computer's system is on its way.
     system_request: Option<Task<()>>,
     notice: Option<SharedString>,
@@ -445,6 +448,7 @@ impl DesktopSession {
             picture: None,
             displays: Vec::new(),
             privacy: false,
+            selected: None,
             system_request: None,
             notice: None,
             notice_shown: None,
@@ -482,6 +486,7 @@ impl DesktopSession {
             picture: live.then(status::sample),
             displays: vec![display(1, 0, 2560, 1440), display(2, 2560, 1920, 1080)],
             privacy: false,
+            selected: None,
             system_request: None,
             notice: None,
             notice_shown: None,
@@ -513,6 +518,14 @@ impl DesktopSession {
     /// How the picture is arriving, while the desktop is live.
     pub fn picture(&self) -> Option<&PictureStatus> {
         self.picture.as_ref()
+    }
+
+    /// Chooses `id`, the display whose pictures arrive, unless one was chosen already: the
+    /// other computer takes input only on a chosen display. Zero names none.
+    pub fn show_arriving(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.selected.is_none() && id != 0 {
+            self.show_display(id, cx);
+        }
     }
 
     /// The other computer's displays.
@@ -561,11 +574,12 @@ impl DesktopSession {
         cx.notify();
     }
 
-    /// Shows the other computer's display `id`.
+    /// Shows the other computer's display `id`, and takes input on it.
     pub fn show_display(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(desktop) = self.desktop.clone() else {
             return;
         };
+        self.selected = Some(id);
         cx.background_spawn(async move {
             if let Err(error) = desktop.service.select_displays(vec![id]) {
                 tracing::info!(%error, "the other display was not shown");
@@ -662,6 +676,7 @@ impl DesktopSession {
         }
         let desktop = Arc::new(desktop);
         self.desktop = Some(desktop.clone());
+        self.selected = None;
         self.phase = Phase::Live;
         self.typed = None;
         self.apply_settings(cx);
