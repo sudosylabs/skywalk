@@ -27,7 +27,6 @@ Usage: cargo xtask bundle [options]
 Builds VniLink in release and makes the macOS application, target/bundle/macos/VniLink.app.
 
 Options:
-  --universal            Build every architecture product.json lists and join them.
   --sign <identity>      Sign with this codesign identity, such as \"Developer ID Application: …\".
                          Without it the application has an ad-hoc signature, which runs on
                          this computer only.
@@ -35,8 +34,7 @@ Options:
   --notarize <profile>   Send the disk image to Apple's notary service with this notarytool
                          keychain profile and staple the ticket. Needs --sign and --dmg.
   --dev                  Make \"VniLink Dev\", which keeps a development build's installation,
-                         keychain item and permissions, to try a bundle without the release's.
-  --no-build             Bundle the program the last build for this bundle left.";
+                         keychain item and permissions, to try a bundle without the release's.";
 
 #[derive(Debug)]
 pub enum Error {

@@ -49,19 +49,26 @@ jobs:
   # The application as a Mac installs it: built in release, bundled with an ad-hoc signature
   # and put in a disk image, which the run keeps for a week.
   macos-bundle:
-    name: macOS bundle
+    name: macOS bundle (${{ matrix.channel }})
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, dev]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: brew install cmake nasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: macos-bundle
-      - run: cargo xtask bundle --dmg
+          key: macos-bundle-${{ matrix.channel }}
+      - name: Build, verify and relink from the bundled source
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/package-target
+        run: bash build/check-macos-bundle.sh "${{ matrix.channel }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: vnilink-macos
+          name: vnilink-macos-${{ matrix.channel }}
           path: target/bundle/macos/*.dmg
           retention-days: 7
 

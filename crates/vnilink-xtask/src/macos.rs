@@ -100,11 +100,9 @@ const WINDOWS_ONLY_NOTICES: [&str; 3] = [
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
-    universal: bool,
     signature: Signature,
     dmg: bool,
     notarize: Option<String>,
-    no_build: bool,
     dev: bool,
 }
 
@@ -149,11 +147,14 @@ impl Options {
                     .ok_or_else(|| Error::Usage(format!("{name} needs a value.")))
             };
             match argument.as_str() {
-                "--universal" => options.universal = true,
+                "--universal" => {
+                    return Err(Error::Unsupported(
+                        "The native codecs currently support only Apple silicon on macOS.",
+                    ));
+                }
                 "--sign" => options.signature = Signature::Identity(value("--sign")?),
                 "--dmg" => options.dmg = true,
                 "--notarize" => options.notarize = Some(value("--notarize")?),
-                "--no-build" => options.no_build = true,
                 "--dev" => options.dev = true,
                 other => return Err(Error::Usage(format!("{other} is not an option."))),
             }
@@ -177,7 +178,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     }
     let darwin = &product.platforms.darwin;
     let output = root.join("target/bundle/macos");
-    let program = release_program(root, product, options, &output)?;
+    let program = release_program(root, product, options)?;
 
     let identity = Identity::of(product, options);
     let app = output.join(format!("{}.app", identity.name));
@@ -187,10 +188,9 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     create(&contents.join("MacOS"))?;
     create(&resources)?;
 
-    copy(
-        &program,
-        &contents.join("MacOS").join(&darwin.executable_name),
-    )?;
+    let installed = contents.join("MacOS").join(&darwin.executable_name);
+    copy(&program, &installed)?;
+    run(Command::new("cmp").arg(&program).arg(&installed))?;
     write(
         &contents.join("Info.plist"),
         &plist::document(&info(product, &identity, &usage_descriptions(root, "en")?)),
@@ -198,8 +198,25 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     write(&contents.join("PkgInfo"), "APPL????")?;
     compile_icon(root, product, &resources, &output)?;
     write_localizations(root, &resources)?;
-    copy_notices(root, &resources.join("licenses"))?;
+    copy_notices(root, &resources.join("licenses"), options.dev)?;
     relink::copy_sources(root, &resources.join("relink/source"))?;
+    // Signing changes the executable. Keep the identity of the input to
+    // signing alongside the source and verify the signed bundle separately.
+    let digest = crate::run_output(Command::new("shasum").args(["-a", "256"]).arg(&installed))?;
+    let hash = digest
+        .split_whitespace()
+        .next()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(Error::Unsupported(
+            "Could not verify the bundle program digest.",
+        ))?;
+    let build = serde_json::json!({
+        "target": TARGET,
+        "profile": profile(options.dev),
+        "devChannel": options.dev,
+        "beforeSigningSha256": hash,
+    });
+    write(&resources.join("relink/build.json"), &build.to_string())?;
 
     let entitlements = output.join("entitlements.plist");
     write(&entitlements, &plist::document(&self::entitlements()))?;
@@ -210,7 +227,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
 
     let mut made = vec![app.clone()];
     if options.dmg {
-        let image = disk_image(&identity, options, &app, &output)?;
+        let image = disk_image(&identity, &app, &output, &options.signature)?;
         if let Some(profile) = &options.notarize {
             notarize(&image, profile)?;
         }
@@ -219,69 +236,96 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     Ok(made)
 }
 
-/// Builds the workbench in release for this computer, or for every architecture joined into
-/// one program, and returns where the program is.
-fn release_program(
-    root: &Path,
-    product: &Product,
-    options: &Options,
-    output: &Path,
-) -> Result<PathBuf, Error> {
-    let targets: Vec<Option<&str>> = if options.universal {
-        product
-            .platforms
-            .darwin
-            .targets
-            .iter()
-            .map(|target| Some(target.rust_target.as_str()))
-            .collect()
-    } else {
-        vec![None]
-    };
-    // A development bundle's program is built apart, so it never takes the release's place.
-    let profile = if options.dev {
+const TARGET: &str = "aarch64-apple-darwin";
+
+/// Use the binary reported by this invocation, including a fresh build served
+/// from Cargo's cache. The target directory can be set outside the workspace.
+fn release_program(root: &Path, product: &Product, options: &Options) -> Result<PathBuf, Error> {
+    let targets = &product.platforms.darwin.targets;
+    if targets.len() != 1 || targets[0].rust_target != TARGET {
+        return Err(Error::Unsupported(
+            "Expected one Apple silicon target in product.json.",
+        ));
+    }
+    let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo.current_dir(root).args([
+        "build",
+        "--locked",
+        "--message-format=json-render-diagnostics",
+        "--target",
+        TARGET,
+        "--profile",
+        profile(options.dev),
+        "-p",
+        "vnilink-workbench",
+        "--bin",
+        "vnilink-workbench",
+    ]);
+    if options.dev {
+        cargo.args(["--features", "dev-channel"]);
+    }
+    let program = executable(root, &crate::run_output(&mut cargo)?, options.dev)?;
+    run(Command::new("lipo")
+        .arg(&program)
+        .args(["-verify_arch", "arm64"]))?;
+    Ok(program)
+}
+
+fn profile(dev: bool) -> &'static str {
+    if dev {
         "release-dev-channel"
     } else {
         "release"
-    };
-    let mut programs = Vec::new();
-    for target in &targets {
-        if !options.no_build {
-            let mut cargo =
-                Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-            cargo.current_dir(root).args([
-                "build",
-                "--locked",
-                "--profile",
-                profile,
-                "-p",
-                "vnilink-workbench",
-            ]);
-            if let Some(target) = target {
-                cargo.args(["--target", target]);
-            }
-            if options.dev {
-                cargo.args(["--features", "dev-channel"]);
-            }
-            run(&mut cargo)?;
+    }
+}
+
+fn executable(root: &Path, messages: &str, dev: bool) -> Result<PathBuf, Error> {
+    #[derive(serde::Deserialize)]
+    struct Artifact {
+        reason: String,
+        manifest_path: PathBuf,
+        executable: Option<PathBuf>,
+        target: Target,
+        features: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Target {
+        name: String,
+        kind: Vec<String>,
+    }
+    let manifest = root.join("crates/vnilink-workbench/Cargo.toml");
+    let mut matches = messages.lines().filter_map(|line| {
+        let artifact: Artifact = serde_json::from_str(line).ok()?;
+        if artifact.reason == "compiler-artifact"
+            && artifact.manifest_path == manifest
+            && artifact.target.name == "vnilink-workbench"
+            && artifact.target.kind.iter().any(|kind| kind == "bin")
+            && artifact
+                .features
+                .iter()
+                .any(|feature| feature == "dev-channel")
+                == dev
+        {
+            artifact.executable
+        } else {
+            None
         }
-        let directory = match target {
-            Some(target) => root.join("target").join(target).join(profile),
-            None => root.join("target").join(profile),
-        };
-        programs.push(directory.join("vnilink-workbench"));
+    });
+    let missing = Error::Unsupported("Cargo did not report the expected workbench executable.");
+    let path = matches.next().ok_or(missing)?;
+    if matches.next().is_some()
+        || !path.is_absolute()
+        || !path.ends_with(
+            Path::new(TARGET)
+                .join(profile(dev))
+                .join("vnilink-workbench"),
+        )
+    {
+        return Err(Error::Unsupported(
+            "Cargo reported ambiguous workbench executables.",
+        ));
     }
-    if let [program] = programs.as_slice() {
-        return Ok(program.clone());
-    }
-    create(output)?;
-    let universal = output.join("vnilink-workbench-universal");
-    run(Command::new("lipo")
-        .arg("-create")
-        .arg("-output")
-        .arg(&universal)
-        .args(&programs))?;
-    Ok(universal)
+    Ok(path)
 }
 
 fn info(product: &Product, identity: &Identity, descriptions: &UsageDescriptions) -> Value {
@@ -430,7 +474,7 @@ fn flat_icon(picture: &Path, icns: &Path, output: &Path) -> Result<(), Error> {
 }
 
 /// The project's license and the notices of what the program is built with.
-fn copy_notices(root: &Path, licenses: &Path) -> Result<(), Error> {
+fn copy_notices(root: &Path, licenses: &Path, dev: bool) -> Result<(), Error> {
     create(&licenses.join("native-codecs"))?;
     copy(&root.join("LICENSE"), &licenses.join("vnilink.txt"))?;
     copy(
@@ -445,9 +489,40 @@ fn copy_notices(root: &Path, licenses: &Path) -> Result<(), Error> {
         if WINDOWS_ONLY_NOTICES.iter().any(|skipped| name == *skipped) {
             continue;
         }
-        copy(&entry.path(), &licenses.join("native-codecs").join(&name))?;
+        let destination = licenses.join("native-codecs").join(&name);
+        if name == "native-codecs.txt" {
+            let text = std::fs::read_to_string(entry.path())
+                .map_err(|source| Error::io(&entry.path(), source))?;
+            std::fs::write(&destination, relink_instructions(&text, dev)?)
+                .map_err(|source| Error::io(&destination, source))?;
+        } else {
+            copy(&entry.path(), &destination)?;
+        }
     }
     Ok(())
+}
+
+fn relink_instructions(text: &str, dev: bool) -> Result<String, Error> {
+    let invalid = Error::Unsupported("The native codec notice is missing relink instructions.");
+    let (preamble, instructions) = text
+        .split_once("2. From relink/source, run:")
+        .ok_or(invalid)?;
+    let (_, prerequisites) =
+        instructions
+            .split_once("Build prerequisites:")
+            .ok_or(Error::Unsupported(
+                "The native codec notice is missing its prerequisites.",
+            ))?;
+    let profile = profile(dev);
+    let feature = if dev { " --features dev-channel" } else { "" };
+    Ok(format!(
+        "{preamble}2. From relink/source, run:\n   \
+        cargo build --locked --profile {profile} --target {TARGET}{feature} \
+        --target-dir target/relink -p vnilink-workbench --bin vnilink-workbench\n\
+        3. Close VniLink and replace Contents/MacOS/VniLink with:\n   \
+        target/relink/{TARGET}/{profile}/vnilink-workbench\n\n\
+        Build prerequisites:{prerequisites}"
+    ))
 }
 
 fn sign(path: &Path, entitlements: Option<&Path>, signature: &Signature) -> Result<(), Error> {
@@ -465,9 +540,9 @@ fn sign(path: &Path, entitlements: Option<&Path>, signature: &Signature) -> Resu
 
 fn disk_image(
     identity: &Identity,
-    options: &Options,
     app: &Path,
     output: &Path,
+    signature: &Signature,
 ) -> Result<PathBuf, Error> {
     let staging = output.join("dmg");
     remove(&staging)?;
@@ -477,11 +552,7 @@ fn disk_image(
     run(Command::new("ditto").arg(app).arg(staging.join(name)))?;
     link_applications(&staging)?;
 
-    let architecture = if options.universal {
-        "universal"
-    } else {
-        std::env::consts::ARCH
-    };
+    let architecture = "arm64";
     let image = output.join(format!(
         "{}-{}-{architecture}.dmg",
         identity.name.replace(' ', "-"),
@@ -494,8 +565,8 @@ fn disk_image(
         .arg(&staging)
         .arg(&image))?;
     remove(&staging)?;
-    if let Signature::Identity(_) = options.signature {
-        sign(&image, None, &options.signature)?;
+    if let Signature::Identity(_) = signature {
+        sign(&image, None, signature)?;
     }
     Ok(image)
 }
@@ -550,6 +621,44 @@ fn remove(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_requested_artifact_and_channel_can_be_bundled() -> Result<(), Error> {
+        let root = crate::workspace_root();
+        let path = std::env::temp_dir()
+            .join("custom target")
+            .join(TARGET)
+            .join(profile(true))
+            .join("vnilink-workbench");
+        let message = serde_json::json!({
+            "reason":"compiler-artifact",
+            "manifest_path": root.join("crates/vnilink-workbench/Cargo.toml"),
+            "target":{"name":"vnilink-workbench","kind":["bin"]},
+            "executable":path,"features":["dev-channel"]
+        })
+        .to_string();
+        assert_eq!(executable(&root, &message, true)?, path);
+        assert!(executable(&root, &message, false).is_err());
+        assert!(executable(&root.join("elsewhere"), &message, true).is_err());
+        assert!(executable(&root, &message.replace(TARGET, "wrong-target"), true).is_err());
+        assert!(executable(&root, &message.replace(profile(true), "release"), true).is_err());
+        assert!(executable(&root, &format!("{message}\n{message}"), true).is_err());
+        assert!(executable(&root, "{}", false).is_err());
+        assert!(relink_instructions("", false).is_err());
+        assert!(Options::parse(["--universal".to_owned()].into_iter()).is_err());
+        let source = include_str!("../../../assets/licenses/native-codecs.txt");
+        for dev in [true, false] {
+            let notice = relink_instructions(source, dev)?;
+            assert!(!notice.contains("on Windows, add"));
+            assert!(notice.contains(&format!("--profile {} --target {TARGET}", profile(dev))));
+            assert_eq!(notice.contains("--features dev-channel"), dev);
+            assert!(notice.contains(&format!(
+                "target/relink/{TARGET}/{}/vnilink-workbench",
+                profile(dev)
+            )));
+        }
+        Ok(())
+    }
 
     fn english() -> UsageDescriptions {
         usage_descriptions(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), "en").unwrap()

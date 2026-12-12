@@ -21,8 +21,7 @@
       "fallbackIconSource": "assets/desktop/app-icon.png",
       "signing": "developer-id-and-notarization",
       "targets": [
-        { "architecture": "arm64", "rustTarget": "aarch64-apple-darwin" },
-        { "architecture": "x64", "rustTarget": "x86_64-apple-darwin" }
+        { "architecture": "arm64", "rustTarget": "aarch64-apple-darwin" }
       ]
     },
     "win32": {

@@ -23,6 +23,8 @@ const INPUTS: &[&str] = &[
     "product.json",
     "LICENSE",
     "crates",
+    "build/packages",
+    "assets/licenses",
     "vendor",
     "assets/icons/phosphor",
 ];

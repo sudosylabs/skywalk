@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------------------------
+# Copyright (c) 2026 Sudosy Labs. All rights reserved.
+# Licensed under the GNU Affero General Public License, version 3 only.
+# See LICENSE in the project root for license information.
+# SPDX-License-Identifier: AGPL-3.0-only
+# ---------------------------------------------------------------------------------------------
+
+# Build each channel in its own CI job. The relink build gets only the shipped
+# source and a fresh target directory, outside the enclosing checkout.
+set -euo pipefail
+: "${CARGO_TARGET_DIR:?Set an absolute build directory}"
+case "$1" in
+    stable) name=VniLink; id=fr.sudosy.vnilink.workbench; profile=release
+            dev=false; flags=(); features=() ;;
+    dev)    name="VniLink Dev"; id=fr.sudosy.vnilink.workbench.dev; profile=release-dev-channel
+            dev=true; flags=(--dev); features=(--features dev-channel) ;;
+    *) exit 2 ;;
+esac
+target=aarch64-apple-darwin
+cargo xtask bundle --dmg ${flags[@]+"${flags[@]}"}
+app="target/bundle/macos/$name.app"
+resources="$app/Contents/Resources"
+metadata="$resources/relink/build.json"
+codesign --verify --strict "$app"
+test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$id"
+program="$CARGO_TARGET_DIR/$target/$profile/vnilink-workbench"
+digest=$(shasum -a 256 "$program" | cut -d' ' -f1)
+jq -e --arg digest "$digest" --arg target "$target" --arg profile "$profile" --argjson dev "$dev" \
+    '.beforeSigningSha256 == $digest and .target == $target and .profile == $profile and .devChannel == $dev' \
+    "$metadata"
+test -s "$resources/licenses/native-codecs/libde265-lgpl.txt"
+test -s "$resources/licenses/vnilink.txt"
+test -s "$resources/licenses/phosphor-icons.txt"
+# Never execute commands extracted from a notice.
+args=(--locked --profile "$profile" --target "$target" ${features[@]+"${features[@]}"}
+    --target-dir target/relink -p vnilink-workbench --bin vnilink-workbench)
+grep -Fx "   cargo build ${args[*]}" "$resources/licenses/native-codecs/native-codecs.txt"
+scratch=$(mktemp -d)
+echo "Rebuilding in $scratch"
+cp -R "$resources/relink/source" "$scratch/source"
+cd "$scratch/source"
+unset CARGO_TARGET_DIR GIT_DIR GIT_WORK_TREE
+cargo build "${args[@]}" --message-format=json-render-diagnostics > artifacts.jsonl
+jq -es --argjson dev "$dev" '
+    [ .[] | select(.reason == "compiler-artifact" and .target.name == "vnilink-workbench"
+        and .executable != null) ] |
+    length == 1 and (.[0].features | contains(["dev-channel"])) == $dev
+' artifacts.jsonl
+lipo "target/relink/$target/$profile/vnilink-workbench" -verify_arch arm64
