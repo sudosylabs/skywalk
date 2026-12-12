@@ -46,7 +46,6 @@ pub mod diagnostics;
 pub mod engine;
 pub mod files;
 pub mod home;
-#[cfg(target_os = "macos")]
 pub mod hosting;
 pub mod icons;
 pub mod language;

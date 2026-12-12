@@ -310,11 +310,8 @@ fn main() {
             None => cx.new(Permissions::watch),
         };
         Permissions::set_global(permissions, cx);
-        #[cfg(target_os = "macos")]
         if options.sample.is_none() {
             vnilink_workbench::hosting::Hosting::start(cx);
-        }
-        if options.sample.is_none() {
             vnilink_workbench::screenshots::Screenshots::start(cx);
         }
         let pairing = cx.new(Pairing::new);

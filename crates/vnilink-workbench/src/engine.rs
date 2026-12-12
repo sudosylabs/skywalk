@@ -392,6 +392,8 @@ pub struct Engine {
     listing_media: Option<Task<()>>,
     /// Computers this one waits at to be allowed.
     awaiting_approval: HashSet<String>,
+    /// Where a Linux screen host keeps the portal's consent; known once the installation opens.
+    screen_grant: Option<std::path::PathBuf>,
     /// What the engine was last asked to use from the settings, so a settings change that
     /// leaves it as it is asks for nothing.
     asked: Option<Asked>,
@@ -467,6 +469,7 @@ impl Engine {
             listing_media: None,
             awaiting_approval: HashSet::new(),
             asked: None,
+            screen_grant: None,
             shell_waits: false,
             _open: Some(open),
             _events: None,
@@ -494,6 +497,7 @@ impl Engine {
             listing_media: None,
             awaiting_approval: HashSet::new(),
             asked: None,
+            screen_grant: None,
             shell_waits: false,
             _open: None,
             _events: None,
@@ -554,6 +558,11 @@ impl Engine {
 
     /// The open installation, for the parts of the window that call the engine themselves.
     /// `None` while it opens, when it could not be opened, and for a sample.
+    /// Where a Linux screen host keeps the portal's consent, once the installation is open.
+    pub fn screen_grant(&self) -> Option<std::path::PathBuf> {
+        self.screen_grant.clone()
+    }
+
     pub fn core(&self) -> Option<Arc<VnilinkCore>> {
         match &self.status {
             Status::Open(core) => Some(core.clone()),
@@ -709,6 +718,7 @@ impl Engine {
         for backend in opened.backends.iter().filter(|backend| !backend.ready) {
             tracing::warn!(target: "vnilink::workbench", backend = %backend.name, "a native backend is unavailable");
         }
+        self.screen_grant = Some(opened.screen_grant);
         let core = Arc::new(opened.core);
         match core.core().subscribe() {
             Ok(subscription) => self._events = Some(self.follow(subscription, cx)),

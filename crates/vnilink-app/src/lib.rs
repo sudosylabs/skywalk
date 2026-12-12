@@ -145,6 +145,8 @@ use error::map_error;
 pub struct Opened {
     pub core: VnilinkCore,
     pub backends: Vec<FfiNativeBackend>,
+    /// Where a Linux screen host keeps the desktop portal's consent between hosts.
+    pub screen_grant: std::path::PathBuf,
 }
 
 /// Owned core for one installation. See the module docs for threading.
@@ -261,10 +263,10 @@ impl VnilinkCore {
             if vnilink_log::write_to(&store.log_folder()).is_err() {
                 tracing::warn!(target: vnilink::trace::STORAGE, "the engine log file could not be opened");
             }
-            let screenshot_grant = store.screenshot_grant();
-            Self::open_persistent(Box::new(store)).map(|core| (core, screenshot_grant))
+            let grants = (store.screenshot_grant(), store.screen_grant());
+            Self::open_persistent(Box::new(store)).map(|core| (core, grants))
         };
-        let (core, screenshot_grant) =
+        let (core, (screenshot_grant, screen_grant)) =
             installation::open_or_start_fresh(start_fresh, open, || {
                 installation::start_fresh(channel)
             })?;
@@ -272,7 +274,11 @@ impl VnilinkCore {
         core.start_file_job_driver();
         // Paired computers show as connected only while they are reachable.
         core.set_presence_links(true)?;
-        Ok(Opened { core, backends })
+        Ok(Opened {
+            core,
+            backends,
+            screen_grant,
+        })
     }
 
     /// The core itself, for callers in Rust: its typed API, events and
