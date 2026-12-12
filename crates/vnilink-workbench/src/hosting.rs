@@ -14,6 +14,9 @@
 //! display changes, or its size does, the host is replaced. Starting and stopping a host
 //! block, so they run off the foreground, one at a time.
 //!
+//! A host that fails to start is tried again after a wait that doubles each time, from five
+//! seconds to five minutes, and at once when the display or a permission changes.
+//!
 //! Only macOS hosts from here; hosting a Windows or Linux display is not built yet.
 
 use std::{sync::Arc, time::Duration};
@@ -26,13 +29,23 @@ use crate::{engine::Engine, permissions::Permissions};
 /// How often the main display is read again.
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 
+/// How long a display whose host failed `failures` times in a row waits before it is tried
+/// again: five seconds, doubling, at most five minutes.
+fn retry_after(failures: u32) -> Duration {
+    let wait = Duration::from_secs(5).saturating_mul(1 << failures.saturating_sub(1).min(16));
+    wait.min(Duration::from_secs(5 * 60))
+}
+
 pub struct Hosting {
     /// The main display now, as last read.
     display: Option<MainDisplay>,
     /// The display hosted, and its host.
     hosted: Option<(MainDisplay, MacHost)>,
-    /// A display whose host could not start; not tried again until something changes.
+    /// A display whose host could not start: tried again after [`retry_after`] the failures
+    /// in a row so far, or sooner when something changes.
     refused: Option<MainDisplay>,
+    failures: u32,
+    retry: Option<Task<()>>,
     /// Starts or stops a host; a change meanwhile is applied once it is done.
     applying: Option<Task<()>>,
     apply_again: bool,
@@ -71,7 +84,7 @@ impl Hosting {
         let subscriptions = vec![
             cx.observe(&Engine::global(cx), |hosting, _, cx| hosting.apply(cx)),
             cx.observe(&Permissions::global(cx), |hosting, _, cx| {
-                hosting.refused = None;
+                hosting.forgive();
                 hosting.apply(cx)
             }),
             cx.on_app_quit(|hosting, cx| {
@@ -87,6 +100,8 @@ impl Hosting {
             display: main_display(),
             hosted: None,
             refused: None,
+            failures: 0,
+            retry: None,
             applying: None,
             apply_again: false,
             _watch: watch,
@@ -99,9 +114,17 @@ impl Hosting {
     fn show_display(&mut self, display: Option<MainDisplay>, cx: &mut Context<Self>) {
         if display != self.display {
             self.display = display;
-            self.refused = None;
+            self.forgive();
             self.apply(cx);
         }
+    }
+
+    /// Something changed that may let a refused display start: try it now, from the first
+    /// wait again.
+    fn forgive(&mut self) {
+        self.refused = None;
+        self.failures = 0;
+        self.retry = None;
     }
 
     /// The display to host now, and the engine to host it with.
@@ -148,11 +171,22 @@ impl Hosting {
                         let MainDisplay { id, width, height, .. } = display;
                         tracing::info!(target: "vnilink::workbench", display_id = id, width, height, "the main display is hosted");
                         hosting.hosted = Some((display, host));
+                        hosting.failures = 0;
                     }
                     Some((display, Err(error))) => {
                         let display_id = display.id;
-                        tracing::warn!(target: "vnilink::workbench", %error, display_id, "the main display could not be hosted");
+                        hosting.failures += 1;
+                        let wait = retry_after(hosting.failures);
+                        tracing::warn!(target: "vnilink::workbench", %error, display_id, retry_in_s = wait.as_secs(), "the main display could not be hosted");
                         hosting.refused = Some(display);
+                        hosting.retry = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(wait).await;
+                            this.update(cx, |hosting, cx| {
+                                hosting.refused = None;
+                                hosting.apply(cx);
+                            })
+                            .ok();
+                        }));
                     }
                     None => {}
                 }
@@ -162,5 +196,18 @@ impl Hosting {
             })
             .ok();
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failing_host_waits_longer_each_time_up_to_five_minutes() {
+        let waits: Vec<u64> = (1..=9)
+            .map(|failures| retry_after(failures).as_secs())
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
     }
 }
