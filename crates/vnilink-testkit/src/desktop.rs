@@ -68,12 +68,10 @@ impl ScriptedScreen {
         }
     }
 
-    fn tick(&self) -> u128 {
+    fn tick(&self, elapsed: Duration) -> u128 {
         match &self.script {
             Script::Still => 0,
-            Script::Ticking { every, .. } => {
-                self.started.elapsed().as_millis() / every.as_millis().max(1)
-            }
+            Script::Ticking { every, .. } => elapsed.as_nanos() / every.as_nanos().max(1),
         }
     }
 }
@@ -83,8 +81,12 @@ impl FrameSource for ScriptedScreen {
         SCREEN
     }
 
-    fn poll_frame(&self, timestamp: u64) -> Result<Option<RawFrame>, Error> {
-        let tick = self.tick();
+    fn poll_frame(&self, _timestamp: u64) -> Result<Option<RawFrame>, Error> {
+        // The script starts before the pipeline. Both the synthetic screen
+        // change and the source timestamp use one read of the script clock.
+        let elapsed = self.started.elapsed();
+        let timestamp = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        let tick = self.tick(elapsed);
         let mut read = self
             .read
             .lock()
@@ -122,11 +124,71 @@ impl FrameSource for ScriptedScreen {
                     .read
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
-                let tick = read.unwrap_or_else(|| self.tick());
+                let tick = read.unwrap_or_else(|| self.tick(self.started.elapsed()));
                 Some(self.started + *every * u32::try_from(tick).unwrap_or(u32::MAX))
             }
         }
     }
+}
+
+/// The first received picture for each observed change in a scripted watch.
+pub struct ChangeSamples {
+    pub arrivals: Vec<Duration>,
+    pub on_host: Vec<Duration>,
+    pub missing: u64,
+}
+
+/// Count only whole tick intervals during the watch. A picture arriving
+/// several intervals late still belongs to the tick the screen showed on
+/// capture. A duplicate or a keepalive cannot make up for a missing tick.
+pub fn change_samples(
+    frames: &[(Instant, EncodedFrame)],
+    screen_started: Instant,
+    watching: Instant,
+    watch: Duration,
+    every: Duration,
+) -> Result<ChangeSamples, &'static str> {
+    let micros = u64::try_from(every.as_micros()).map_err(|_| "the tick interval is too long")?;
+    if micros == 0 || Duration::from_micros(micros) != every {
+        return Err("the tick interval must be a positive whole number of microseconds");
+    }
+    let elapsed = |at: Instant| at.saturating_duration_since(screen_started).as_micros();
+    let first = elapsed(watching).div_ceil(every.as_micros()).max(1);
+    let end = elapsed(watching + watch) / every.as_micros();
+    let mut ticks = std::collections::BTreeMap::new();
+    for (at, frame) in frames {
+        if frame.role != vnilink::FrameRole::Changed || *at < watching || *at >= watching + watch {
+            continue;
+        }
+        let tick = frame.timestamp_us / micros;
+        if !(first..end).contains(&u128::from(tick)) {
+            continue;
+        }
+        let changed = screen_started + Duration::from_micros(tick * micros);
+        let latency = at
+            .checked_duration_since(changed)
+            .ok_or("a change arrived before its source tick")?;
+        let host = Duration::from_micros(u64::from(frame.timing.host_us));
+        ticks
+            .entry(tick)
+            .and_modify(|sample: &mut (Duration, Duration)| {
+                if latency < sample.0 {
+                    *sample = (latency, host);
+                }
+            })
+            .or_insert((latency, host));
+    }
+    if ticks.is_empty() {
+        return Err("no changed pictures arrived for any complete tick interval");
+    }
+    let missing = u64::try_from(end - first - ticks.len() as u128)
+        .map_err(|_| "too many missing screen changes")?;
+    let (arrivals, on_host) = ticks.into_values().unzip();
+    Ok(ChangeSamples {
+        arrivals,
+        on_host,
+        missing,
+    })
 }
 
 /// Stands in for a hardware or software encoder: a valid H.264 access unit
@@ -947,4 +1009,43 @@ pub fn check_ending(
         )
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn late_pictures_belong_to_the_capture_tick_and_duplicates_count_once() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let every = Duration::from_millis(107);
+        let frame = |us| keyframe(us, vec![1]);
+        let pictures = vec![
+            (at(106), frame(106_999)),
+            (at(335), frame(107_000)),
+            (at(336), frame(140_000)),
+            (at(337), frame(321_000)),
+            (at(430), frame(428_000)),
+        ];
+        let samples =
+            change_samples(&pictures, start, start, Duration::from_millis(500), every).unwrap();
+        assert_eq!(
+            samples.arrivals,
+            [Duration::from_millis(228), Duration::from_millis(16)]
+        );
+        assert_eq!(samples.missing, 1);
+        assert_eq!(samples.on_host.len(), 2);
+    }
+
+    #[test]
+    fn a_watch_without_eligible_changes_has_no_latency_distribution() {
+        let start = Instant::now();
+        let every = Duration::from_millis(107);
+        assert!(change_samples(&[], start, start, every * 5, every).is_err());
+        let mut repeated = keyframe(107_000, vec![1]);
+        repeated.role = vnilink::FrameRole::Unchanged;
+        let pictures = vec![(start + every * 2, repeated)];
+        assert!(change_samples(&pictures, start, start, every * 5, every).is_err());
+    }
 }

@@ -28,6 +28,8 @@ use serde_json::{json, Value};
 pub enum Better {
     Higher,
     Lower,
+    /// Keep a sample in the run without treating a change as a regression.
+    Unscored,
 }
 
 /// How far a measurement may move the wrong way before it is called a
@@ -148,7 +150,11 @@ impl Report {
                 "name": measurement.name,
                 "unit": measurement.unit,
                 "value": measurement.value,
-                "better": if measurement.better == Better::Higher { "higher" } else { "lower" },
+                "better": match measurement.better {
+                    Better::Higher => "higher",
+                    Better::Lower => "lower",
+                    Better::Unscored => "unscored",
+                },
             })).collect::<Vec<_>>(),
         });
         if let Some(peer) = &self.peer {
@@ -191,6 +197,7 @@ impl Report {
             let worse = match measurement.better {
                 Better::Higher => -change,
                 Better::Lower => change,
+                Better::Unscored => continue,
             };
             let verdict = if worse > REGRESSION {
                 regressed.push(measurement.name.clone());

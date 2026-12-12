@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use vnilink::{EncodedFrame, FrameRole};
 use vnilink_testkit::bench::{median, percentile, Better, Report};
 use vnilink_testkit::desktop::{
-    watch_pictures, window_decoders, DesktopSession, Script, ScriptedScreen,
+    change_samples, watch_pictures, window_decoders, DesktopSession, Script, ScriptedScreen,
 };
 use vnilink_testkit::peer::{ClockOffset, Remote};
 
@@ -40,6 +40,7 @@ fn milliseconds(duration: Duration) -> f64 {
 /// the screen started, all on this computer's clock.
 struct Watched {
     frames: Vec<(Instant, EncodedFrame)>,
+    watching: Instant,
     screen_started: Instant,
 }
 
@@ -62,11 +63,13 @@ impl Host {
         match self {
             Self::Here => {
                 let session = DesktopSession::start(ScriptedScreen::new(script), stills);
+                let watching = Instant::now();
                 let frames = session.watch(watch);
                 let screen_started = session.screen_started;
                 drop(session);
                 Watched {
                     frames,
+                    watching,
                     screen_started,
                 }
             }
@@ -126,6 +129,7 @@ fn watch_peer(
         .open_desktop(&connection)
         .expect("the agent's desktop");
     let pictures = service.subscribe_video().expect("its pictures");
+    let watching = Instant::now();
     let frames = watch_pictures(&pictures, watch);
     drop(pictures);
     service.close();
@@ -140,6 +144,7 @@ fn watch_peer(
     }
     Watched {
         frames,
+        watching,
         screen_started: offset.suite_instant(started_us),
     }
 }
@@ -167,30 +172,42 @@ fn main() {
         false,
         WATCH,
     );
-    let mut arrival = Vec::new();
-    let mut on_host = Vec::new();
-    let mut last_tick = None;
-    for (at, frame) in &watched.frames {
-        if frame.role != FrameRole::Changed {
-            continue;
-        }
-        on_host.push(Duration::from_micros(u64::from(frame.timing.host_us)));
-        let since = at.saturating_duration_since(watched.screen_started);
-        let tick = since.as_millis() / every.as_millis();
-        // The first picture after each change carries it.
-        if last_tick != Some(tick) && tick > 0 {
-            last_tick = Some(tick);
-            arrival.push(since.saturating_sub(every * u32::try_from(tick).unwrap_or(u32::MAX)));
-        }
-    }
+    let samples = change_samples(
+        &watched.frames,
+        watched.screen_started,
+        watched.watching,
+        WATCH,
+        every,
+    )
+    .expect("a watch with measurable changes");
+    let mut arrival = samples.arrivals;
+    let mut on_host = samples.on_host;
     report.record(
-        "change to arrival p50",
+        "missing screen changes",
+        samples.missing as f64,
+        "ticks",
+        Better::Lower,
+    );
+    report.record(
+        "observed screen changes",
+        arrival.len() as f64,
+        "ticks",
+        Better::Higher,
+    );
+    report.record(
+        "source change to arrival maximum",
+        milliseconds(*arrival.iter().max().expect("a measured change")),
+        "ms",
+        Better::Lower,
+    );
+    report.record(
+        "source change to arrival p50",
         milliseconds(median(&mut arrival)),
         "ms",
         Better::Lower,
     );
     report.record(
-        "change to arrival p95",
+        "source change to arrival p95",
         milliseconds(percentile(&mut arrival, 95)),
         "ms",
         Better::Lower,
@@ -212,6 +229,7 @@ fn main() {
         false,
         WATCH,
     );
+    assert!(!busy.frames.is_empty(), "the busy screen sent no pictures");
     report.record(
         "busy screen pictures",
         busy.frames.len() as f64 / WATCH.as_secs_f64(),

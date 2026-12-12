@@ -59,6 +59,10 @@ name = "files"
 harness = false
 
 [[bench]]
+name = "churn"
+harness = false
+
+[[bench]]
 name = "desktop"
 harness = false
 

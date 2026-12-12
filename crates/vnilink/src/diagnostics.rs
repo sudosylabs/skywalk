@@ -16,6 +16,34 @@
 
 use serde::Serialize;
 
+/// Entries tied to live Desktop and Files operations. Test probes sample
+/// each registry separately. These values never enter a diagnostic export.
+#[cfg(feature = "test-probes")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OperationCounts {
+    pub desktop_streams: usize,
+    pub datagram_routers: usize,
+    pub pending_input_releases: usize,
+    pub folder_watches: usize,
+    pub job_admissions: usize,
+    pub job_workers: usize,
+    pub job_polls: usize,
+    pub job_cancel_handles: usize,
+    pub prefetch_groups: usize,
+    pub disk_reservations: usize,
+}
+
+/// The runtime also owns endpoint tasks, reusable Files connections and the
+/// host's latest session records. These need not disappear between owners.
+#[cfg(feature = "test-probes")]
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeCounts {
+    pub live_tasks: usize,
+    pub incoming_sessions: usize,
+    pub fetching_connections: usize,
+    pub serving_connections: usize,
+}
+
 /// Snapshot format version. Bump when fields change meaning.
 pub const SNAPSHOT_VERSION: u32 = 5;
 /// Hard cap on exported JSON bytes.

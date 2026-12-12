@@ -58,6 +58,11 @@ impl Drop for Reservation<'_> {
 const ID_FAILED: &str = "the next transfer number could not be saved";
 
 impl Admissions {
+    #[cfg(feature = "test-probes")]
+    pub(in crate::core) fn pending(&self) -> usize {
+        self.pending.load(Ordering::Relaxed)
+    }
+
     /// Reserve a local id before the other computer can see it. An id the
     /// other computer supplied must never be minted locally afterwards.
     pub(super) fn allocate(shared: &Shared, peer_id: Option<u64>) -> Result<u64, Error> {

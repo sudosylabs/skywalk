@@ -1110,3 +1110,17 @@ fn a_restart_removes_orphaned_staging_and_keeps_an_interrupted_jobs() -> TestRes
     );
     Ok(())
 }
+
+#[test]
+fn cancel_and_reconnect_release_both_owners_on_each_cycle() -> TestResult {
+    let _trace = traced();
+    use vnilink_testkit::churn::{cycle, prepared, Retained};
+    let pair = prepared()?;
+    let baseline = Retained::count(&pair)?;
+    assert_eq!(baseline, Retained::default());
+    for index in 0..2 {
+        cycle(&pair, index)?;
+        assert_eq!(Retained::count(&pair)?, baseline);
+    }
+    Ok(())
+}

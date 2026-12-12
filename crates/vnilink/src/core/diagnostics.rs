@@ -54,6 +54,52 @@ fn service_kind(kind: ServiceKind) -> &'static str {
 }
 
 impl Core {
+    /// Sample one lock at a time, including the two ends of a datagram
+    /// router and the work that can finish after the service record closes.
+    #[cfg(feature = "test-probes")]
+    pub fn operation_counts(&self) -> crate::diagnostics::OperationCounts {
+        let _engine = self.engine();
+        let shared = &self.shared;
+        let desktop = lock(&shared.desktop_routers).len();
+        let input = lock(&shared.input_routers).len();
+        let folder_watches = lock(&shared.folder_watches).len();
+        let job_workers = lock(&shared.job_workers).len();
+        let job_polls = lock(&shared.job_driving).len();
+        let job_cancel_handles = lock(&shared.job_cancel).len();
+        let prefetch_groups = lock(&shared.job_prefetch).len();
+        let disk_reservations = lock(&shared.file_resources).reservation_count();
+        crate::diagnostics::OperationCounts {
+            desktop_streams: shared.desktop_streams.load(Ordering::Acquire),
+            datagram_routers: desktop + input,
+            pending_input_releases: shared.input_cleanup.load(Ordering::Acquire),
+            folder_watches,
+            job_admissions: shared.job_admissions.pending(),
+            job_workers,
+            job_polls,
+            job_cancel_handles,
+            prefetch_groups,
+            disk_reservations,
+        }
+    }
+
+    /// Includes endpoint tasks outside the lifetime of a particular service.
+    #[cfg(feature = "test-probes")]
+    pub fn runtime_counts(&self) -> crate::diagnostics::RuntimeCounts {
+        let _engine = self.engine();
+        let incoming_sessions = lock(&self.shared.state).incoming.len();
+        let fetching_connections = lock(&self.shared.files_fetching).len();
+        let serving_connections = lock(&self.shared.files_serving)
+            .values()
+            .map(Vec::len)
+            .sum();
+        crate::diagnostics::RuntimeCounts {
+            live_tasks: self.runtime.metrics().num_alive_tasks(),
+            incoming_sessions,
+            fetching_connections,
+            serving_connections,
+        }
+    }
+
     /// Point-in-time diagnostic snapshot: stages, phases, counts and queue
     /// depths. Contains no screen, clipboard, terminal, token, secret or
     /// path payload. Export with

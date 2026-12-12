@@ -41,6 +41,11 @@ pub(super) fn free_floor(volume: u64, cap: u64) -> u64 {
 }
 
 impl Resources {
+    #[cfg(feature = "test-probes")]
+    pub(super) fn reservation_count(&self) -> usize {
+        self.reservations.len()
+    }
+
     fn admit(
         &mut self,
         id: u64,

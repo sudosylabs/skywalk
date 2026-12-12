@@ -41,6 +41,7 @@
 pub mod audio;
 pub mod bench;
 pub mod camera;
+pub mod churn;
 pub mod desktop;
 pub mod drops;
 mod engine;
