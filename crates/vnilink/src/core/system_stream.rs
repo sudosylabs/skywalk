@@ -18,6 +18,7 @@ use super::*;
 use crate::system::{
     truncate_detail, HostSessionState, Notice, OperationState, PrivacyLease, PrivacyState,
     ScheduledSystemAction, SystemAction, SystemOperation, SystemOperationRecord, SystemSupport,
+    Visibility,
 };
 use crate::{CloseCause, ServiceInfo, ServiceKind, ServiceLease, ServicePhase};
 use iroh::endpoint::{RecvStream, SendStream};
@@ -414,11 +415,27 @@ impl Core {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// The local UI rendered the notice and cancel control for this operation.
+    /// The local cancel control is no longer reachable. Invalidate every
+    /// outstanding countdown and queued dispatch without waiting on the UI
+    /// thread for the engine's state lock or a native adapter.
+    pub fn withdraw_local_system_notices(&self) {
+        let _engine = self.engine();
+        self.shared.notice_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Confirms a frame synchronously. A queued receipt must instead keep its
+    /// original paint time with [`Core::system_notice_presented_at`].
     pub fn system_notice_presented(&self, id: u64) {
         let _engine = self.engine();
+        self.system_notice_presented_at(id, std::time::Instant::now());
+    }
+
+    /// The local UI rendered the notice and cancel control for this operation.
+    /// Capture `painted_at` on the UI thread before handing off to a worker.
+    pub fn system_notice_presented_at(&self, id: u64, painted_at: std::time::Instant) {
+        let _engine = self.engine();
         let mut state = lock(&self.shared.state);
-        if state.privacy.is_some() {
+        if privacy_blocks_notice(&self.shared, &state) {
             return;
         }
         if let Some(notice) = state
@@ -426,7 +443,11 @@ impl Core {
             .get_mut(&id)
             .and_then(|record| record.notice.as_mut())
         {
-            notice.presented(std::time::Instant::now());
+            notice.presented(
+                painted_at,
+                std::time::Instant::now(),
+                notice_generation(&self.shared),
+            );
         }
     }
 
@@ -694,6 +715,26 @@ enum Started {
     StoodDown(&'static str),
 }
 
+const NOTICE_UNAVAILABLE: &str = "the host cancel control is unavailable";
+
+fn notice_generation(shared: &Shared) -> u64 {
+    shared.notice_generation.load(Ordering::Acquire)
+}
+
+fn requires_notice(shared: &Shared, action: SystemAction) -> bool {
+    action != SystemAction::Lock
+        && shared
+            .require_local_notice
+            .load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Privacy temporarily leaves the state table during a native restore. The
+/// state lock protects this decision against new leases. Never *wait* for
+/// the adapter while holding state, since the adapter also needs that lock.
+fn privacy_blocks_notice(shared: &Shared, state: &State) -> bool {
+    state.privacy.is_some() || shared.privacy_serial.try_lock().is_err()
+}
+
 async fn execute(
     shared: &std::sync::Arc<Shared>,
     admission: Admission,
@@ -701,10 +742,19 @@ async fn execute(
 ) -> Result<Vec<u8>, Error> {
     let scheduled = action != SystemAction::Lock;
     let id = {
+        let required = requires_notice(shared, action);
         let mut state = lock(&shared.state);
         if !state.system_policy.allows(action) {
             let reply = refuse_locked(&mut state, &admission, action, "disabled by host policy");
             return Ok(reply);
+        }
+        if required && privacy_blocks_notice(shared, &state) {
+            return Ok(refuse_locked(
+                &mut state,
+                &admission,
+                action,
+                NOTICE_UNAVAILABLE,
+            ));
         }
         let actions = lock(&shared.system_actions).clone();
         let Some(actions) = actions else {
@@ -755,10 +805,10 @@ async fn execute(
         let now = std::time::Instant::now();
         let notice = scheduled.then(|| Notice {
             deadline: now + *lock(&shared.system_notice),
-            confirm_by: shared
-                .require_local_notice
-                .load(std::sync::atomic::Ordering::Acquire)
-                .then_some(now + Notice::VISIBILITY),
+            visibility: required.then(|| Visibility {
+                generation: notice_generation(shared),
+                until: now + Notice::VISIBILITY,
+            }),
             presented: false,
             run_now: false,
             wake: Arc::new(tokio::sync::Notify::new()),
@@ -802,7 +852,7 @@ async fn execute(
         }
         id
     };
-    let outcome = start(shared, admission, action).await?;
+    let outcome = start(shared, admission, action, None).await?;
     finish(shared, id, action, outcome, false)
 }
 
@@ -826,14 +876,14 @@ async fn run_scheduled(
             if record.operation.state != OperationState::Scheduled {
                 return;
             }
-            if notice.hidden(std::time::Instant::now())
-                || (notice.confirm_by.is_some() && state.privacy.is_some())
+            if notice.hidden(std::time::Instant::now(), notice_generation(&shared))
+                || (notice.visibility.is_some() && privacy_blocks_notice(&shared, &state))
             {
                 drop(state);
                 crate::ignored!(
                     crate::trace::SYSTEM,
                     "an operation already settled needs no change",
-                    cancel(&shared, None, id, "the host cancel control is unavailable")
+                    cancel(&shared, None, id, NOTICE_UNAVAILABLE)
                 );
                 return;
             }
@@ -858,32 +908,36 @@ async fn run_scheduled(
             _ = wake.notified() => {}
         }
     }
-    {
+    let visibility = {
         let mut state = lock(&shared.state);
+        let blocked = privacy_blocks_notice(&shared, &state);
         let Some(record) = state.system_operations.get_mut(&id) else {
             return;
         };
         if record.operation.state != OperationState::Scheduled {
             return;
         }
-        if record
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.hidden(std::time::Instant::now()))
+        let Some(notice) = record.notice.as_ref() else {
+            return;
+        };
+        if notice.hidden(std::time::Instant::now(), notice_generation(&shared))
+            || (notice.visibility.is_some() && blocked)
         {
             drop(state);
             crate::ignored!(
                 crate::trace::SYSTEM,
                 "an operation already settled needs no change",
-                cancel(&shared, None, id, "the host cancel control is unavailable")
+                cancel(&shared, None, id, NOTICE_UNAVAILABLE)
             );
             return;
         }
+        let visible = notice.visibility;
         record.notice = None;
         record.operation.state = OperationState::Admitted;
         record.operation.detail = "admitted".into();
-    }
-    let Ok(outcome) = start(&shared, admission, action).await else {
+        visible
+    };
+    let Ok(outcome) = start(&shared, admission, action, visibility).await else {
         return;
     };
     crate::ignored!(
@@ -916,6 +970,7 @@ async fn start(
     shared: &std::sync::Arc<Shared>,
     admission: Admission,
     action: SystemAction,
+    visibility: Option<Visibility>,
 ) -> Result<Started, Error> {
     // Native calls run on a blocking worker; the serve loop stays responsive
     // to revoke and parent loss while one runs. Authority is rechecked when
@@ -925,6 +980,17 @@ async fn start(
     let gate_shared = std::sync::Arc::clone(shared);
     tokio::task::spawn_blocking(move || {
         let shared = gate_shared;
+        // A scheduled action can sit in the worker queue after its countdown.
+        // Keep a new privacy transition out of the final check and native call.
+        let required = requires_notice(&shared, action);
+        let _idle = if required {
+            match shared.privacy_serial.try_lock() {
+                Ok(guard) => Some(guard),
+                Err(_) => return Started::StoodDown(NOTICE_UNAVAILABLE),
+            }
+        } else {
+            None
+        };
         let gate =
             || -> Result<std::sync::Arc<dyn crate::system::HostSystemActions>, &'static str> {
                 let state = lock(&shared.state);
@@ -974,6 +1040,14 @@ async fn start(
                     || owner.info.generation != admission.generation
                 {
                     return Err("system owner closed");
+                }
+                if required
+                    && (state.privacy.is_some()
+                        || visibility.is_none_or(|visible| {
+                            !visible.current(std::time::Instant::now(), notice_generation(&shared))
+                        }))
+                {
+                    return Err(NOTICE_UNAVAILABLE);
                 }
                 Ok(actions)
             };
@@ -1186,10 +1260,10 @@ fn service_privacy(shared: &Shared, admission: &Admission) -> Vec<u8> {
     // A restore temporarily removes the lease while it waits on the OS. A failed
     // restore puts it back. Report Busy during that interval so a viewer will
     // recheck instead of treating the missing lease as a confirmed release.
-    let Ok(_serial) = shared.privacy_serial.try_lock() else {
-        return vec![1, 4, 0];
-    };
     let state = lock(&shared.state);
+    if shared.privacy_serial.try_lock().is_err() {
+        return vec![1, 4, 0];
+    }
     let observed = match state.privacy.as_ref() {
         Some(lease)
             if lease.connection_id == admission.connection_id
@@ -1306,6 +1380,11 @@ fn set_privacy_inner(
     // input-only enable, and a no-op call must not invent a failure.
     // Asking an unsupported facility to turn on is already refused above.
     let (previous_display, previous_input) = previous.unwrap_or((false, false));
+    if display_private || input_blocked {
+        // Even a brief restriction can hide Cancel between two render passes.
+        // Invalidate before changing native state, including partial enables.
+        shared.notice_generation.fetch_add(1, Ordering::AcqRel);
+    }
     let display_tried = display_private || previous_display;
     let input_tried = input_blocked || previous_input;
     // Independent attempts: a refused display never skips an input
@@ -1753,7 +1832,7 @@ mod review_authority_tests {
             let (entered,ready)=std::sync::mpsc::sync_channel(1);
             let blocker=tokio::task::spawn_blocking(move || { entered.send(()).unwrap(); blocked.recv().unwrap(); });
             ready.recv().unwrap();
-            let mut action=Box::pin(start(&host.shared,admission,SystemAction::Restart));
+            let mut action=Box::pin(start(&host.shared,admission,SystemAction::Restart,None));
             tokio::select! { biased; _=&mut action => panic!("execution unexpectedly completed"), _=tokio::task::yield_now()=>{} }
             host.set_system_policy(crate::SystemPolicy::default()).unwrap();
             release.send(()).unwrap();
@@ -1852,7 +1931,7 @@ mod worker_start_gate_tests {
             ready.recv().unwrap();
             // The start gate runs for a lock at once and for a restart once
             // its notice ends; both stand down the same way.
-            let mut action = Box::pin(start(&core.shared, admission, SystemAction::Restart));
+            let mut action = Box::pin(start(&core.shared, admission, SystemAction::Restart, None));
             tokio::select! { biased; _=&mut action => panic!("execution unexpectedly completed"), _=tokio::task::yield_now()=>{} }
             change();
             release.send(()).unwrap();
@@ -1862,6 +1941,69 @@ mod worker_start_gate_tests {
                 Started::Ran(_) => (OperationState::Executed, "ran".to_owned()),
             }
         })
+    }
+
+    #[test]
+    fn a_restart_worker_needs_a_current_frame_and_no_native_privacy_transition() {
+        let host = loopback_core();
+        let controller = loopback_core();
+        let actions = Arc::new(Actions(std::sync::atomic::AtomicUsize::new(0)));
+        host.set_system_actions(Some(actions.clone())).unwrap();
+        host.set_system_policy(crate::SystemPolicy {
+            allow_restart: true,
+            ..Default::default()
+        })
+        .unwrap();
+        host.require_local_system_notice();
+        let (admission, _system) = admitted_system_owner(&host, &controller);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dispatch = |visibility| {
+            runtime
+                .block_on(start(
+                    &host.shared,
+                    admission,
+                    SystemAction::Restart,
+                    visibility,
+                ))
+                .unwrap()
+        };
+        assert!(matches!(
+            dispatch(None),
+            Started::StoodDown(NOTICE_UNAVAILABLE)
+        ));
+        assert!(matches!(
+            dispatch(Some(Visibility {
+                generation: notice_generation(&host.shared),
+                until: std::time::Instant::now()
+            })),
+            Started::StoodDown(NOTICE_UNAVAILABLE)
+        ));
+        let current = || {
+            Some(Visibility {
+                generation: notice_generation(&host.shared),
+                until: std::time::Instant::now() + Notice::VISIBILITY,
+            })
+        };
+        let queued = current();
+        host.withdraw_local_system_notices();
+        assert!(matches!(
+            dispatch(queued),
+            Started::StoodDown(NOTICE_UNAVAILABLE)
+        ));
+        let restoring = lock(&host.shared.privacy_serial);
+        assert!(matches!(
+            dispatch(current()),
+            Started::StoodDown(NOTICE_UNAVAILABLE)
+        ));
+        drop(restoring);
+        assert_eq!(actions.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(matches!(dispatch(current()), Started::Ran(Ok(()))));
+        assert_eq!(actions.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        host.shutdown();
+        controller.shutdown();
     }
 
     #[test]

@@ -280,12 +280,24 @@ pub(crate) struct SystemOperationRecord {
     pub notice: Option<Notice>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Visibility {
+    pub generation: u64,
+    pub until: std::time::Instant,
+}
+
+impl Visibility {
+    pub fn current(self, now: std::time::Instant, generation: u64) -> bool {
+        self.generation == generation && now < self.until
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Notice {
     pub deadline: std::time::Instant,
     pub run_now: bool,
     /// When a visible host notice must next be confirmed by the window.
-    pub confirm_by: Option<std::time::Instant>,
+    pub visibility: Option<Visibility>,
     pub presented: bool,
     pub wake: std::sync::Arc<tokio::sync::Notify>,
 }
@@ -299,15 +311,36 @@ impl Notice {
     /// renewal cancels the action, even if the UI recovers after the gap.
     pub const VISIBILITY: std::time::Duration = std::time::Duration::from_secs(2);
 
-    pub fn hidden(&self, now: std::time::Instant) -> bool {
-        self.confirm_by
-            .is_some_and(|by| now >= by || (!self.presented && self.wait(now).is_none()))
+    pub fn hidden(&self, now: std::time::Instant, generation: u64) -> bool {
+        self.visibility.is_some_and(|visible| {
+            !visible.current(now, generation) || (!self.presented && self.wait(now).is_none())
+        })
     }
 
-    pub fn presented(&mut self, now: std::time::Instant) {
-        if self.confirm_by.is_some() && !self.hidden(now) {
+    /// A frame earns visibility from when it was painted. Worker congestion
+    /// can delay or reorder frames. It can never extend the visible interval.
+    pub fn presented(
+        &mut self,
+        painted_at: std::time::Instant,
+        received_at: std::time::Instant,
+        generation: u64,
+    ) {
+        let Some(visible) = self.visibility.as_mut() else {
+            return;
+        };
+        if painted_at > received_at
+            || !visible.current(received_at, generation)
+            || self.run_now
+            || received_at >= self.deadline
+        {
+            return;
+        }
+        let Some(until) = painted_at.checked_add(Self::VISIBILITY) else {
+            return;
+        };
+        if until >= visible.until {
             self.presented = true;
-            self.confirm_by = Some(now + Self::VISIBILITY);
+            visible.until = until;
         }
     }
 
@@ -373,7 +406,7 @@ mod tests {
         Notice {
             deadline,
             run_now: false,
-            confirm_by: None,
+            visibility: None,
             presented: false,
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
         }
@@ -383,15 +416,43 @@ mod tests {
     fn a_late_frame_cannot_restore_an_expired_notice() {
         let start = Instant::now();
         let mut countdown = notice(start + Duration::from_secs(30));
-        countdown.confirm_by = Some(start + Notice::VISIBILITY);
-        countdown.presented(start);
-        assert!(!countdown.hidden(start));
+        countdown.visibility = Some(Visibility {
+            generation: 1,
+            until: start + Notice::VISIBILITY,
+        });
+        countdown.presented(start, start, 1);
+        assert!(!countdown.hidden(start, 1));
         let late = start + Notice::VISIBILITY;
-        countdown.presented(late);
-        assert!(countdown.hidden(late));
+        countdown.presented(late, late, 1);
+        assert!(countdown.hidden(late, 1));
         let mut unseen = notice(start);
-        unseen.confirm_by = Some(start + Notice::VISIBILITY);
-        assert!(unseen.hidden(start));
+        unseen.visibility = Some(Visibility {
+            generation: 1,
+            until: start + Notice::VISIBILITY,
+        });
+        assert!(unseen.hidden(start, 1));
+    }
+
+    #[test]
+    fn visibility_starts_at_paint_and_ignores_out_of_order_or_future_frames() {
+        let start = Instant::now();
+        let mut countdown = notice(start + Duration::from_secs(30));
+        countdown.visibility = Some(Visibility {
+            generation: 1,
+            until: start + Notice::VISIBILITY,
+        });
+        let painted = start + Duration::from_millis(100);
+        let received = start + Duration::from_secs(1);
+        countdown.presented(painted, received, 1);
+        countdown.presented(start, received, 1);
+        countdown.presented(received + Duration::from_secs(1), received, 1);
+        let expiry = painted + Notice::VISIBILITY;
+        assert_eq!(countdown.visibility.unwrap().until, expiry);
+        countdown.presented(received, expiry, 1);
+        assert!(
+            countdown.hidden(expiry, 1),
+            "a delayed frame cannot cover a gap"
+        );
     }
 
     #[test]

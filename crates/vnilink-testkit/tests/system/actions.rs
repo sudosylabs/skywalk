@@ -759,6 +759,68 @@ fn system_availability_follows_native_bits_not_adapter_presence() -> TestResult 
 }
 
 #[test]
+fn a_required_local_cancel_control_must_stay_visible_until_dispatch() -> TestResult {
+    let _trace = traced();
+    let fake = Arc::new(FakeSystem::full());
+    let session = SystemSession::open(
+        fake.clone(),
+        Some(SystemPolicy {
+            allow_privacy: true,
+            ..RESTART_AND_SHUTDOWN
+        }),
+    )?;
+    let host = &session.pair.host.core;
+    let system = &session.service;
+    host.require_local_system_notice();
+    host.set_system_action_notice(Duration::from_secs(30));
+
+    system.set_privacy(true, false)?;
+    let refused = system.execute(SystemAction::Restart)?;
+    assert_eq!(
+        refused.state,
+        OperationState::Refused,
+        "the host screen was already blank"
+    );
+    system.set_privacy(false, false)?;
+    let scheduled = system.execute(SystemAction::Restart)?;
+    assert_eq!(scheduled.state, OperationState::Scheduled);
+    host.system_notice_presented(scheduled.id);
+    system.set_privacy(false, true)?;
+    host.system_notice_presented(scheduled.id);
+    wait_for("the host input became blocked", DEFAULT_WAIT, || {
+        (system.operation(scheduled.id).ok()?.state == OperationState::Cancelled).then_some(())
+    });
+    assert_eq!(fake.calls().restarts, 0);
+
+    system.set_privacy(false, false)?;
+    let closing = system.execute(SystemAction::Restart)?;
+    host.system_notice_presented(closing.id);
+    let in_flight = std::time::Instant::now();
+    host.withdraw_local_system_notices();
+    host.system_notice_presented_at(closing.id, in_flight);
+    host.system_notice_presented(closing.id);
+    // The countdown may already have cancelled itself since withdrawal.
+    if let Err(error) = host.run_system_action_now(closing.id) {
+        assert!(matches!(error, Error::InvalidSetting(_)));
+    }
+    wait_for("the window closed before dispatch", DEFAULT_WAIT, || {
+        (system.operation(closing.id).ok()?.state == OperationState::Cancelled).then_some(())
+    });
+    assert_eq!(fake.calls().restarts, 0);
+
+    let visible = system.execute(SystemAction::Restart)?;
+    host.system_notice_presented(visible.id);
+    host.run_system_action_now(visible.id)?;
+    wait_for(
+        "the fake backend sees a confirmed restart",
+        DEFAULT_WAIT,
+        || (system.operation(visible.id).ok()?.state == OperationState::Executed).then_some(()),
+    );
+    assert_eq!(fake.calls().restarts, 1);
+    Ok(())
+}
+
+#[test]
 fn the_workbench_cancels_an_unseen_restart_before_dispatch() -> TestResult {
     let _trace = traced();
     let fake = Arc::new(FakeSystem::full());

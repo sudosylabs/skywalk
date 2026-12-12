@@ -67,6 +67,8 @@ pub struct Workbench {
     _tabs_changed: Subscription,
     _engine: Subscription,
     _pairing: Subscription,
+    _activation: Subscription,
+    _closed: Subscription,
 }
 
 impl Workbench {
@@ -84,13 +86,31 @@ impl Workbench {
         let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
         let engine = cx.observe(&Engine::global(cx), |_, _, cx| cx.notify());
         let pairing = cx.new(|cx| PairingSheet::new(window, cx));
-        let shown = cx.observe(&Pairing::global(cx), |_, _, cx| cx.notify());
+        let shown = cx.observe(&Pairing::global(cx), |_, pairing, cx| {
+            if pairing.read(cx).is_shown() {
+                activity::withdraw(cx);
+            }
+            cx.notify();
+        });
+        let activation = cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() {
+                activity::withdraw(cx);
+            }
+        });
+        let id = window.window_handle().window_id();
+        let closed = cx.on_window_closed(move |cx, closed| {
+            if closed == id {
+                activity::withdraw(cx);
+            }
+        });
         Self {
             tabs,
             titlebar,
             host_activity: cx.focus_handle(),
             pairing,
             _pairing: shown,
+            _activation: activation,
+            _closed: closed,
             titlebar_shown: false,
             focus_titlebar: false,
             _tabs_changed: subscription,

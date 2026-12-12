@@ -9,7 +9,7 @@
 //! latest reading removes a question immediately when its requester leaves.
 
 use crate::{
-    engine::Engine,
+    engine::{Engine, HostProblem},
     language::messages,
     pairing::Pairing,
     theme::{Theme, space, text},
@@ -24,7 +24,15 @@ pub(super) fn present(cx: &App) -> bool {
     let engine = Engine::global(cx).read(cx);
     !engine.activity.notices.is_empty()
         || !engine.activity.requests.is_empty()
-        || engine.action_failed
+        || engine.host_problem.is_some()
+}
+
+/// Closing or covering the window removes the local user's chance to cancel.
+/// Withdraw immediately, including while a frame receipt is still queued.
+pub(super) fn withdraw(cx: &App) {
+    if let Some(core) = Engine::global(cx).read(cx).core() {
+        core.withdraw_local_notices();
+    }
 }
 
 pub(super) fn notices(focus: &FocusHandle, cx: &App) -> Option<AnyElement> {
@@ -93,11 +101,14 @@ pub(super) fn notices(focus: &FocusHandle, cx: &App) -> Option<AnyElement> {
                     canvas(
                         |_, _, _| (),
                         move |bounds, (), window, cx| {
-                            if !window.is_window_active()
-                                || bounds.is_empty()
+                            if !window.is_window_active() {
+                                return;
+                            }
+                            if bounds.is_empty()
                                 || bounds.intersect(&window.content_mask().bounds) != bounds
                                 || Pairing::global(cx).read(cx).is_shown()
                             {
+                                withdraw(cx);
                                 return;
                             }
                             let engine = Engine::global(cx).read(cx);
@@ -149,9 +160,14 @@ pub(super) fn notices(focus: &FocusHandle, cx: &App) -> Option<AnyElement> {
             .into_any_element(),
         );
     }
-    if engine.action_failed {
+    if let Some(problem) = engine.host_problem {
+        let message = match problem {
+            HostProblem::Unconfirmed => words.host_action_failed(),
+            HostProblem::AlreadyStarted => words.host_cancel_too_late(),
+            HostProblem::AlreadyEnded => words.host_action_ended(),
+        };
         rows.push(
-            row(("host-failure", 0), words.host_action_failed())
+            row(("host-failure", 0), message)
                 .child(
                     TextButton::new(
                         "dismiss-host-error",
@@ -160,7 +176,7 @@ pub(super) fn notices(focus: &FocusHandle, cx: &App) -> Option<AnyElement> {
                     )
                     .on_click(|_, _, cx| {
                         Engine::global(cx).update(cx, |engine, cx| {
-                            engine.action_failed = false;
+                            engine.host_problem = None;
                             cx.notify();
                         })
                     }),

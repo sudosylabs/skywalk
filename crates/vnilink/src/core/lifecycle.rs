@@ -342,6 +342,7 @@ impl Core {
             privacy_serial: Mutex::new(()),
             system_notice: Mutex::new(crate::system::SYSTEM_ACTION_NOTICE),
             require_local_notice: std::sync::atomic::AtomicBool::new(false),
+            notice_generation: AtomicU64::new(0),
             hostname: Mutex::new(hostname),
             terminal_sessions: Mutex::new(HashMap::new()),
             clipboard_available: AtomicBool::new(false),

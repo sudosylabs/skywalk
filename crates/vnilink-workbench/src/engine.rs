@@ -122,6 +122,25 @@ pub enum EngineEvent {
 pub use vnilink_app::workbench::{Access, Kept, Relay, RelayToken, Secret};
 use vnilink_app::workbench::{Activity, Reading};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HostProblem {
+    Unconfirmed,
+    AlreadyStarted,
+    AlreadyEnded,
+}
+
+impl HostProblem {
+    fn cancellation(result: Result<vnilink_app::FfiOperationState, FfiError>) -> Option<Self> {
+        use vnilink_app::FfiOperationState as State;
+        match result {
+            Ok(State::Cancelled) => None,
+            Ok(State::Executed | State::Admitted) => Some(Self::AlreadyStarted),
+            Ok(State::Failed | State::Refused) => Some(Self::AlreadyEnded),
+            Ok(State::Scheduled) | Err(_) => Some(Self::Unconfirmed),
+        }
+    }
+}
+
 #[derive(Default)]
 enum AccessWrite {
     #[default]
@@ -309,7 +328,7 @@ enum Status {
 
 pub struct Engine {
     pub(crate) activity: Activity,
-    pub(crate) action_failed: bool,
+    pub(crate) host_problem: Option<HostProblem>,
     read_again: bool,
 
     status: Status,
@@ -401,7 +420,7 @@ impl Engine {
             listing_media: None,
             access_write: AccessWrite::Idle,
             activity: Activity::default(),
-            action_failed: false,
+            host_problem: None,
             read_again: false,
             asked: None,
             applied: None,
@@ -438,7 +457,7 @@ impl Engine {
             listing_media: None,
             access_write: AccessWrite::Idle,
             activity: Activity::default(),
-            action_failed: false,
+            host_problem: None,
             read_again: false,
             asked: None,
             applied: None,
@@ -692,11 +711,27 @@ impl Engine {
         cx: &mut Context<Self>,
         action: impl FnOnce(&VnilinkCore) -> bool + Send + 'static,
     ) {
-        let Some(core) = self.core() else { return };
+        self.host_result(cx, move |core| {
+            (!action(core)).then_some(HostProblem::Unconfirmed)
+        });
+    }
+
+    fn host_result(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&VnilinkCore) -> Option<HostProblem> + Send + 'static,
+    ) {
+        let Some(core) = self.core() else {
+            self.host_problem = Some(HostProblem::Unconfirmed);
+            cx.notify();
+            return;
+        };
         cx.spawn(async move |this, cx| {
-            let success = cx.background_spawn(async move { action(&core) }).await;
+            let problem = cx.background_spawn(async move { action(&core) }).await;
             this.update(cx, |engine, cx| {
-                engine.action_failed |= !success;
+                if problem.is_some() && engine.host_problem != Some(HostProblem::AlreadyStarted) {
+                    engine.host_problem = problem;
+                }
                 engine.refresh(cx);
                 cx.notify();
             })
@@ -721,17 +756,17 @@ impl Engine {
 
     pub fn show_notice(&self, id: u64, cx: &App) {
         if let Some(core) = self.core() {
+            let painted_at = std::time::Instant::now();
             cx.background_spawn(async move {
-                core.notice_presented(id);
+                core.notice_presented(id, painted_at);
             })
             .detach();
         }
     }
 
     pub fn cancel_notice(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.host_action(cx, move |core| {
-            matches!(core.cancel_system_action(id),
-            Ok(operation) if operation.state == vnilink_app::FfiOperationState::Cancelled)
+        self.host_result(cx, move |core| {
+            HostProblem::cancellation(core.cancel_system_action(id).map(|op| op.state))
         });
     }
 
@@ -1077,7 +1112,7 @@ impl Engine {
         }
         self.activity = reading.activity;
         if newly_pending && matches!(self.status, Status::Open(_)) {
-            cx.defer(|cx| crate::app::reopen(cx));
+            cx.defer(crate::app::reopen);
         }
         self.in_use_by = self.activity.peers.first().map(|(_, peer)| {
             devices
@@ -1363,6 +1398,28 @@ mod tests {
     use vnilink_app::domain::{DeviceInfo, DevicePresence, Grants, OperatingSystem};
 
     use super::*;
+
+    #[test]
+    fn a_late_cancel_never_reports_success_or_offers_another_cancel() {
+        use vnilink_app::FfiOperationState as State;
+        for state in [State::Executed, State::Admitted] {
+            assert_eq!(
+                HostProblem::cancellation(Ok(state)),
+                Some(HostProblem::AlreadyStarted)
+            );
+        }
+        for state in [State::Failed, State::Refused] {
+            assert_eq!(
+                HostProblem::cancellation(Ok(state)),
+                Some(HostProblem::AlreadyEnded)
+            );
+        }
+        assert_eq!(HostProblem::cancellation(Ok(State::Cancelled)), None);
+        assert_eq!(
+            HostProblem::cancellation(Err(FfiError::ShutDown)),
+            Some(HostProblem::Unconfirmed)
+        );
+    }
 
     #[test]
     fn stop_fences_every_queued_enable_even_after_a_new_enable() {

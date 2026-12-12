@@ -244,8 +244,12 @@ impl VnilinkCore {
         self.inner.subscribe()
     }
 
-    pub fn notice_presented(&self, id: u64) {
-        self.inner.system_notice_presented(id);
+    pub fn notice_presented(&self, id: u64, painted_at: std::time::Instant) {
+        self.inner.system_notice_presented_at(id, painted_at);
+    }
+
+    pub fn withdraw_local_notices(&self) {
+        self.inner.withdraw_local_system_notices();
     }
 
     pub fn change_access(&self, update: SharingPolicyUpdate) -> Result<(), vnilink::Error> {
