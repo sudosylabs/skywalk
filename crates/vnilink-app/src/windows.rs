@@ -97,6 +97,9 @@ impl VnilinkCore {
                 vnilink::CaptureSharing::Exclusive,
             )
             .map_err(map_error)?;
+        // A previous host may have stopped while the desktop was locked.
+        // This host's successful probe established a usable desktop again.
+        core.report_secure_desktop(false).map_err(map_error)?;
         let stop = Arc::new(AtomicBool::new(false));
         let error = Arc::new(Mutex::new(None));
         let worker = {
@@ -180,6 +183,13 @@ fn serve(core: &Arc<Core>, stop: &Arc<AtomicBool>, error: &Mutex<Option<String>>
         let opened_at = std::time::Instant::now();
         let result = (|| -> Result<(), vnilink_media::PublishError> {
             let capture = vnilink_windows::WindowsCapture::open(&startup)?;
+            // A successful reopen can serve until the viewer leaves. Resume
+            // the suspended input lease here, before that long-running loop.
+            vnilink::ignored!(
+                vnilink::trace::CAPTURE,
+                "a desktop report to a shut-down engine is moot",
+                core.report_secure_desktop(false)
+            );
             // Encoders open on the capture's GPU, where its pictures live.
             let device = capture.device();
             publish_topology(core, &capture);
@@ -209,7 +219,7 @@ fn serve(core: &Arc<Core>, stop: &Arc<AtomicBool>, error: &Mutex<Option<String>>
         })();
         // Viewers learn of a secure desktop as a condition, not an end: the
         // capture opens again once the input desktop is the user's.
-        let secure = secure_desktop(&result, opened_at.elapsed());
+        let secure = secure_desktop(&result);
         if let Some(active) = secure {
             vnilink::ignored!(
                 vnilink::trace::CAPTURE,
@@ -238,17 +248,12 @@ fn serve(core: &Arc<Core>, stop: &Arc<AtomicBool>, error: &Mutex<Option<String>>
     }
 }
 
-/// Whether a capture run says the screen is, or is no longer, on a secure
-/// desktop: its failure names one, and a run that served a second or ended
-/// by itself was on the user's. `None` when it says neither.
-fn secure_desktop(
-    result: &Result<(), vnilink_media::PublishError>,
-    served: Duration,
-) -> Option<bool> {
+/// A failed reopen can take seconds without ever reaching the user's
+/// desktop. Its duration cannot establish that input is safe to resume.
+fn secure_desktop(result: &Result<(), vnilink_media::PublishError>) -> Option<bool> {
     match result {
         Err(vnilink_media::PublishError::Media(vnilink_media::Error::SecureDesktop)) => Some(true),
         Ok(()) => Some(false),
-        Err(_) if served >= Duration::from_secs(1) => Some(false),
         Err(_) => None,
     }
 }
@@ -256,17 +261,15 @@ fn secure_desktop(
 #[cfg(test)]
 mod secure_desktop_tests {
     use super::secure_desktop;
-    use std::time::Duration;
     use vnilink_media::{Error, PublishError};
 
     #[test]
-    fn a_secure_desktop_is_reported_and_cleared_by_a_run_on_the_users() {
+    fn a_failed_reopen_cannot_clear_a_secure_desktop() {
         let secure = Err(PublishError::Media(Error::SecureDesktop));
-        assert_eq!(secure_desktop(&secure, Duration::ZERO), Some(true));
-        assert_eq!(secure_desktop(&Ok(()), Duration::ZERO), Some(false));
+        assert_eq!(secure_desktop(&secure), Some(true));
+        assert_eq!(secure_desktop(&Ok(())), Some(false));
         let other = Err(PublishError::Media(Error::CaptureFailed(5)));
-        assert_eq!(secure_desktop(&other, Duration::from_millis(10)), None);
-        assert_eq!(secure_desktop(&other, Duration::from_secs(2)), Some(false));
+        assert_eq!(secure_desktop(&other), None);
     }
 }
 

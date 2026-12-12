@@ -793,12 +793,44 @@ impl Core {
     }
     /// The platform backend's view of whether the screen is on a desktop
     /// it cannot capture. Every viewer learns it with its next feedback.
+    /// Pause the holder across a secure desktop. Input from either side
+    /// of the transition cannot cross it under a stale epoch.
     pub fn report_secure_desktop(&self, active: bool) -> Result<(), Error> {
         let _engine = self.engine();
-        self.ensure_alive()?;
-        self.shared
+        let mut state = self.alive_state()?;
+        if self
+            .shared
             .secure_desktop
-            .store(active, std::sync::atomic::Ordering::Release);
+            .swap(active, std::sync::atomic::Ordering::AcqRel)
+            == active
+        {
+            return Ok(());
+        }
+        let Some(holder) = state.desktop_control else {
+            return Ok(());
+        };
+        let Ok(desktop) = runtime(&state, holder.id, holder.generation, true) else {
+            return Ok(());
+        };
+        let epoch = desktop.control_state.borrow().1.saturating_add(1);
+        let control = if active {
+            // Retain the reservation while input is paused. Yield, closure
+            // and revocation all clear it under the same state lock.
+            release_desktop_input(&self.shared, &desktop);
+            DesktopControlState::Viewing
+        } else {
+            let peer = parse_endpoint_id(&desktop.info.service.peer_id)?;
+            if control_ready(&self.shared)
+                && state.trust.service_granted(&peer, ServiceKind::Desktop)
+                && state.trust.granted(&peer, crate::session::Grant::Control)
+            {
+                DesktopControlState::Controlling
+            } else {
+                state.desktop_control = None;
+                DesktopControlState::Viewing
+            }
+        };
+        desktop.control_state.send_replace((control, epoch));
         Ok(())
     }
     /// The host opened its encoder again for this viewer's new settings.

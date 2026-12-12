@@ -51,6 +51,89 @@ fn hosted_connection(pair: &Pair) -> u64 {
     pair.host.hosted_id(&pair.controller)
 }
 
+/// A temporary switch to a secure desktop suspends the holder. A withdrawn
+/// OS permission, even during that suspension, ends its right to resume.
+#[test]
+fn a_desktop_switch_and_permission_loss_release_held_input() -> TestResult {
+    use vnilink::{Capability, DesktopControlState};
+    let _trace = traced();
+    let pair = Pair::for_desktop();
+    let host = &pair.host.core;
+    let log = InputLog::install(&pair.host, SCREEN)?;
+    let (_, desktop) = pair.open_desktop()?;
+    let wait = |status| {
+        wait_for("the viewer to see its input lease", DEFAULT_WAIT, || {
+            (desktop.control_state().ok()? == status).then_some(())
+        });
+    };
+    let hold = |count| -> TestResult {
+        desktop.submit_input(InputEvent::key_down(usage::A))?;
+        desktop.submit_input(InputEvent::button_down(PointerButton::Left))?;
+        wait_for("the host to apply both presses", DEFAULT_WAIT, || {
+            (log.events().len() == count).then_some(())
+        });
+        Ok(())
+    };
+    let released = |count| {
+        releases_settled(&pair.host);
+        let events = log.events();
+        assert_eq!(events.len(), count);
+        assert!(events.ends_with(&[
+            InputEvent::button_up(PointerButton::Left),
+            InputEvent::key_up(usage::A),
+        ]));
+    };
+    wait(DesktopControlState::Controlling);
+    hold(2)?;
+    host.report_secure_desktop(true)?;
+    host.report_secure_desktop(true)?;
+    wait(DesktopControlState::Viewing);
+    released(4);
+    assert!(!host.capabilities().keyboard);
+    host.report_secure_desktop(false)?;
+    wait(DesktopControlState::Controlling);
+    hold(6)?;
+    host.report_os_permission(Capability::DesktopControl, true)?;
+    wait(DesktopControlState::Viewing);
+    released(8);
+    host.report_os_permission(Capability::DesktopControl, false)?;
+    desktop.acquire_control()?;
+    wait(DesktopControlState::Controlling);
+    hold(10)?;
+    host.report_secure_desktop(true)?;
+    wait(DesktopControlState::Viewing);
+    released(12);
+    host.report_os_permission(Capability::DesktopControl, true)?;
+    host.report_secure_desktop(false)?;
+    assert!(!host.capabilities().keyboard);
+    assert_eq!(desktop.control_state()?, DesktopControlState::Viewing);
+    desktop.close();
+    Ok(())
+}
+
+/// A slow native key press can span the whole switch. The restored lease
+/// belongs to the same viewer, but the old press still needs lifting.
+#[test]
+fn restoring_control_before_a_native_press_returns_still_lifts_the_key() -> TestResult {
+    let _trace = traced();
+    let pair = Pair::for_desktop();
+    let scripted = Scripted::install(&pair.host, SCREEN, &[(1, Step::Park)])?;
+    let (_, desktop) = pair.open_desktop()?;
+    desktop.submit_input(InputEvent::key_down(usage::A))?;
+    scripted.wait_parked();
+    pair.host.core.report_secure_desktop(true)?;
+    pair.host.core.report_secure_desktop(false)?;
+    scripted.unpark();
+    let lifted = [
+        Typed::Event(InputEvent::key_down(usage::A)),
+        Typed::Event(InputEvent::key_up(usage::A)),
+    ];
+    scripted.wait(&lifted, "a press from before the switch to be lifted");
+    releases_settled(&pair.host);
+    assert_eq!(scripted.seen(), lifted);
+    Ok(())
+}
+
 /// A host with a desktop offers keyboard, pointer and its one monitor; the
 /// keys, pointer moves, button and wheel a viewer sends apply in order,
 /// pointer moves still queued together coalescing to the last, and ending

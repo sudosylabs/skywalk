@@ -244,9 +244,12 @@ pub(super) fn evaluate_capability(
         backend.os_denied |= !os_allows(shared, Capability::DesktopView);
     }
     if capability == Capability::DesktopControl {
-        backend.device_missing |= lock(&shared.capture)
-            .as_ref()
-            .is_some_and(|capture| !capture.input_active);
+        backend.device_missing |= shared
+            .secure_desktop
+            .load(std::sync::atomic::Ordering::Acquire)
+            || lock(&shared.capture)
+                .as_ref()
+                .is_some_and(|capture| !capture.input_active);
     }
     Ok(evaluate(
         capability,

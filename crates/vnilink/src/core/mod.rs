@@ -895,6 +895,7 @@ fn control_ready(shared: &Shared) -> bool {
         .as_ref()
         .is_none_or(|capture| capture.input_active);
     active
+        && !shared.secure_desktop.load(Ordering::Acquire)
         && lock(&shared.desktop_info).is_some()
         && os_allows(shared, crate::Capability::DesktopControl)
 }
