@@ -749,6 +749,7 @@ pub(super) fn status_error(status: u8, message: &str) -> Result<(), Error> {
         status if status == fs::STATUS_DENIED => Err(Error::TransferDenied),
         status if status == fs::STATUS_STALE => Err(Error::StaleSession),
         status if status == fs::STATUS_NO_TRASH => Err(Error::Unsupported(fs::NO_TRASH)),
+        fs::STATUS_NO_EXCLUSIVE_RENAME => Err(Error::ExclusiveRenameUnavailable),
         status if status == fs::STATUS_UNPROVEN => Err(Error::UnprovenEntry),
         _ => Err(Error::InvalidSetting(fs::failure_message(message))),
     }
@@ -778,6 +779,9 @@ fn map_fs_error(id: u32, error: &Error) -> fs::Response {
             fs::Response::coded(id, fs::STATUS_NO_TRASH)
         }
         Error::FileExists => fs::Response::coded(id, fs::STATUS_EXISTS),
+        Error::ExclusiveRenameUnavailable => {
+            fs::Response::coded(id, fs::STATUS_NO_EXCLUSIVE_RENAME)
+        }
         Error::UnprovenEntry => fs::Response::coded(id, fs::STATUS_UNPROVEN),
         Error::TransferDenied => fs::Response::coded(id, fs::STATUS_DENIED),
         Error::StaleSession => fs::Response::coded(id, fs::STATUS_STALE),

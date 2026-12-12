@@ -21,12 +21,12 @@ const HOLD_CHUNK: usize = 1024 * 1024;
 
 /// A `size`-byte file arriving: the bytes written so far and, beside them,
 /// a journal of the chaining value of every segment checked. A segment is
-/// journaled only after its bytes are on disk, so after a crash the
-/// journal never claims bytes the partial lost. A resume continues after
-/// the last journaled segment, keeping the bytes of the next segment that
-/// already arrived: they are read back and hashed again, and the request
-/// names them so the sender sends only the rest. Bytes a crash tore fail
-/// that segment's check, which costs the segment once.
+/// journaled only after its bytes are on disk. A resume checks each saved
+/// segment against its journal and requests the rest from the first bad
+/// segment or after the last good one. The next unjournaled segment is held for
+/// the sender's check. The journal and partial are private staging files:
+/// this detects changed data, but assumes no concurrent writer or coordinated
+/// changes to both files.
 pub(crate) struct Partial {
     file: std::fs::File,
     /// Where journal lines go.
@@ -45,9 +45,18 @@ pub(crate) struct Partial {
 }
 
 impl Partial {
-    /// Opens or creates the partial at `path` and its journal at
-    /// `journal`. Bytes past the segment after the last journaled one are
-    /// dropped.
+    /// Checks the saved prefix in bounded reads before resuming the stream.
+    /// A cancelled read leaves both files for the next attempt.
+    pub(crate) fn resume(
+        path: &std::path::Path,
+        journal: &std::path::Path,
+        size: u64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
+        Self::resume_in(path, journal, size, SEGMENT_LEN, cancelled)
+    }
+
+    #[cfg(test)]
     pub(crate) fn open(
         path: &std::path::Path,
         journal: &std::path::Path,
@@ -56,14 +65,24 @@ impl Partial {
         Self::open_in(path, journal, size, SEGMENT_LEN)
     }
 
-    /// [`Partial::open`] for a file cut into segments of `segment`, which
-    /// tests make small.
+    /// Tests use small segments to cover files of many segments.
+    #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) fn open_in(
         path: &std::path::Path,
         journal: &std::path::Path,
         size: u64,
         segment: u64,
     ) -> Result<Self, Error> {
+        Self::resume_in(path, journal, size, segment, || false)?.ok_or(Error::Malformed)
+    }
+
+    fn resume_in(
+        path: &std::path::Path,
+        journal: &std::path::Path,
+        size: u64,
+        segment: u64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
         let open = |path: &std::path::Path| {
             std::fs::OpenOptions::new()
                 .read(true)
@@ -73,24 +92,46 @@ impl Partial {
                 .open(path)
                 .map_err(failed)
         };
-        let file = open(path)?;
-        let on_disk = file.metadata().map_err(failed)?.len();
-        // A journal exists only once a segment before the last was checked:
-        // a file of one segment never makes one.
-        let values = match std::fs::metadata(journal) {
-            Ok(meta) => meta.len() / VALUE_LEN,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(failed(error)),
-        };
+        let mut file = open(path)?;
+        let mut on_disk = file.metadata().map_err(failed)?.len();
         let mut checked = 0;
         let mut segments = 0;
-        while segments < values && checked < size {
-            let end = checked + segment_len(checked, size, segment);
-            if end > on_disk {
-                break;
+        let mut journal_bytes = 0;
+        match std::fs::File::open(journal) {
+            Ok(mut saved) => {
+                journal_bytes = saved.metadata().map_err(failed)?.len();
+                let mut chunk = vec![0u8; HOLD_CHUNK.min(segment as usize)];
+                // The last segment has no journal entry. The sender must
+                // still confirm it, even when its bytes are all present.
+                while segments < journal_bytes / VALUE_LEN
+                    && segment < size - checked
+                    && segment <= on_disk - checked
+                {
+                    let mut expected = [0; VALUE_LEN as usize];
+                    saved.read_exact(&mut expected).map_err(failed)?;
+                    let mut hasher = SegmentHasher::at(checked);
+                    let mut left = segment;
+                    while left > 0 {
+                        if cancelled() {
+                            return Ok(None);
+                        }
+                        let take = left.min(chunk.len() as u64) as usize;
+                        file.read_exact(&mut chunk[..take]).map_err(failed)?;
+                        hasher.update(&chunk[..take]);
+                        left -= take as u64;
+                    }
+                    if expected != hasher.finalize() {
+                        file.set_len(checked).map_err(failed)?;
+                        on_disk = checked;
+                        file.seek(SeekFrom::Start(checked)).map_err(failed)?;
+                        break;
+                    }
+                    checked += segment;
+                    segments += 1;
+                }
             }
-            checked = end;
-            segments += 1;
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(error)),
         }
         let mut partial = Self {
             file,
@@ -102,10 +143,13 @@ impl Partial {
             written: checked,
             hasher: next_segment(checked, size),
         };
-        partial.truncate(segments, values)?;
+        // Discard torn entries too, so the next append stays aligned.
+        if journal_bytes != segments * VALUE_LEN {
+            partial.cut_journal(segments * VALUE_LEN)?;
+        }
         let unchecked = on_disk.saturating_sub(checked);
         partial.hold(unchecked.min(partial.segment_left()), on_disk)?;
-        Ok(partial)
+        Ok(Some(partial))
     }
 
     /// Takes the first `bytes` past the checked segments back into the
@@ -194,22 +238,6 @@ impl Partial {
             .map_err(failed)?;
         self.written = self.checked;
         self.hasher = next_segment(self.checked, self.size);
-        Ok(())
-    }
-
-    /// Cuts the journal to its first `segments` values and positions the
-    /// partial after the checked segments; the bytes past them stay until
-    /// [`Self::hold`] keeps or cuts them.
-    fn truncate(&mut self, segments: u64, values: u64) -> Result<(), Error> {
-        if self.checked > 0 {
-            self.file
-                .seek(SeekFrom::Start(self.checked))
-                .map_err(failed)?;
-        }
-        // Values past the checked segments claim bytes the file lacks.
-        if values > segments {
-            self.cut_journal(segments * VALUE_LEN)?;
-        }
         Ok(())
     }
 }
@@ -388,6 +416,51 @@ mod tests {
         land_segment(&mut partial, &whole);
         drop(partial);
         assert_eq!(std::fs::read(scratch.0.join("data")).unwrap(), whole);
+    }
+
+    #[test]
+    fn a_changed_journaled_segment_is_fetched_again_from_its_boundary() {
+        let scratch = Scratch::new("changed");
+        let whole = vec![5u8; 3 * SEGMENT_LEN as usize + 11];
+        let size = whole.len() as u64;
+        let mut partial = scratch.open(size);
+        for _ in 0..3 {
+            land_segment(&mut partial, &whole);
+        }
+        drop(partial);
+        let path = scratch.0.join("data");
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(SEGMENT_LEN + 10)).unwrap();
+        file.write_all(&[0]).unwrap();
+        drop(file);
+
+        let journal = scratch.0.join("journal");
+        let mut partial = scratch.open(size);
+        assert_eq!((partial.checked(), partial.held()), (SEGMENT_LEN, 0));
+        assert_eq!(std::fs::metadata(journal).unwrap().len(), VALUE_LEN);
+        while partial.checked() < size {
+            land_segment(&mut partial, &whole);
+        }
+        drop(partial);
+        assert_eq!(std::fs::read(path).unwrap(), whole);
+    }
+
+    #[test]
+    fn cancelling_saved_segment_verification_leaves_the_prefix_reusable() {
+        let scratch = Scratch::new("cancelled");
+        let whole = vec![6u8; 2 * SEGMENT_LEN as usize];
+        let size = whole.len() as u64;
+        land_segment(&mut scratch.open(size), &whole);
+        let partial = Partial::resume_in(
+            &scratch.0.join("data"),
+            &scratch.0.join("journal"),
+            size,
+            SEGMENT_LEN,
+            || true,
+        )
+        .unwrap();
+        assert!(partial.is_none());
+        assert_eq!(scratch.open(size).checked(), SEGMENT_LEN);
     }
 
     #[test]

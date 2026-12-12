@@ -37,9 +37,8 @@
 //! - deleting or trashing a folder, or any change that arrives without a
 //!   fingerprint, is refused as [`Error::UnprovenEntry`](crate::Error),
 //!   since no fingerprint covers what a folder holds;
-//! - on a macOS volume whose driver refuses an exclusive rename, a rename
-//!   checks the new name is free and then takes it, so a file made under
-//!   that name in the same instant is replaced.
+//! - a volume without exclusive rename refuses renames and any deletion
+//!   that needs to move the file aside under a private name.
 //!
 //! Elsewhere a change without a token is allowed: the token guards against a
 //! stale listing, not against the peer.
@@ -70,7 +69,8 @@ pub use wire::RevisionGate;
 pub(crate) use wire::{
     decode_list_body, decode_places_body, decode_request, decode_response, encode_list_body,
     encode_places_body, encode_request, encode_response, Request, Response, STATUS_DENIED,
-    STATUS_ERROR, STATUS_EXISTS, STATUS_NO_TRASH, STATUS_STALE, STATUS_UNPROVEN,
+    STATUS_ERROR, STATUS_EXISTS, STATUS_NO_EXCLUSIVE_RENAME, STATUS_NO_TRASH, STATUS_STALE,
+    STATUS_UNPROVEN,
 };
 
 pub use entry::{EntryKind, EntryToken, FsEntry, TokenKind};

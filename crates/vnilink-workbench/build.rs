@@ -37,6 +37,7 @@ fn main() {
 
 /// Generates typed accessors and embeds the catalogs in the workbench executable.
 fn build_messages() {
+    println!("cargo:rerun-if-changed=locales");
     use fluent_typed::{BuildOptions, FtlOutputOptions, LintLevel};
 
     let out = std::env::var("OUT_DIR").expect("Cargo provides the build output directory");

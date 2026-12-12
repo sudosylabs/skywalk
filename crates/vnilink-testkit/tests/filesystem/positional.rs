@@ -66,12 +66,18 @@ fn positional_volumes_change_files_by_fingerprint_and_never_delete_folders() -> 
         let a = token_of(core, root, &path, "a.txt");
         assert_eq!(a.kind, TokenKind::Fingerprint, "{fs:?} lists fingerprints");
 
-        core.rename_entry(root, &path, "a.txt", Some(a), "renamed.txt")?;
-        assert_eq!(
-            read(&folder.join("renamed.txt")),
-            b"a.txt",
-            "{fs:?}: a file whose fingerprint matches is renamed"
-        );
+        let exclusive = match core.rename_entry(root, &path, "a.txt", Some(a), "renamed.txt") {
+            Ok(()) => {
+                assert_eq!(read(&folder.join("renamed.txt")), b"a.txt");
+                true
+            }
+            Err(Error::ExclusiveRenameUnavailable) => {
+                assert_eq!(read(&folder.join("a.txt")), b"a.txt");
+                assert!(!folder.join("renamed.txt").exists());
+                false
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         let b = token_of(core, root, &path, "b.txt");
         replace(&folder.join("b.txt"), b"another b, longer")?;
@@ -91,11 +97,14 @@ fn positional_volumes_change_files_by_fingerprint_and_never_delete_folders() -> 
             "{fs:?}: the replacement stays"
         );
         let b = token_of(core, root, &path, "b.txt");
-        core.delete_entry(root, &path, "b.txt", Some(b))?;
-        assert!(
-            !folder.join("b.txt").exists(),
-            "{fs:?}: a file whose fingerprint matches is deleted"
-        );
+        let deletion = core.delete_entry(root, &path, "b.txt", Some(b));
+        if exclusive {
+            deletion?;
+            assert!(!folder.join("b.txt").exists());
+        } else {
+            assert!(matches!(deletion, Err(Error::ExclusiveRenameUnavailable)));
+            assert_eq!(read(&folder.join("b.txt")), b"another b, longer");
+        }
 
         assert!(
             core.rename_entry(root, &path, "c.txt", None, "unlisted.txt")
@@ -150,11 +159,15 @@ fn positional_volumes_change_files_by_fingerprint_and_never_delete_folders() -> 
 
         // A folder is renamed by its fingerprint, as a file is.
         let album = token_of(core, root, &path, "album");
-        core.rename_entry(root, &path, "album", Some(album), "photos")?;
-        assert!(
-            folder.join("photos").is_dir(),
-            "{fs:?}: a folder whose fingerprint matches is renamed"
-        );
+        let rename = core.rename_entry(root, &path, "album", Some(album), "photos");
+        if exclusive {
+            rename?;
+            assert!(folder.join("photos").is_dir());
+        } else {
+            assert!(matches!(rename, Err(Error::ExclusiveRenameUnavailable)));
+            assert!(folder.join("album").is_dir());
+            assert!(!folder.join("photos").exists());
+        }
 
         // A token of the other kind, a weak one, or none proves nothing.
         let g = token_of(core, root, &path, "g.txt");

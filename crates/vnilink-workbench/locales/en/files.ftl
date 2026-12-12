@@ -112,6 +112,8 @@ files-delete-folder-detail = Folders are deleted with everything in them. This c
 files-delete = Delete
 files-cancel = Cancel
 files-delete-failed = “{ $name }” couldn’t be deleted.
+files-exclusive-rename-unavailable = This drive can’t change “{ $name }” safely. Use the file manager on that computer.
+files-rename-stale = “{ $name }” changed while you were renaming it. Check the folder and try again.
 files-unproven = This drive can’t confirm “{ $name }” is still the item listed. Look again and retry.
 files-unproven-folder-finder = “{ $name }” can’t be { $action ->
     [rename] renamed

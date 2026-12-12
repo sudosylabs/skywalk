@@ -383,7 +383,9 @@ pub(super) async fn fetch_file(
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     via: &mut Option<usize>,
 ) -> Result<Received, Error> {
-    let mut partial = Partial::open(partial, journal, size)?;
+    let Some(mut partial) = Partial::resume(partial, journal, size, || *cancel.borrow())? else {
+        return Ok(Received::Cancelled);
+    };
     let from = partial.written();
     let mut mismatches = 0;
     loop {

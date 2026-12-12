@@ -206,23 +206,14 @@ fn volume_ids_of(_st: &libc::statfs, _dir: BorrowedFd) -> crate::VolumeIds {
     crate::VolumeIds::Stable
 }
 
-/// Whether a RENAME_EXCL the volume refused may be done as check, then
-/// rename: only `ENOTSUP` on a volume whose ids are positions (FSKit's
-/// msdos and exfat). Elsewhere (smbfs, nfs, webdav, macFUSE) no-replace
-/// stays refused rather than weakened.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn excl_fallback(errno: Option<i32>, ids: io::Result<crate::VolumeIds>) -> bool {
-    errno == Some(libc::ENOTSUP) && matches!(ids, Ok(crate::VolumeIds::Positional { .. }))
-}
-
-/// A name is free only when stating it finds nothing; any other failure
-/// is no answer and refuses.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn name_free(stated: io::Result<EntryStat>) -> io::Result<()> {
-    match stated {
-        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+/// A volume without exclusive rename cannot safely move the source. Never
+/// follow the failed operation with an unconditional rename.
+#[cfg(any(test, target_os = "macos"))]
+fn exclusive_error(error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        io::Error::new(io::ErrorKind::Unsupported, error)
+    } else {
+        error
     }
 }
 
@@ -621,27 +612,7 @@ pub fn rename_at_noreplace(dir: BorrowedFd, old: &str, new: &str) -> io::Result<
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        if !excl_fallback(error.raw_os_error(), volume_ids(dir)) {
-            return Err(error);
-        }
-        // FSKit's msdos and exfat refuse RENAME_EXCL. There the name is
-        // checked free and then taken: a file made under it in between is
-        // replaced. Nothing narrower exists on those volumes.
-        name_free(stat_at(dir, new))?;
-        // SAFETY: `renameat` takes borrowed dir fds plus borrowed names.
-        let r = unsafe {
-            libc::renameat(
-                dir.as_raw_fd(),
-                old_c.as_ptr(),
-                dir.as_raw_fd(),
-                new_c.as_ptr(),
-            )
-        };
-        if r == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        Err(exclusive_error(error))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -1440,40 +1411,17 @@ mod volume_tests {
     }
 
     #[test]
-    fn no_replace_is_weakened_only_on_a_positional_volume_that_refuses_it() {
-        assert!(excl_fallback(Some(libc::ENOTSUP), Ok(VolumeIds::EXFAT)));
-        assert!(!excl_fallback(Some(libc::ENOTSUP), Ok(VolumeIds::Stable)));
-        assert!(!excl_fallback(
-            Some(libc::ENOTSUP),
-            Err(io::Error::from(io::ErrorKind::PermissionDenied))
-        ));
-        assert!(!excl_fallback(Some(libc::EEXIST), Ok(VolumeIds::FAT)));
-    }
-
-    #[test]
-    fn a_name_is_free_only_when_nothing_is_found() {
-        assert!(name_free(Err(io::Error::from(io::ErrorKind::NotFound))).is_ok());
-        assert_eq!(
-            name_free(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        let stated = EntryStat {
-            is_symlink: false,
-            is_dir: false,
-            is_file: true,
-            size: 0,
-            mtime_ms: 0,
-            dev: 0,
-            ino: 0,
-            born: None,
-            attributes: 0,
-        };
-        assert_eq!(
-            name_free(Ok(stated)).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
+    fn exclusive_rename_refuses_unsupported_volumes_and_preserves_collisions() {
+        for (code, kind) in [
+            (libc::ENOTSUP, io::ErrorKind::Unsupported),
+            (libc::EEXIST, io::ErrorKind::AlreadyExists),
+            (libc::EACCES, io::ErrorKind::PermissionDenied),
+        ] {
+            assert_eq!(
+                exclusive_error(io::Error::from_raw_os_error(code)).kind(),
+                kind
+            );
+        }
     }
 
     #[test]

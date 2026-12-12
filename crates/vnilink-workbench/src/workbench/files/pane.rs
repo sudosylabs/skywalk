@@ -306,7 +306,7 @@ impl FilesTab {
             .pane(side)
             .renaming
             .as_ref()
-            .is_some_and(|renaming| renaming.name == entry.name)
+            .is_some_and(|renaming| renaming.entry.name == entry.name)
         {
             return;
         }
@@ -801,7 +801,7 @@ impl FilesTab {
         let renaming = pane
             .renaming
             .as_ref()
-            .filter(|renaming| renaming.name == name)
+            .filter(|renaming| renaming.entry.name == name)
             .map(|renaming| renaming.field.clone());
         let at_cursor = pane.cursor.as_ref() == Some(&name);
         let mut element = div()
@@ -1431,7 +1431,7 @@ mod tests {
         tab.read_with(cx, |tab, cx| {
             tab.pane(Side::Here).renaming.as_ref().map(|renaming| {
                 let text = renaming.field.read(cx).text(cx);
-                (renaming.name.to_string(), text.to_string())
+                (renaming.entry.name.to_string(), text.to_string())
             })
         })
     }
@@ -1494,6 +1494,32 @@ mod tests {
         assert_eq!(
             problem(&tab, cx).as_deref(),
             Some("There’s already an item named “\u{2068}cut-v4.xml\u{2069}” here.")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn renaming_refuses_a_replacement_with_the_same_name(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::FromSystem, cx);
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.start_rename(Side::Here, "readme.txt".into(), window, cx);
+                let pane = tab.pane_mut(Side::Here);
+                let mut listing = pane.listing().unwrap().clone();
+                let entry = listing
+                    .entries
+                    .iter_mut()
+                    .find(|entry| entry.name.as_ref() == "readme.txt")
+                    .unwrap();
+                entry.token.ino = Some(entry.token.ino.unwrap_or_default().wrapping_add(1));
+                pane.listed(listing);
+            })
+        });
+        cx.simulate_input("new");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(renaming(&tab, cx), None);
+        assert!(
+            problem(&tab, cx).is_some_and(|text| text.contains("changed while you were renaming"))
         );
     }
 

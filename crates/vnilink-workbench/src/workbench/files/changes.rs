@@ -40,7 +40,8 @@ use crate::{
 
 /// An item whose row is a field for its new name.
 pub struct Renaming {
-    pub(super) name: SharedString,
+    pub(super) entry: Entry,
+    folder: Location,
     pub(super) field: Entity<TextField>,
     _committed: Subscription,
 }
@@ -189,9 +190,10 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.entry(side, &name).is_none() {
+        let (Some(entry), Some(folder)) = (self.entry(side, &name), self.pane(side).at.clone())
+        else {
             return;
-        }
+        };
         let label = crate::language::messages(cx).files_rename_label(name.as_ref());
         let field = cx.new(|cx| {
             let mut field = TextField::new(label, window, cx).with_width(gpui_kit::px(260.));
@@ -214,7 +216,8 @@ impl FilesTab {
         pane.cursor = Some(name.clone());
         pane.problem = None;
         pane.renaming = Some(Renaming {
-            name,
+            entry,
+            folder,
             field,
             _committed: committed,
         });
@@ -245,10 +248,16 @@ impl FilesTab {
         }
         cx.notify();
         let to = renaming.field.read(cx).text(cx).trim().to_owned();
-        let Some(entry) = self.entry(side, &renaming.name) else {
+        let entry = renaming.entry;
+        let at = renaming.folder;
+        if to == entry.name.as_ref() || self.pane(side).at.as_ref() != Some(&at) {
             return;
-        };
-        if to == entry.name.as_ref() {
+        }
+        // A folder watch can replace this row while the field keeps focus.
+        // Hand the original token to the engine even if the row still matches.
+        if self.entry(side, &entry.name).as_ref() != Some(&entry) {
+            let problem = crate::language::messages(cx).files_rename_stale(entry.name.as_ref());
+            self.pane_mut(side).problem = Some(pane::Problem::Stale(problem.into()));
             return;
         }
         let words = crate::language::messages(cx);
@@ -267,16 +276,19 @@ impl FilesTab {
             self.pane_mut(side).problem = Some(pane::Problem::Text(refused.into()));
             return;
         }
-        let (Some(disk), Some(at)) = (self.disk(side, cx), self.pane(side).at.clone()) else {
+        let Some(disk) = self.disk(side, cx) else {
             return;
         };
         let renamed = {
-            let (entry, to) = (entry.clone(), to.clone());
+            let (entry, to, at) = (entry.clone(), to.clone(), at.clone());
             cx.background_spawn(async move { disk.rename(&at, &entry, &to) })
         };
         cx.spawn(async move |this, cx| {
             let renamed = renamed.await;
             this.update(cx, |this, cx| {
+                if this.pane(side).at.as_ref() != Some(&at) {
+                    return;
+                }
                 match renamed {
                     Ok(()) => {
                         let to = SharedString::from(to);
@@ -487,6 +499,9 @@ impl FilesTab {
         let words = crate::language::messages(cx);
         let (name, action) = (entry.name.as_ref(), change.key());
         let text = match (error, entry.is_folder(), side) {
+            (FfiError::ExclusiveRenameUnavailable, _, _) => {
+                words.files_exclusive_rename_unavailable(name)
+            }
             (FfiError::UnprovenEntry, true, Side::There) => {
                 words.files_unproven_folder_remote(name, action, self.device.name.as_ref())
             }

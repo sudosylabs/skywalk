@@ -125,12 +125,10 @@ fn stage_anchored(
             still_listed(expected, super::entry::token_of(name, stated, ids), true).is_ok()
         })
         .map(|()| DeleteWork::Removed)
-        .map_err(|error| {
-            Error::InvalidSetting(if error.kind() == std::io::ErrorKind::InvalidData {
-                STALE_ENTRY
-            } else {
-                DELETE_FAILED
-            })
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::InvalidData => Error::InvalidSetting(STALE_ENTRY),
+            std::io::ErrorKind::Unsupported => Error::ExclusiveRenameUnavailable,
+            _ => Error::InvalidSetting(DELETE_FAILED),
         });
     }
     // Moved aside only while it is still the object just stated; where ids

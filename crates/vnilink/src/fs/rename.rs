@@ -67,6 +67,14 @@ pub(crate) fn still_listed(
     }
 }
 
+fn rename_error(error: std::io::Error) -> Error {
+    match error.kind() {
+        std::io::ErrorKind::AlreadyExists => Error::FileExists,
+        std::io::ErrorKind::Unsupported => Error::ExclusiveRenameUnavailable,
+        _ => Error::InvalidSetting(RENAME_FAILED),
+    }
+}
+
 pub(crate) fn rename_entry(
     roots: &RootSet,
     id: u64,
@@ -101,16 +109,8 @@ pub(crate) fn rename_entry(
         {
             return rename_case_only_anchored(&dir, name, new_name);
         }
-        match vnilink_rename::anchored::rename_at_noreplace(dir.as_dir(), name, new_name) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(Error::FileExists)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Err(Error::InvalidSetting(RENAME_FAILED))
-            }
-            Err(_) => Err(Error::InvalidSetting(RENAME_FAILED)),
-        }
+        vnilink_rename::anchored::rename_at_noreplace(dir.as_dir(), name, new_name)
+            .map_err(rename_error)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -139,16 +139,7 @@ pub(crate) fn rename_entry(
             return rename_case_only(&source, &dest);
         }
 
-        match vnilink_rename::rename_noreplace(&source, &dest) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(Error::FileExists)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Err(Error::InvalidSetting(RENAME_FAILED))
-            }
-            Err(_) => Err(Error::InvalidSetting(RENAME_FAILED)),
-        }
+        vnilink_rename::rename_noreplace(&source, &dest).map_err(rename_error)
     }
 }
 
@@ -217,10 +208,10 @@ fn rename_case_only_anchored(
             continue;
         }
         vnilink_rename::anchored::rename_at_noreplace(dir.as_dir(), source, &temp)
-            .map_err(|_| Error::InvalidSetting(RENAME_FAILED))?;
+            .map_err(rename_error)?;
         match vnilink_rename::anchored::rename_at_noreplace(dir.as_dir(), &temp, dest) {
             Ok(()) => return Ok(()),
-            Err(_) => {
+            Err(failure) => {
                 if let Err(error) =
                     vnilink_rename::anchored::rename_at_noreplace(dir.as_dir(), &temp, source)
                 {
@@ -230,7 +221,7 @@ fn rename_case_only_anchored(
                         "a rename failed and so did moving it back: the entry keeps a temporary name until it is swept"
                     );
                 }
-                return Err(Error::InvalidSetting(RENAME_FAILED));
+                return Err(rename_error(failure));
             }
         }
     }

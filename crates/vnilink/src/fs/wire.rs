@@ -47,6 +47,7 @@ pub(crate) const STATUS_ERROR: u8 = 4;
 pub(crate) const STATUS_NO_TRASH: u8 = 5;
 /// The drive cannot prove the change acts on the listed entry.
 pub(crate) const STATUS_UNPROVEN: u8 = 6;
+pub(crate) const STATUS_NO_EXCLUSIVE_RENAME: u8 = 7;
 
 /// A decoded request. Response payloads are rendered by the transport into
 /// [`Response`]; only the status line is decoded here.

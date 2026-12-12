@@ -51,6 +51,9 @@ pub enum Error {
     /// listing gave.
     #[error("the drive cannot prove the entry is the one listed")]
     UnprovenEntry,
+    /// This volume cannot rename an entry without risking replacement.
+    #[error("the drive does not support exclusive rename")]
+    ExclusiveRenameUnavailable,
     #[error("there is no active session")]
     NoSession,
     #[error("the input belongs to an old session")]
@@ -149,6 +152,7 @@ impl Error {
             Self::TransferDenied => "transfer denied",
             Self::Disk(_) => "disk",
             Self::FileExists => "file exists",
+            Self::ExclusiveRenameUnavailable => "exclusive rename unavailable",
             Self::UnprovenEntry => "unproven entry",
             Self::NoSession => "no session",
             Self::StaleSession => "stale session",
