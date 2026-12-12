@@ -5,6 +5,9 @@ version = 2
 # Each ignore names a crate that no release of the dependency pinning it has
 # left behind yet. Drop an entry when the pinning crate moves on.
 ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono has no patched version. Remove when iroh-relay leaves tokio-rustls-acme or that dependency moves to time or jiff" },
+    { id = "RUSTSEC-2024-0384", reason = "instant has no patched version. Remove when gpui-base replaces its time source" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser has no patched version. Remove once the GPUI fontdb and text-rendering chains migrate" },
     { id = "RUSTSEC-2024-0436", reason = "paste is a proc-macro of netlink-packet-core, reached through iroh's netwatch and netdev; it only expands macros at build time and has no maintained successor in that tree" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant 4.2 comes from secret-service 4.0 (keyring's Linux Secret Service backend) and 5.x from zbus 5.19, which ashpd 0.13 pins; both stay until those crates move to a maintained successor" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in with zbus, pinned by ashpd and secret-service as for RUSTSEC-2026-0370" },

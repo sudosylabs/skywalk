@@ -218,3 +218,21 @@ copyright and license notices and only contribute material you have the right
 to submit under the destination's license. Identify the source and license of
 copied or adapted material; the [Code of Conduct](CODE_OF_CONDUCT.md) has its
 own stated license.
+
+### Reviewing dependencies
+
+The supply-chain workflow checks both lockfiles against the same RustSec
+snapshot. Its job log records the tool versions, database revision and each
+package's declared license or license file. Review new and changed declarations,
+including packages marked `REVIEW`, against the distribution terms. Resolve
+missing metadata from the upstream source before shipping. The workspace
+`cargo deny` gate covers advisories, bans and sources. It makes no license
+compatibility determination. Keep each advisory exception scoped to its ID,
+with the reason and a condition for removal.
+
+For native code and vendored changes, review the upstream revision, local
+patches, applicable notices and the exact source included for relinking.
+The tidy tests check Rust file notices. The bundle jobs check shipped notices,
+application identity, the pre-signing checksum and a separate rebuild from
+the source included with each channel. Review the license files themselves
+when a dependency, icon or codec changes.

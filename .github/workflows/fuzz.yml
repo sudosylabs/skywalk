@@ -25,8 +25,8 @@ jobs:
           grep -v '^#' build/packages/debian.txt | xargs sudo apt-get install -y --no-install-recommends
       - name: Install nightly Rust and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal
-          cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+          rustup toolchain install nightly-2026-12-01 --profile minimal
+          cargo +nightly-2026-12-01 install cargo-fuzz --version 0.13.2 --locked
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: fuzz
@@ -35,8 +35,8 @@ jobs:
       - name: Run every target
         working-directory: crates/vnilink/fuzz
         run: |
-          for target in $(cargo +nightly fuzz list); do
-            cargo +nightly fuzz run "$target" -- -max_total_time=60
+          for target in $(cargo +nightly-2026-12-01 fuzz list); do
+            cargo +nightly-2026-12-01 fuzz run "$target" -- -max_total_time=60
           done
       - name: Upload crashing inputs
         if: failure()

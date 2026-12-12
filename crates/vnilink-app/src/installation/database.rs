@@ -111,6 +111,8 @@ impl InstallationDatabase {
             return Err(abandon_uncommitted(&conn));
         }
         #[cfg(test)]
+        let mut conn = conn;
+        #[cfg(test)]
         if take_schema_fault(SchemaFault::Commit) {
             // `true` asks SQLite to turn this COMMIT into a rollback.
             drop(conn.commit_hook(Some(|| true)));
@@ -384,7 +386,7 @@ impl InstallationDatabase {
         }
     }
 
-    fn clear_commit_hook(&self) {
+    fn clear_commit_hook(&mut self) {
         #[cfg(test)]
         {
             drop(self.conn.commit_hook(None::<fn() -> bool>));
@@ -685,7 +687,7 @@ fn is_busy(error: &rusqlite::Error) -> bool {
 
 fn sqlite_code(error: &rusqlite::Error) -> i32 {
     match error {
-        rusqlite::Error::SqliteFailure(code, _) => code.extended_code,
+        rusqlite::Error::SqliteFailure(code, _) => code.extended_code.get(),
         _ => 0,
     }
 }
