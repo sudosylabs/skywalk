@@ -92,6 +92,21 @@ impl MenuItem {
     pub fn into_entry(self) -> MenuEntry {
         MenuEntry::Item(self)
     }
+
+    /// The entry as a person reads it: its label, and `✓` after a checked choice.
+    #[cfg(test)]
+    pub fn seen(&self) -> String {
+        match self.checked {
+            Some(true) => format!("{} ✓", self.label),
+            _ => self.label.to_string(),
+        }
+    }
+
+    /// Chooses the entry, as a click does.
+    #[cfg(test)]
+    pub fn choose(&self, window: &mut Window, cx: &mut App) {
+        (self.run)(window, cx);
+    }
 }
 
 /// What the button shows.

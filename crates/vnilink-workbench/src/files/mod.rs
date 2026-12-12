@@ -121,6 +121,14 @@ impl Location {
         parts
     }
 
+    /// Whether this is `folder` or a folder inside it.
+    pub fn is_within(&self, folder: &Location) -> bool {
+        self.root == folder.root
+            && (folder.path.is_empty()
+                || self.path == folder.path
+                || self.path.starts_with(&format!("{}/", folder.path)))
+    }
+
     /// Its own name; `None` for a root.
     pub fn name(&self) -> Option<&str> {
         self.path.rsplit('/').next().filter(|name| !name.is_empty())
@@ -247,13 +255,12 @@ impl Places {
             .or_else(|| self.roots.first().map(|(id, _)| Location::root(*id)))
     }
 
-    /// The name a root is shown by: a drive's own, nothing for `/`.
-    pub fn root_name(&self, root: u64) -> Option<SharedString> {
+    /// The name a root is shown by: `/`, or a drive's own such as `C:`.
+    pub fn root_label(&self, root: u64) -> Option<SharedString> {
         self.roots
             .iter()
             .find(|(id, _)| *id == root)
             .map(|(_, name)| name.clone())
-            .filter(|name| name.as_ref() != "/")
     }
 }
 
@@ -1004,6 +1011,16 @@ mod tests {
             ["Users=Users", "ada=Users/ada", "Renders=Users/ada/Renders"]
         );
         assert_eq!(at.parent().map(|at| at.path), Some("Users/ada".to_owned()));
+        let home = Location::root(7).child("Users").child("ada");
+        assert!(at.is_within(&home) && home.is_within(&home));
+        assert!(at.is_within(&Location::root(7)));
+        assert!(
+            !Location::root(7)
+                .child("Users")
+                .child("adam")
+                .is_within(&home)
+        );
+        assert!(!at.is_within(&Location::root(8)));
         assert_eq!(
             Location::root(7).child("a").parent(),
             Some(Location::root(7))

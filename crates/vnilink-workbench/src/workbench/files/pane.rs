@@ -34,9 +34,75 @@ use crate::{
     files::{Entry, Listing, Location, Phase, Removal, Side, entry_size, item_count, modified},
     icons::Icon,
     theme::{Theme, inset_ring, size, space, text},
-    ui::{ButtonKind, IconButton, StatusCard, TextButton, TextField},
+    ui::{
+        ButtonKind, IconButton, Menu, MenuEntry, MenuItem, StatusCard, TextButton, TextField,
+        Trigger,
+    },
 };
 
+/// The path a pane shows for `at`, each part with where it goes: the drive (or `/`), then
+/// the last few folders, the ones between folded into one `…` that opens the last of them.
+fn crumbs(
+    at: &Location,
+    places: Option<&crate::files::Places>,
+    computer: &SharedString,
+) -> Vec<(SharedString, Location)> {
+    let root = places
+        .and_then(|places| places.root_label(at.root))
+        .unwrap_or_else(|| computer.clone());
+    let mut crumbs = vec![(root, Location::root(at.root))];
+    let parts = at.parts();
+    let hidden = parts.len().saturating_sub(SHOWN_FOLDERS);
+    if hidden > 0 {
+        crumbs.push(("…".into(), parts[hidden - 1].1.clone()));
+    }
+    crumbs.extend(
+        parts
+            .into_iter()
+            .skip(hidden)
+            .map(|(name, at)| (name.into(), at)),
+    );
+    crumbs
+}
+
+/// The places a pane's menu goes to: home, then each drive, the current one checked.
+fn place_entries(tab: &gpui_kit::WeakEntity<FilesTab>, side: Side, cx: &App) -> Vec<MenuEntry> {
+    let Some(tab_entity) = tab.upgrade() else {
+        return Vec::new();
+    };
+    let pane = tab_entity.read(cx).pane(side);
+    let Some(places) = pane.places.clone() else {
+        return Vec::new();
+    };
+    let at = pane.at.clone();
+    let words = crate::language::messages(cx);
+    let go = |name: SharedString, to: Location, checked: bool| {
+        let tab = tab.clone();
+        MenuItem::new(name, move |_, cx| {
+            tab.update(cx, |tab, cx| tab.go(side, to.clone(), true, cx))
+                .ok();
+        })
+        .checked(checked)
+        .into_entry()
+    };
+    let in_home = |home: &Location| at.as_ref().is_some_and(|at| at.is_within(home));
+    let mut entries = Vec::new();
+    if let Some(home) = &places.home {
+        entries.push(go(words.files_home().into(), home.clone(), in_home(home)));
+    }
+    let home_checked = places.home.as_ref().is_some_and(in_home);
+    for (root, name) in &places.roots {
+        let here = !home_checked && at.as_ref().is_some_and(|at| at.root == *root);
+        entries.push(go(name.clone(), Location::root(*root), here));
+    }
+    entries
+}
+
+/// How many of a folder's enclosing folders its path shows, the folder itself included.
+const SHOWN_FOLDERS: usize = 2;
+/// The widest an enclosing folder's crumb is drawn, and the folder's own.
+const CRUMB: gpui_kit::Pixels = px(120.);
+const CURRENT_CRUMB: gpui_kit::Pixels = px(220.);
 const ROW: gpui_kit::Pixels = px(30.);
 const MODIFIED: gpui_kit::Pixels = px(120.);
 const SIZE: gpui_kit::Pixels = px(70.);
@@ -91,6 +157,8 @@ pub struct Pane {
     pub(super) anchor: Option<SharedString>,
     pub(super) cursor: Option<SharedString>,
     pub(super) filter: Entity<TextField>,
+    /// The computer's name, opening the places a pane can go to: home and every drive.
+    pub(super) places_menu: Entity<Menu>,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) problem: Option<Problem>,
     pub(super) reading: Option<Task<()>>,
@@ -111,6 +179,23 @@ impl Pane {
             field.set_placeholder(placeholder, window, cx);
             field
         });
+        let tab = cx.weak_entity();
+        let places_menu = cx.new(|cx| {
+            let label_tab = tab.clone();
+            Menu::new(
+                SharedString::from(format!("places-{side:?}")),
+                crate::language::messages(cx).files_places(),
+                Trigger::Text(Rc::new(move |cx| {
+                    label_tab
+                        .upgrade()
+                        .map(|tab| tab.read(cx).computer(side, cx))
+                        .unwrap_or_default()
+                })),
+                move |cx| place_entries(&tab, side, cx),
+                cx,
+            )
+        });
+        cx.observe(&places_menu, |_, _, cx| cx.notify()).detach();
         Self {
             side,
             focus: cx.focus_handle().tab_stop(true),
@@ -125,6 +210,7 @@ impl Pane {
             anchor: None,
             cursor: None,
             filter,
+            places_menu,
             scroll: UniformListScrollHandle::new(),
             problem: None,
             reading: None,
@@ -499,39 +585,10 @@ impl FilesTab {
         let colors = &theme.colors;
         let pane = self.pane(side);
         let words = crate::language::messages(cx);
-        let mut crumbs: Vec<(SharedString, Location)> = Vec::new();
-        if let Some(at) = &pane.at {
-            let home = pane
-                .places
-                .as_ref()
-                .and_then(|places| places.home.clone())
-                .filter(|home| {
-                    home.root == at.root
-                        && (at.path == home.path || at.path.starts_with(&format!("{}/", home.path)))
-                });
-            match home {
-                Some(home) => {
-                    crumbs.push((words.files_home().into(), home.clone()));
-                    let rest = at.path[home.path.len()..].trim_start_matches('/');
-                    let mut here = home;
-                    for name in rest.split('/').filter(|name| !name.is_empty()) {
-                        here = here.child(name);
-                        crumbs.push((name.to_owned().into(), here.clone()));
-                    }
-                }
-                None => {
-                    let root = pane
-                        .places
-                        .as_ref()
-                        .and_then(|places| places.root_name(at.root))
-                        .unwrap_or_else(|| computer.clone());
-                    crumbs.push((root, Location::root(at.root)));
-                    for (name, at) in at.parts() {
-                        crumbs.push((name.into(), at));
-                    }
-                }
-            }
-        }
+        let crumbs = match &pane.at {
+            Some(at) => crumbs(at, pane.places.as_ref(), computer),
+            None => Vec::new(),
+        };
         let last = crumbs.len().saturating_sub(1);
         let crumbs: Vec<AnyElement> = crumbs
             .into_iter()
@@ -542,6 +599,12 @@ impl FilesTab {
                     .role(gpui_kit::Role::Link)
                     .accessibility_label(name.clone())
                     .flex_none()
+                    .max_w(match current {
+                        true => CURRENT_CRUMB,
+                        false => CRUMB,
+                    })
+                    .overflow_hidden()
+                    .justify_start()
                     .px(space::S0)
                     .rounded(theme.radius.sm)
                     .text_color(match current {
@@ -553,7 +616,7 @@ impl FilesTab {
                             cx.listener(move |this, _, _, cx| this.go(side, at.clone(), true, cx)),
                         )
                     })
-                    .child(name)
+                    .child(div().truncate().child(name))
                     .into_any_element();
                 let separator = (index > 0).then(|| {
                     div()
@@ -578,7 +641,7 @@ impl FilesTab {
                     .flex_none()
                     .text_size(text::BODY)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(computer.clone()),
+                    .child(pane.places_menu.clone()),
             )
             .child(
                 IconButton::new(
@@ -588,6 +651,15 @@ impl FilesTab {
                 )
                 .disabled(pane.history.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| this.back(side, cx))),
+            )
+            .child(
+                IconButton::new(
+                    SharedString::from(format!("up-{side:?}")),
+                    Icon::ChevronUp,
+                    words.files_up(),
+                )
+                .disabled(pane.at.as_ref().and_then(Location::parent).is_none())
+                .on_click(cx.listener(move |this, _, _, cx| this.up(side, cx))),
             )
             .child(
                 div()
@@ -1184,6 +1256,78 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    fn places(tab: &Entity<FilesTab>, side: Side, cx: &mut VisualTestContext) -> Vec<MenuItem> {
+        let weak = tab.downgrade();
+        cx.update(|_, cx| place_entries(&weak, side, cx))
+            .into_iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn location(tab: &Entity<FilesTab>, side: Side, cx: &mut VisualTestContext) -> String {
+        tab.read_with(cx, |tab, _| {
+            let at = tab.pane(side).at.clone().expect("the pane is somewhere");
+            format!("{}:/{}", at.root, at.path)
+        })
+    }
+
+    #[test]
+    fn a_deep_folder_folds_its_path_into_one_crumb() {
+        let places = crate::files::Places {
+            roots: vec![(4, "C:".into())],
+            home: None,
+        };
+        let seen = |at: &Location| {
+            crumbs(at, Some(&places), &"Studio PC".into())
+                .into_iter()
+                .map(|(name, to)| format!("{name}={}", to.path))
+                .collect::<Vec<_>>()
+        };
+        let users = Location::root(4).child("Users");
+        assert_eq!(seen(&Location::root(4)), ["C:="]);
+        assert_eq!(
+            seen(&users.child("ada")),
+            ["C:=", "Users=Users", "ada=Users/ada"]
+        );
+        assert_eq!(
+            seen(&users.child("ada").child("Projects").child("Renders")),
+            [
+                "C:=",
+                "…=Users/ada",
+                "Projects=Users/ada/Projects",
+                "Renders=Users/ada/Projects/Renders"
+            ]
+        );
+    }
+
+    /// Nothing keeps a pane in its home folder: Up climbs to the drive, and the computer's
+    /// menu goes to any drive or back home.
+    #[gpui_kit::test]
+    fn a_pane_reaches_every_drive_and_the_folders_above_home(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::Still, cx);
+        tab.update(cx, |tab, _| {
+            let places = tab.pane_mut(Side::Here).places.as_mut().unwrap();
+            places.roots.push((2, "D:".into()));
+        });
+        let seen = |items: Vec<MenuItem>| items.iter().map(MenuItem::seen).collect::<Vec<_>>();
+        assert_eq!(seen(places(&tab, Side::Here, cx)), ["Home ✓", "/", "D:"]);
+        for _ in 0..4 {
+            tab.update(cx, |tab, cx| tab.up(Side::Here, cx));
+        }
+        assert_eq!(location(&tab, Side::Here, cx), "1:/");
+        assert_eq!(seen(places(&tab, Side::Here, cx)), ["Home", "/ ✓", "D:"]);
+        let drive = places(&tab, Side::Here, cx).remove(2);
+        cx.update(|window, cx| drive.choose(window, cx));
+        assert_eq!(location(&tab, Side::Here, cx), "2:/");
+        assert_eq!(seen(places(&tab, Side::Here, cx)), ["Home", "/", "D: ✓"]);
+        let home = places(&tab, Side::Here, cx).remove(0);
+        cx.update(|window, cx| home.choose(window, cx));
+        assert_eq!(location(&tab, Side::Here, cx), "1:/Users/ada");
     }
 
     #[gpui_kit::test]
