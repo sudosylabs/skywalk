@@ -693,42 +693,53 @@ fn a_cancelled_download_keeps_what_landed_and_shows_nothing_partial() -> TestRes
         "the resumed job completes: {got:?}"
     );
     assert_eq!(tree(&landed), tree(&source), "the tree lands exactly");
-    trace.wait_for_records("job state", 2);
-    let fetches = trace.named("file received");
+    trace.wait_for_records("job state", 7);
+    trace.wait_for_records("file served", 3);
+    trace.wait_for_records("file received", 3);
+
+    // Prefetch runs independently of publication. The larger file can even
+    // finish first, but its resumed attempt must follow its original one.
+    let by_file = |message: &str| {
+        let mut events = trace.named(message);
+        events.sort_by_key(|event| event["size"].as_u64());
+        assert_eq!(events.len(), 3, "{message}: {events:?}");
+        assert_eq!(events[0]["size"], 2048);
+        assert_eq!(events[1]["size"], 12 * 1024 * 1024);
+        assert_eq!(events[2]["size"], events[1]["size"]);
+        events
+    };
+    let fetches = by_file("file received");
     let field = |index: usize, key: &str| fetches[index][key].as_u64().unwrap_or(u64::MAX);
     let size = 12 * 1024 * 1024;
-    // The cancel may land after the whole file arrived, where a fast link
-    // takes all of it in one segment; the fetch keeps what it took either way.
-    assert!(
-        field(1, "took") <= size && field(1, "resumed_at") == 0,
-        "the cancelled fetch kept what arrived of the file: {fetches:?}"
-    );
+    assert_eq!(fetches[0]["outcome"], "received");
+    assert_eq!((field(0, "resumed_at"), field(0, "took")), (0, 2048));
+    assert_eq!(field(1, "resumed_at"), 0);
+    match fetches[1]["outcome"].as_str() {
+        Some("cancelled") => assert!(field(1, "took") <= size),
+        Some("received") => assert_eq!(field(1, "took"), size),
+        other => panic!("unexpected initial fetch outcome: {other:?}: {fetches:?}"),
+    }
+    assert_eq!(fetches[2]["outcome"], "received");
     assert!(
         field(2, "resumed_at") <= field(1, "took")
             && field(2, "resumed_at") + field(2, "took") == size,
         "the resumed fetch continues from what was kept: {fetches:?}"
     );
-    let story = |engine: &str, messages: &[&str]| {
+    let states = |engine: &str| {
         trace
             .tell(&["files"])
             .of(engine)
-            .only(messages)
-            .masking(&["took", "sent", "resumed_at", "from"], move |e| {
-                e["size"] == size
-            })
+            .only(&["job state"])
             .to_string()
     };
     vnilink_testkit::assert_story(
         expect![[r#"
         controller:
-          files: file received outcome=received resumed_at=0 size=2048 took=2048
           files: job state done_bytes=2048 files_done=1 from=transferring job=1 sender=false to=cancelled
-          files: file received outcome=cancelled resumed_at=… size=12582912 took=…
           files: job state from=cancelled job=1 sender=false to=transferring
-          files: file received outcome=received resumed_at=… size=12582912 took=…
           files: job state done_bytes=12584960 files_done=2 from=transferring job=1 sender=false to=complete
     "#]],
-        || story("controller", &["file received", "job state"]),
+        || states("controller"),
     );
     // The host learns of the cancel and of its receiver leaving on
     // separate streams, in either order: each is told on its own.
@@ -740,13 +751,17 @@ fn a_cancelled_download_keeps_what_landed_and_shows_nothing_partial() -> TestRes
           files: job state from=cancelled job=1 sender=true to=serving
           files: job state done_bytes=12584960 files_done=2 from=serving job=1 sender=true to=complete
     "#]],
-        || story("host", &["job state"]),
+        || states("host"),
     );
     // The host can observe the cancel, lose the receiving stream, or finish
     // sending before either reaches it.
-    let served = trace.named("file served");
+    let served = by_file("file served");
+    assert_eq!(served[0]["sent"], 2048);
+    assert_eq!(served[0]["from"], 0);
+    assert_eq!(served[1]["from"], 0);
+    assert_eq!(served[2]["from"], field(2, "resumed_at"));
+    assert_eq!(served[2]["sent"], field(2, "took"));
     let ended = |index: usize| served[index]["ended"].as_str().unwrap_or_default();
-    assert_eq!(served.len(), 3, "each fetch is served once: {served:?}");
     assert_eq!(
         (ended(0), ended(2)),
         ("sent", "sent"),

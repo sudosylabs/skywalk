@@ -63,10 +63,9 @@ pub(crate) async fn refuse(send: &mut SendStream, status: u8) {
 enum Piece {
     /// How the bytes of the segment that follow are framed (`codec`).
     Mode(u8),
-    /// Bytes of the stream, standing for `plain` bytes of the file.
     Bytes {
         wire: Bytes,
-        plain: usize,
+        encoding: Encoding,
     },
     /// A segment's chaining value, after its bytes.
     Value([u8; VALUE_LEN]),
@@ -74,6 +73,23 @@ enum Piece {
     End,
     Changed,
     Failed,
+}
+
+enum Encoding {
+    Raw,
+    Zstd { plain: usize },
+}
+
+impl Encoding {
+    /// A receiver can keep a raw prefix. A compressed block yields file
+    /// bytes only once the entire frame has reached the stream.
+    fn accepted(&self, wire_len: usize, remaining: usize) -> usize {
+        match self {
+            Self::Raw => wire_len - remaining,
+            Self::Zstd { plain } if remaining == 0 => *plain,
+            Self::Zstd { .. } => 0,
+        }
+    }
 }
 
 /// Sends `source` segment by segment from `offset`, a segment boundary,
@@ -119,18 +135,26 @@ pub(crate) async fn send(
                 }
                 compressed += u64::from(mode == MODE_ZSTD);
             }
-            Piece::Bytes { wire, plain } => {
+            Piece::Bytes { mut wire, encoding } => {
                 // No deadline on a write: on a slow link a write waits while
                 // the stream's window drains, for longer than any fixed time.
                 // A receiver that stops reading stops the stream itself, and
                 // a peer that is gone ends the connection.
-                if send.write_chunk(wire).await.is_err() {
+                // Keep the unwritten suffix when the receiver leaves partway
+                // through a chunk. A prefix can already be in its partial file.
+                let len = wire.len();
+                let result = send.write_all_chunks(std::slice::from_mut(&mut wire)).await;
+                let remaining = if result.is_err() { wire.len() } else { 0 };
+                let accepted = encoding.accepted(len, remaining);
+                if accepted != 0 {
+                    counters.sent(accepted);
+                    position += accepted as u64;
+                    sent_to(position, false);
+                }
+                if result.is_err() {
                     ended = "the receiver left";
                     break;
                 }
-                counters.sent(plain);
-                position += plain as u64;
-                sent_to(position, false);
                 sent += 1;
                 if sent.is_multiple_of(RECHECK_EVERY) && !may_send() {
                     crate::ignored!(
@@ -327,13 +351,19 @@ fn send_block(
     }
     if let Some(frame) = framed {
         let wire = Bytes::from(frame);
-        return pieces.blocking_send(Piece::Bytes { wire, plain }).is_ok();
+        let encoding = Encoding::Zstd { plain };
+        return pieces
+            .blocking_send(Piece::Bytes { wire, encoding })
+            .is_ok();
     }
     let mut bytes = Bytes::from(block);
     while !bytes.is_empty() {
         let wire = bytes.split_to(CHUNK.min(bytes.len()));
-        let plain = wire.len();
-        if pieces.blocking_send(Piece::Bytes { wire, plain }).is_err() {
+        let encoding = Encoding::Raw;
+        if pieces
+            .blocking_send(Piece::Bytes { wire, encoding })
+            .is_err()
+        {
             return false;
         }
     }
@@ -373,6 +403,19 @@ fn held_identity(file: &std::fs::File) -> Option<(u64, u64)> {
 mod tests {
     use super::super::codec::Blocks;
     use super::*;
+
+    #[test]
+    fn a_stopped_write_counts_only_file_bytes_the_receiver_can_keep() {
+        let raw = Encoding::Raw;
+        let compressed = Encoding::Zstd { plain: BLOCK };
+        for remaining in [CHUNK, CHUNK - 23_812, 1, 0] {
+            assert_eq!(raw.accepted(CHUNK, remaining), CHUNK - remaining);
+            assert_eq!(
+                compressed.accepted(CHUNK, remaining),
+                if remaining == 0 { BLOCK } else { 0 }
+            );
+        }
+    }
 
     fn scratch(tag: &str, bytes: &[u8]) -> (std::path::PathBuf, std::fs::File) {
         let path = std::env::temp_dir().join(format!(
@@ -425,10 +468,10 @@ mod tests {
                 Piece::Mode(chosen) => mode = Some(chosen),
                 Piece::Bytes {
                     wire: bytes,
-                    plain: len,
+                    encoding,
                 } => {
                     wire.extend_from_slice(&bytes);
-                    plain += len;
+                    plain += encoding.accepted(bytes.len(), 0);
                 }
                 Piece::Value(value) => {
                     segments.push((mode.take(), std::mem::take(&mut wire), plain, value));
