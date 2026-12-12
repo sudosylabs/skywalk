@@ -25,12 +25,16 @@ camera-try-again = Try Again
 
 camera-not-shared-title = { $name } doesn’t share its camera.
 camera-not-shared-help = Someone at { $name } can turn on Camera in VniLink › Access & Security.
+camera-revoked-title = { $name } stopped sharing its camera.
+camera-revoked-help = Ask someone at { $name } to check the camera connection and turn on Camera in VniLink › Access & Security.
+camera-unavailable-title = The camera on { $name } is unavailable.
+camera-unavailable-help = Check that a camera is connected and available on { $name }, then try again.
 camera-declined-title = { $name } declined the Camera request.
 camera-lost-help = Try again once it’s back.
 camera-system-refused-title = { $name } doesn’t let VniLink use its camera.
 camera-system-refused-help = Someone at { $name } can allow VniLink to use the camera in its privacy settings, then try again.
 camera-unsupported-title = { $name } can’t share a camera.
-camera-unsupported-help = Its version of VniLink doesn’t offer Camera.
+camera-unsupported-help = Update VniLink on both computers before trying again.
 camera-failed-title = The camera on { $name } couldn’t be opened.
 camera-no-camera-title = { $name } shares no camera.
 camera-no-camera-help = Someone at { $name } can choose the cameras it shares in VniLink › Audio & Camera.

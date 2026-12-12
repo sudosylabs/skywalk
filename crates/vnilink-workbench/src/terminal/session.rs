@@ -318,18 +318,42 @@ impl TerminalSession {
             let open = open.clone();
             async move |this, cx| {
                 loop {
-                    let Some(first) = open.service.next_event().await else {
-                        // The service ended without the shell exiting: the link went.
-                        this.update(cx, |this, cx| this.end(Ending::Lost, cx)).ok();
-                        return;
-                    };
-                    let mut events = vec![first];
+                    let mut events = Vec::new();
+                    if let Some(first) = open.service.next_event().await {
+                        events.push(first);
+                    }
                     while events.len() < EVENTS_PER_DRAW
                         && let Some(event) = open.service.poll()
                     {
                         events.push(event);
                     }
-                    let going = this.update(cx, |this, cx| this.take(events, cx));
+                    // A terminal stream may end before a shell exit. Prefer
+                    // the owner's recorded reason to a generic broken pipe.
+                    let ending = if events.is_empty()
+                        || matches!(events.last(), Some(FfiTerminalEvent::Failed { .. }))
+                    {
+                        let open = open.clone();
+                        cx.background_spawn(async move {
+                            connection::service_ending(&open.core, &open.owner)
+                        })
+                        .await
+                    } else {
+                        None
+                    };
+                    let going = this.update(cx, |this, cx| {
+                        if !this
+                            .open
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &open))
+                        {
+                            return false;
+                        }
+                        if events.is_empty() {
+                            this.end(ending.unwrap_or(Ending::Lost), cx);
+                            return false;
+                        }
+                        this.take(events, ending, cx)
+                    });
                     if !matches!(going, Ok(true)) {
                         return;
                     }
@@ -360,7 +384,12 @@ impl TerminalSession {
     }
 
     /// Takes in what the shell sent; `false` once it has ended.
-    fn take(&mut self, events: Vec<FfiTerminalEvent>, cx: &mut Context<Self>) -> bool {
+    fn take(
+        &mut self,
+        events: Vec<FfiTerminalEvent>,
+        ending: Option<Ending>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut going = true;
         for event in events {
             match event {
@@ -378,7 +407,11 @@ impl TerminalSession {
                 }
                 FfiTerminalEvent::Failed { message } => {
                     tracing::warn!(%message, "the shell failed on the other computer");
-                    self.exited(None, cx);
+                    if let Some(ending) = ending {
+                        self.end(ending, cx);
+                    } else {
+                        self.exited(None, cx);
+                    }
                     going = false;
                 }
             }

@@ -573,7 +573,8 @@ impl CameraSession {
                     self.close(cx);
                     cx.notify();
                 }
-                FfiCameraEnd::Withdrawn => self.end(Ending::NotShared, cx),
+                FfiCameraEnd::Unavailable => self.end(Ending::Unavailable, cx),
+                FfiCameraEnd::Withdrawn => self.end(Ending::Revoked, cx),
                 FfiCameraEnd::Lost => self.end(Ending::Lost, cx),
             }
             return false;
@@ -806,10 +807,18 @@ mod tests {
 
     /// Two cameras, noting each one asked for. The test sends them no pictures: the facade's
     /// own test proves a picture is decoded.
-    struct Cameras(Arc<Mutex<Vec<String>>>);
+    #[derive(Clone, Default)]
+    struct Cameras {
+        asked: Arc<Mutex<Vec<String>>>,
+        source: Arc<Mutex<Option<Arc<CameraSource>>>>,
+        listing_error: Arc<Mutex<Option<FfiError>>>,
+    }
 
     impl CameraProvider for Cameras {
         fn devices(&self) -> Result<Vec<FfiCameraDevice>, FfiError> {
+            if let Some(error) = self.listing_error.lock().unwrap().clone() {
+                return Err(error);
+            }
             Ok(["front", "desk"]
                 .map(|id| FfiCameraDevice {
                     id: id.into(),
@@ -824,8 +833,10 @@ mod tests {
             startup: Arc<BackendStartup>,
         ) -> Result<Arc<CameraSource>, FfiError> {
             startup.check()?;
-            self.0.lock().unwrap().push(requested.device_id.clone());
-            CameraSource::new(requested)
+            self.asked.lock().unwrap().push(requested.device_id.clone());
+            let source = CameraSource::new(requested)?;
+            *self.source.lock().unwrap() = Some(source.clone());
+            Ok(source)
         }
     }
 
@@ -865,8 +876,8 @@ mod tests {
         let controller = Arc::new(VnilinkCore::create_loopback_for_test()?);
         // The decoders the app prepares when it opens its installation.
         controller.prepare_native_video()?;
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        host.install_camera_provider(Box::new(Cameras(asked.clone())))?;
+        let cameras = Cameras::default();
+        host.install_camera_provider(Box::new(cameras.clone()))?;
         host.start_hosting()?;
         controller.accept_invitation(host.create_invitation(60)?)?;
         host.accept_invitation(controller.create_invitation(60)?)?;
@@ -907,16 +918,41 @@ mod tests {
             session.phase() == Phase::Live
         });
         assert_eq!(chosen(cx).as_deref(), Some("desk"));
-        assert_eq!(*asked.lock().unwrap(), ["front", "desk"]);
+        assert_eq!(*cameras.asked.lock().unwrap(), ["front", "desk"]);
         assert_eq!(
             controller.controller_services()?.len(),
             1,
             "the front camera closed when the desk camera opened"
         );
 
+        cameras.source.lock().unwrap().as_ref().unwrap().fail();
+        wait(cx, &session, "a live capture failure", |session| {
+            session.phase() == Phase::Ended(Ending::Unavailable)
+        });
+        *cameras.listing_error.lock().unwrap() = Some(FfiError::SystemRefused {
+            message: "enumeration denied".into(),
+        });
+        session.update(cx, CameraSession::retry);
+        wait(cx, &session, "the system permission refusal", |session| {
+            session.phase() == Phase::Ended(Ending::SystemRefused)
+        });
+        *cameras.listing_error.lock().unwrap() = None;
+        session.update(cx, CameraSession::retry);
+        wait(cx, &session, "a successful retry", |session| {
+            session.phase() == Phase::Live
+        });
+        host.set_service_sharing(FfiServiceKind::Camera, false)?;
+        wait(cx, &session, "sharing to be revoked", |session| {
+            session.phase() == Phase::Ended(Ending::Revoked)
+        });
+        host.set_service_sharing(FfiServiceKind::Camera, true)?;
+        session.update(cx, CameraSession::retry);
+        wait(cx, &session, "the owner to restore access", |session| {
+            session.phase() == Phase::Live
+        });
         host.disable_camera()?;
         wait(cx, &session, "the camera to end", |session| {
-            session.phase() == Phase::Ended(Ending::NotShared)
+            session.phase() == Phase::Ended(Ending::Revoked)
         });
         cx.run_until_parked();
         assert!(

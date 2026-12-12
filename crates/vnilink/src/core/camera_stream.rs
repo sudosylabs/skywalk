@@ -305,7 +305,7 @@ impl Core {
                                     break;
                                 }
                                 [END_FAILED] => {
-                                    reason = CameraEnd::Stopped;
+                                    reason = CameraEnd::Unavailable;
                                     return Err(Error::Unsupported("remote camera capture ended"));
                                 }
                                 _ => {}
@@ -445,9 +445,7 @@ pub(super) async fn list(
             write_status_only(&mut send, 1).await?;
             return Ok(());
         }
-        let devices = devices?;
-        validate_devices(&devices)?;
-        // Recheck the grant after enumeration, before releasing device metadata.
+        // Recheck the grant before revealing either the devices or their availability.
         if !lock(&shared.state)
             .trust
             .service_granted(&peer, ServiceKind::Camera)
@@ -455,6 +453,18 @@ pub(super) async fn list(
             write_status_only(&mut send, 6).await?;
             return Ok(());
         }
+        let devices = match devices {
+            Ok(devices) if validate_devices(&devices).is_ok() => devices,
+            result => {
+                let code = match result {
+                    Err(Error::SystemRefused(_)) => super::service_stream::SYSTEM_REFUSED,
+                    Err(Error::Busy) => 4,
+                    _ => 1,
+                };
+                write_status_only(&mut send, code).await?;
+                return Ok(());
+            }
+        };
         write_status_only(&mut send, 0).await?;
         write(
             &mut send,

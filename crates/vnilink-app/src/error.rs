@@ -103,6 +103,12 @@ pub enum FfiError {
     NoAdmissionRequest,
 }
 
+impl From<Error> for FfiError {
+    fn from(error: Error) -> Self {
+        map_error(error)
+    }
+}
+
 pub(crate) fn map_error(error: Error) -> FfiError {
     match error {
         Error::ShutDown => FfiError::ShutDown,

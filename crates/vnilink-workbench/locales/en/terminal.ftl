@@ -22,10 +22,13 @@ terminal-try-again = Try Again
 
 terminal-not-shared-title = { $name } doesn’t share its terminal.
 terminal-not-shared-help = Someone at { $name } can turn on Terminal in VniLink › Access & Security.
+terminal-revoked-title = { $name } stopped sharing its terminal.
+terminal-unavailable-title = The terminal on { $name } is unavailable.
+terminal-unavailable-help = Ask someone at { $name } to check that the selected shell can open, then try again.
 terminal-declined-title = { $name } declined the Terminal request.
 terminal-lost-help = The shell there ended with it. Try again to start a new one.
 terminal-unsupported-title = { $name } can’t open a terminal.
-terminal-unsupported-help = Its version of VniLink doesn’t offer Terminal.
+terminal-unsupported-help = Update VniLink on both computers before trying again.
 terminal-failed-title = A shell on { $name } couldn’t be opened.
 
 terminal-find = Find

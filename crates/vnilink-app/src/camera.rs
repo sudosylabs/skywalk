@@ -100,6 +100,17 @@ impl CameraSource {
     }
 }
 struct NativeCamera(Box<dyn CameraProvider>);
+
+/// Keep system permission failures distinct without forwarding a provider's
+/// private device names or native messages across the connection.
+fn camera_error(error: FfiError, operation: &'static str) -> vnilink::Error {
+    match error {
+        FfiError::SystemRefused { .. } => vnilink::Error::SystemRefused(operation),
+        FfiError::Busy => vnilink::Error::Busy,
+        _ => vnilink::Error::Unsupported(operation),
+    }
+}
+
 impl vnilink::camera::HostCameraFactory for NativeCamera {
     fn devices(&self) -> Result<Vec<vnilink::camera::CameraDevice>, vnilink::Error> {
         self.0
@@ -113,7 +124,7 @@ impl vnilink::camera::HostCameraFactory for NativeCamera {
                     })
                     .collect()
             })
-            .map_err(|_| vnilink::Error::Unsupported("native camera enumeration"))
+            .map_err(|error| camera_error(error, "native camera enumeration"))
     }
     fn open(
         &self,
@@ -129,7 +140,7 @@ impl vnilink::camera::HostCameraFactory for NativeCamera {
                     inner: startup.clone(),
                 }),
             )
-            .map_err(|_| vnilink::Error::Unsupported("native camera capture"))?;
+            .map_err(|error| camera_error(error, "native camera capture"))?;
         if let Err(error) = startup.check() {
             source.inner.close();
             return Err(error);
@@ -178,6 +189,7 @@ impl CameraService {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FfiCameraEnd {
     Stopped,
+    Unavailable,
     Withdrawn,
     Lost,
 }
@@ -185,6 +197,7 @@ impl From<vnilink::camera::CameraEnd> for FfiCameraEnd {
     fn from(end: vnilink::camera::CameraEnd) -> Self {
         match end {
             vnilink::camera::CameraEnd::Stopped => Self::Stopped,
+            vnilink::camera::CameraEnd::Unavailable => Self::Unavailable,
             vnilink::camera::CameraEnd::Withdrawn => Self::Withdrawn,
             vnilink::camera::CameraEnd::Lost => Self::Lost,
         }

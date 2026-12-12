@@ -95,6 +95,54 @@ fn services_connection(host: &VnilinkCore, controller: &VnilinkCore) -> crate::F
     controller.controller_session(pending.id).unwrap()
 }
 
+#[test]
+fn service_admission_separates_identity_sharing_decline_and_silence() -> Result<(), FfiError> {
+    let host = core();
+    let controller = core();
+    assert!(matches!(
+        controller.begin_connect_services(host.endpoint_id()),
+        Err(FfiError::NotPaired)
+    ));
+    pair(&host, &controller, false, false);
+    host.set_sharing_policy(FfiSharingPolicyUpdate {
+        camera: Some(false),
+        unattended: Some(false),
+        ..Default::default()
+    })?;
+    let parent = services_connection(&host, &controller);
+    let ask = || {
+        let (send, received) = std::sync::mpsc::channel();
+        controller.admit(
+            parent.id,
+            parent.generation,
+            FfiServiceKind::Camera,
+            move |answer| {
+                send.send(answer).expect("the tab still awaits admission");
+            },
+        );
+        received
+    };
+    let receive = |answer: std::sync::mpsc::Receiver<_>| {
+        answer
+            .recv_timeout(Duration::from_secs(8))
+            .expect("an admission answer")
+    };
+    assert_eq!(receive(ask()), Err(FfiError::Unauthorized));
+    host.set_service_sharing(FfiServiceKind::Camera, true)?;
+    let events = host.inner.subscribe()?;
+    let answer = ask();
+    let request = crate::wait::event(&events, "the owner to be asked", |event| match event {
+        vnilink::CoreEvent::AdmissionRequested { request_id, .. } => Some(request_id),
+        _ => None,
+    });
+    host.answer_admission_request(request, false)?;
+    assert_eq!(receive(answer), Err(FfiError::Declined));
+    host.inner
+        .set_admission_timing(Duration::from_millis(100), Duration::ZERO);
+    assert_eq!(receive(ask()), Err(FfiError::Unanswered));
+    Ok(())
+}
+
 /// `controller`'s services connection to `host`, once active, and a
 /// Desktop service on it: where a viewer's input goes.
 fn neutral_desktop(

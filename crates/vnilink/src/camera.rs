@@ -83,6 +83,8 @@ impl CameraApproval {
 pub enum CameraEnd {
     /// The host's camera stopped delivering pictures.
     Stopped,
+    /// The host reported that capture failed.
+    Unavailable,
     /// The host stopped sharing the camera: its access or its camera setting changed.
     Withdrawn,
     /// The connection to the host ended.

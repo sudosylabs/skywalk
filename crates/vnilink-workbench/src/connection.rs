@@ -21,7 +21,10 @@ use std::{
 
 use futures::channel::oneshot;
 use gpui_kit::{AppContext as _, AsyncApp};
-use vnilink_app::{FfiError, FfiServiceKind, FfiSessionPhase, VnilinkCore};
+use vnilink_app::{
+    FfiCloseCause, FfiError, FfiServiceInfo, FfiServiceKind, FfiServicePhase, FfiSessionPhase,
+    FfiStreamFailure, VnilinkCore,
+};
 
 use crate::language::Messages;
 
@@ -135,12 +138,18 @@ pub enum Service {
 pub enum Ending {
     /// The other computer doesn't share the service with this one.
     NotShared,
+    /// The other computer withdrew access while the service was open.
+    Revoked,
+    ApprovalRequired,
+    Busy,
     Declined,
     Unanswered,
     /// The connection was lost, or never ready.
     Lost,
     /// Its version of VniLink doesn't offer the service.
     Unsupported,
+    /// The service or its hardware could not be opened.
+    Unavailable,
     /// Its system didn't let VniLink start the service, such as a camera nobody allowed.
     SystemRefused,
     /// The two computers are no longer paired.
@@ -158,16 +167,68 @@ pub struct Wording {
     pub retry: bool,
 }
 
+/// Read the live record only when a service ends. The handle's own info
+/// describes the original attach, and a later generation can reuse its ID.
+/// This call blocks and belongs on the background executor.
+pub fn close_cause(core: &VnilinkCore, owner: &FfiServiceInfo) -> Option<FfiCloseCause> {
+    let current = core.controller_service(owner.id).ok()?;
+    closed(owner, &current)
+}
+
+fn closed(owner: &FfiServiceInfo, current: &FfiServiceInfo) -> Option<FfiCloseCause> {
+    if current.id != owner.id
+        || current.generation != owner.generation
+        || current.connection_id != owner.connection_id
+        || current.kind != owner.kind
+        || current.peer_id != owner.peer_id
+    {
+        return None;
+    }
+    let FfiServicePhase::Closed { cause } = current.phase else {
+        return None;
+    };
+    Some(cause)
+}
+
+pub fn service_ending(core: &VnilinkCore, owner: &FfiServiceInfo) -> Option<Ending> {
+    known_ending(close_cause(core, owner)?)
+}
+
+fn known_ending(cause: FfiCloseCause) -> Option<Ending> {
+    match cause {
+        FfiCloseCause::Revoked => Some(Ending::Revoked),
+        FfiCloseCause::DeviceLoss | FfiCloseCause::Failed(FfiStreamFailure::DisplayGone) => {
+            Some(Ending::Unavailable)
+        }
+        FfiCloseCause::Failed(FfiStreamFailure::Permission) => Some(Ending::SystemRefused),
+        FfiCloseCause::Failed(FfiStreamFailure::Capture | FfiStreamFailure::Encoder) => {
+            Some(Ending::Failed)
+        }
+        // A pipe closing alone carries no evidence of a permission change.
+        FfiCloseCause::OwnerClose
+        | FfiCloseCause::ParentLoss
+        | FfiCloseCause::Replaced
+        | FfiCloseCause::Shutdown
+        | FfiCloseCause::PeerClose
+        | FfiCloseCause::IdleExpired => None,
+    }
+}
+
 impl Ending {
     pub fn from_error(error: &FfiError) -> Self {
         match error {
-            FfiError::NotAdmitted | FfiError::TransferDenied => Self::NotShared,
+            FfiError::Unauthorized | FfiError::TransferDenied => Self::NotShared,
+            FfiError::NotAdmitted => Self::ApprovalRequired,
+            FfiError::Busy => Self::Busy,
             FfiError::Declined => Self::Declined,
             FfiError::Unanswered => Self::Unanswered,
             FfiError::NotPaired => Self::NotPaired,
-            FfiError::Unauthorized => Self::NotShared,
-            FfiError::Timeout | FfiError::Network { .. } | FfiError::NoSession => Self::Lost,
-            FfiError::Unsupported { .. } | FfiError::IncompatibleVersion => Self::Unsupported,
+            FfiError::Timeout
+            | FfiError::Network { .. }
+            | FfiError::NoSession
+            | FfiError::StaleSession => Self::Lost,
+            FfiError::Unsupported { .. } => Self::Unavailable,
+            FfiError::IncompatibleVersion => Self::Unsupported,
             FfiError::SystemRefused { .. } => Self::SystemRefused,
             FfiError::ShutDown => Self::EngineClosed,
             _ => Self::Failed,
@@ -178,10 +239,14 @@ impl Ending {
     pub fn sample(name: &str) -> Option<Self> {
         Some(match name {
             "not-shared" => Self::NotShared,
+            "revoked" => Self::Revoked,
+            "approval-required" => Self::ApprovalRequired,
+            "busy" => Self::Busy,
             "declined" => Self::Declined,
             "unanswered" => Self::Unanswered,
             "lost" => Self::Lost,
             "unsupported" => Self::Unsupported,
+            "unavailable" => Self::Unavailable,
             "system-refused" => Self::SystemRefused,
             "not-paired" => Self::NotPaired,
             "failed" => Self::Failed,
@@ -191,6 +256,31 @@ impl Ending {
 
     pub fn wording(self, service: Service, name: &str, words: &Messages) -> Wording {
         let (title, body, retry) = match (self, service) {
+            (Self::Busy, _) => (
+                words.service_busy_title(name),
+                words.service_busy_help(),
+                true,
+            ),
+            (Self::ApprovalRequired, _) => (
+                words.desktop_approval_required_title(name),
+                words.desktop_approval_required_help(name),
+                true,
+            ),
+            (Self::Revoked, Service::Files) => (
+                words.files_revoked_title(name),
+                words.files_not_shared_help(name),
+                true,
+            ),
+            (Self::Revoked, Service::Terminal) => (
+                words.terminal_revoked_title(name),
+                words.terminal_not_shared_help(name),
+                true,
+            ),
+            (Self::Revoked, Service::Camera) => (
+                words.camera_revoked_title(name),
+                words.camera_revoked_help(name),
+                true,
+            ),
             (Self::NotShared, Service::Files) => (
                 words.files_not_shared_title(name),
                 words.files_not_shared_help(name),
@@ -252,6 +342,21 @@ impl Ending {
                 words.camera_unsupported_help(),
                 false,
             ),
+            (Self::Unavailable, Service::Files) => (
+                words.files_unavailable_title(name),
+                words.files_unavailable_help(name),
+                true,
+            ),
+            (Self::Unavailable, Service::Terminal) => (
+                words.terminal_unavailable_title(name),
+                words.terminal_unavailable_help(name),
+                true,
+            ),
+            (Self::Unavailable, Service::Camera) => (
+                words.camera_unavailable_title(name),
+                words.camera_unavailable_help(name),
+                true,
+            ),
             (Self::SystemRefused, Service::Camera) => (
                 words.camera_system_refused_title(name),
                 words.camera_system_refused_help(name),
@@ -295,6 +400,114 @@ impl Ending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_facade_preserves_the_reason_and_the_next_step_for_each_service() {
+        use vnilink_app::domain::Error;
+        let words = crate::language::english_catalog();
+        for (error, expected, advice, retry) in [
+            (
+                Error::NotPaired,
+                Ending::NotPaired,
+                "Pair the two computers",
+                false,
+            ),
+            (
+                Error::Unauthorized,
+                Ending::NotShared,
+                "Access & Security",
+                true,
+            ),
+            (
+                Error::NotAdmitted,
+                Ending::ApprovalRequired,
+                "approve the connection",
+                true,
+            ),
+            (
+                Error::Declined,
+                Ending::Declined,
+                "before sending another request",
+                true,
+            ),
+            (
+                Error::Unanswered,
+                Ending::Unanswered,
+                "Try again when they’re there",
+                true,
+            ),
+            (
+                Error::SystemRefused("access"),
+                Ending::SystemRefused,
+                "privacy settings",
+                true,
+            ),
+            (
+                Error::IncompatibleVersion,
+                Ending::Unsupported,
+                "Update VniLink",
+                false,
+            ),
+        ] {
+            let ending = Ending::from_error(&FfiError::from(error));
+            assert_eq!(ending, expected);
+            for service in [Service::Files, Service::Terminal, Service::Camera] {
+                let wording = ending.wording(service, "Studio", &words);
+                assert!(
+                    wording.body.contains(advice),
+                    "{service:?}: {}",
+                    wording.body
+                );
+                assert_eq!(wording.retry, retry);
+            }
+        }
+        let unavailable = Ending::from_error(&FfiError::from(Error::Unsupported("backend")));
+        assert_eq!(unavailable, Ending::Unavailable);
+        for (service, advice) in [
+            (Service::Files, "drive is connected"),
+            (Service::Terminal, "shell can open"),
+            (Service::Camera, "camera is connected"),
+        ] {
+            let wording = unavailable.wording(service, "Studio", &words);
+            assert!(wording.retry && wording.body.contains(advice));
+        }
+    }
+
+    #[test]
+    fn an_active_service_uses_only_its_own_recorded_close_cause() {
+        let owner = FfiServiceInfo {
+            id: 8,
+            connection_id: 3,
+            generation: 1,
+            peer_id: "studio".into(),
+            kind: FfiServiceKind::Camera,
+            phase: FfiServicePhase::Active,
+        };
+        let mut current = owner.clone();
+        assert_eq!(closed(&owner, &current), None);
+        current.phase = FfiServicePhase::Closed {
+            cause: FfiCloseCause::Revoked,
+        };
+        let ending = closed(&owner, &current).and_then(known_ending).unwrap();
+        assert_eq!(ending, Ending::Revoked);
+        let words = crate::language::english_catalog();
+        for service in [Service::Files, Service::Terminal, Service::Camera] {
+            let wording = ending.wording(service, "Studio", &words);
+            assert!(wording.title.contains("stopped sharing"));
+            assert!(wording.retry && wording.body.contains("Access & Security"));
+        }
+        current.generation += 1;
+        assert_eq!(closed(&owner, &current), None);
+        assert_eq!(known_ending(FfiCloseCause::PeerClose), None);
+        assert_eq!(
+            known_ending(FfiCloseCause::DeviceLoss),
+            Some(Ending::Unavailable)
+        );
+        assert_eq!(
+            known_ending(FfiCloseCause::Failed(FfiStreamFailure::Permission)),
+            Some(Ending::SystemRefused)
+        );
+    }
 
     #[test]
     fn an_ending_is_worded_for_the_service_it_ended() {

@@ -1009,7 +1009,9 @@ fn check(open: &Open, revision: Option<u64>, connection: Option<u64>) -> Check {
         Some(Ok(FfiSessionPhase::Failed { .. } | FfiSessionPhase::Closed) | Err(_)) => {
             Some(Ending::Lost)
         }
-        _ if open.service.is_cancelled() => Some(Ending::Lost),
+        _ if open.service.is_cancelled() => {
+            Some(connection::service_ending(&open.core, &open.owner).unwrap_or(Ending::Lost))
+        }
         _ => None,
     };
     let jobs = open.service.job_revision().ok().and_then(|now| {

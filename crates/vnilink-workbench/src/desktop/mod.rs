@@ -31,9 +31,9 @@ use std::{
 
 use gpui_kit::{App, AppContext, Context, SharedString, Subscription, Task, WeakEntity};
 use vnilink_app::{
-    ClipboardStatus, DesktopAudio, DesktopService, DesktopSystem, FfiDesktopControlState,
-    FfiDesktopEnd, FfiDisplay, FfiError, FfiKeyboardMode, FfiServiceInfo, FfiServiceKind,
-    FfiSessionPhase, SystemAnswer, VnilinkCore,
+    ClipboardStatus, DesktopAudio, DesktopService, DesktopSystem, FfiCloseCause,
+    FfiDesktopControlState, FfiDesktopEnd, FfiDisplay, FfiError, FfiKeyboardMode, FfiServiceInfo,
+    FfiServiceKind, FfiSessionPhase, FfiStreamFailure, SystemAnswer, VnilinkCore,
 };
 
 pub use keys::{HeldModifiers, KeyChange, usage_for_key_name};
@@ -86,12 +86,17 @@ pub enum Ending {
     Revoked,
     /// The other computer doesn't share its screen with this one.
     NotShared,
+    ApprovalRequired,
     Declined,
     Unanswered,
     /// Another computer has control of it.
     Busy,
     /// The other computer may not record its screen.
     HostPermission,
+    /// There is no usable display or capture backend.
+    Unavailable,
+    /// The peer uses an incompatible version of the desktop protocol.
+    Unsupported,
     /// The display shown went away.
     DisplayGone,
     /// The other computer could not capture or encode its screen.
@@ -128,6 +133,9 @@ impl Phase {
             "host-quit" => Ending::HostQuit,
             "revoked" => Ending::Revoked,
             "not-shared" => Ending::NotShared,
+            "approval-required" => Ending::ApprovalRequired,
+            "unavailable" => Ending::Unavailable,
+            "unsupported" => Ending::Unsupported,
             "declined" => Ending::Declined,
             "unanswered" => Ending::Unanswered,
             "busy" => Ending::Busy,
@@ -150,13 +158,32 @@ impl Ending {
         match error {
             FfiError::Declined => Self::Declined,
             FfiError::Unanswered => Self::Unanswered,
-            FfiError::NotAdmitted => Self::NotShared,
+            FfiError::NotAdmitted => Self::ApprovalRequired,
             FfiError::Busy => Self::Busy,
             FfiError::NotPaired => Self::NotPaired,
             FfiError::Unauthorized => Self::NotShared,
-            FfiError::Timeout | FfiError::Network { .. } => Self::Unreachable,
+            FfiError::SystemRefused { .. } => Self::HostPermission,
+            FfiError::Unsupported { .. } => Self::Unavailable,
+            FfiError::IncompatibleVersion => Self::Unsupported,
+            FfiError::NoSession | FfiError::StaleSession => Self::Lost,
+            FfiError::NotHosting | FfiError::Timeout | FfiError::Network { .. } => {
+                Self::Unreachable
+            }
             FfiError::ShutDown => Self::EngineClosed,
             _ => Self::Failed,
+        }
+    }
+
+    fn from_close(cause: FfiCloseCause) -> Option<Self> {
+        match cause {
+            FfiCloseCause::Revoked => Some(Self::Revoked),
+            FfiCloseCause::DeviceLoss => Some(Self::Unavailable),
+            FfiCloseCause::Failed(FfiStreamFailure::Permission) => Some(Self::HostPermission),
+            FfiCloseCause::Failed(FfiStreamFailure::DisplayGone) => Some(Self::DisplayGone),
+            FfiCloseCause::Failed(FfiStreamFailure::Capture | FfiStreamFailure::Encoder) => {
+                Some(Self::HostFailed)
+            }
+            _ => None,
         }
     }
 
@@ -201,6 +228,11 @@ impl Ending {
                 words.desktop_not_shared_help(name),
                 Some(words.desktop_try_again()),
             ),
+            Self::ApprovalRequired => (
+                words.desktop_approval_required_title(name),
+                words.desktop_approval_required_help(name),
+                Some(words.desktop_try_again()),
+            ),
             Self::Declined => (
                 words.desktop_declined_title(name),
                 words.desktop_declined_help(name),
@@ -220,6 +252,16 @@ impl Ending {
                 words.desktop_host_permission_title(name),
                 words.desktop_host_permission_help(name),
                 Some(words.desktop_try_again()),
+            ),
+            Self::Unavailable => (
+                words.desktop_unavailable_title(name),
+                words.desktop_unavailable_help(name),
+                Some(words.desktop_try_again()),
+            ),
+            Self::Unsupported => (
+                words.desktop_unsupported_title(name),
+                words.desktop_unsupported_help(),
+                None,
             ),
             Self::DisplayGone => (
                 words.desktop_display_gone_title(name),
@@ -356,13 +398,18 @@ impl Desktop {
 
     /// How the desktop is doing now. Blocks.
     fn check(&self) -> Check {
-        let ended = self.service.end().map(Ending::from_end).or_else(|| {
-            if let Some(error) = self.viewer.error() {
+        let ended = match self.service.end() {
+            Some(end) => Some(Ending::from_end(end)),
+            None if self.service.is_cancelled() => Some(
+                connection::close_cause(&self.core, &self.owner)
+                    .and_then(Ending::from_close)
+                    .unwrap_or(Ending::Lost),
+            ),
+            None => self.viewer.error().map(|error| {
                 tracing::warn!(%error, "the desktop's picture failed");
-                return Some(Ending::Failed);
-            }
-            self.service.is_cancelled().then_some(Ending::Lost)
-        });
+                Ending::Failed
+            }),
+        };
         let phase = self
             .core
             .controller_session(self.connection)
@@ -1104,6 +1151,80 @@ mod tests {
     }
 
     #[test]
+    fn desktop_recovery_follows_the_facade_error_and_the_live_stream_end() {
+        use vnilink_app::domain::Error;
+        let words = crate::language::english_catalog();
+        for (error, expected, advice, retry) in [
+            (
+                Error::NotPaired,
+                Ending::NotPaired,
+                "Pair the two computers",
+                false,
+            ),
+            (
+                Error::Unauthorized,
+                Ending::NotShared,
+                "Access & Security",
+                true,
+            ),
+            (
+                Error::NotAdmitted,
+                Ending::ApprovalRequired,
+                "approve the connection",
+                true,
+            ),
+            (
+                Error::Declined,
+                Ending::Declined,
+                "before sending another request",
+                true,
+            ),
+            (
+                Error::Unanswered,
+                Ending::Unanswered,
+                "Try again when they’re there",
+                true,
+            ),
+            (
+                Error::Unsupported("capture"),
+                Ending::Unavailable,
+                "active display",
+                true,
+            ),
+            (
+                Error::SystemRefused("capture"),
+                Ending::HostPermission,
+                "system settings",
+                true,
+            ),
+            (
+                Error::IncompatibleVersion,
+                Ending::Unsupported,
+                "Update VniLink",
+                false,
+            ),
+        ] {
+            let ending = Ending::from_error(&FfiError::from(error));
+            assert_eq!(ending, expected);
+            let wording = ending.wording("Studio", &words);
+            assert!(wording.body.contains(advice), "{}", wording.body);
+            assert_eq!(wording.retry.is_some(), retry);
+        }
+        let revoked = Ending::from_end(FfiDesktopEnd::Revoked);
+        assert_eq!(
+            Ending::from_close(FfiCloseCause::Revoked),
+            Some(revoked.clone())
+        );
+        let wording = revoked.wording("Studio", &words);
+        assert!(wording.body.contains("turn screen sharing back on"));
+        assert!(wording.retry.is_some());
+        assert_eq!(
+            Ending::from_close(FfiCloseCause::Failed(FfiStreamFailure::Permission)),
+            Some(Ending::HostPermission)
+        );
+    }
+
+    #[test]
     fn engine_answers_become_the_endings_the_tab_explains() {
         let errors = [
             FfiError::Declined,
@@ -1137,7 +1258,7 @@ mod tests {
             [
                 "Studio Mac declined this computer.",
                 "Nobody at Studio Mac answered.",
-                "Studio Mac doesn’t share its screen with this computer.",
+                "Studio Mac needs to approve this computer.",
                 "Another computer is using Studio Mac.",
                 "Studio Mac doesn’t share its screen with this computer.",
                 "VniLink couldn’t reach Studio Mac.",

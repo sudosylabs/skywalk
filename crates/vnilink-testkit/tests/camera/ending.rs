@@ -144,9 +144,9 @@ fn a_failed_capture_fails_the_camera_and_keeps_the_connection() -> TestResult {
         &host,
         Ending::CaptureFails,
         expect![[r#"
-        viewer learned: Some(Stopped)
+        viewer learned: Some(Unavailable)
         controller:
-          camera: camera picture ended closed_here=false reason=Stopped service=1
+          camera: camera picture ended closed_here=false reason=Unavailable service=1
         host:
           camera: camera opened fps=30 height=480 service=1 width=640
           camera: camera capture ended failed=true sent=1 service=1
