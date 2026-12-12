@@ -95,8 +95,6 @@ pub enum Ending {
     NotPaired,
     /// This computer's connection engine isn't open.
     EngineClosed,
-    /// This computer can't show a remote desktop yet.
-    NotOnThisComputer,
     /// Anything else; what it was is in the log.
     Failed,
 }
@@ -131,7 +129,6 @@ impl Phase {
             "unreachable" => Ending::Unreachable,
             "not-paired" => Ending::NotPaired,
             "engine-closed" => Ending::EngineClosed,
-            "not-on-this-computer" => Ending::NotOnThisComputer,
             "failed" => Ending::Failed,
             _ => return None,
         };
@@ -243,11 +240,6 @@ impl Ending {
                 words.desktop_engine_closed_title(),
                 words.desktop_engine_closed_help(),
                 Some(words.desktop_try_again()),
-            ),
-            Self::NotOnThisComputer => (
-                words.desktop_not_on_this_computer_title(),
-                words.desktop_not_on_this_computer_help(),
-                None,
             ),
             Self::Failed => (
                 words.desktop_failed_title(name),
@@ -651,10 +643,6 @@ impl DesktopSession {
             self.end(Ending::EngineClosed, cx);
             return;
         };
-        if cfg!(not(target_os = "macos")) {
-            self.end(Ending::NotOnThisComputer, cx);
-            return;
-        }
         self.core = Some(core.clone());
         let endpoint = self.device.id.to_string();
         self.connecting = Some(cx.spawn(async move |this, cx| {
