@@ -228,8 +228,23 @@ impl FakePortal {
         #[zbus(connection)] connection: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
+        let offered = self
+            .5
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|(_, token)| token.clone());
         let mut props = HashMap::new();
-        props.insert("size", Value::from((1920i32, 1080i32)));
+        let (id, size, position) = match offered.as_deref() {
+            Some("next-token") => ("second", (1920i32, 1080i32), (0i32, 0i32)),
+            Some("last-token") => ("second", (1280, 720), (1920, 0)),
+            _ => ("first", (1920, 1080), (0, 0)),
+        };
+        if offered.is_some() {
+            props.insert("id", Value::from(id));
+        }
+        props.insert("size", Value::from(size));
+        props.insert("position", Value::from(position));
         props.insert("source_type", Value::from(1u32));
         let mut result = HashMap::new();
         result.insert(
@@ -515,7 +530,7 @@ fn real_portal_notify_transport_preserves_all_events() {
                             None,
                         )
                     });
-                    let (_fd, node, logical, _, control) = ready_rx
+                    let (_fd, node, monitor, _, control) = ready_rx
                         .recv_timeout(Duration::from_secs(2))
                         .unwrap()
                         .unwrap();
@@ -524,7 +539,7 @@ fn real_portal_notify_transport_preserves_all_events() {
                     let mut input = WaylandInput {
                         connection,
                         pixels: (3840, 2160),
-                        logical,
+                        logical: monitor.logical,
                         origin: (0, 0),
                     };
                     // Movement is not waited for and arrives before the key
@@ -572,7 +587,8 @@ fn real_portal_notify_transport_preserves_all_events() {
                 .unwrap();
             assert!(grant.cursor_metadata);
             assert!(grant.control);
-            assert_eq!(grant.logical, (1920, 1080));
+            assert_eq!(grant.monitor.logical, (1920, 1080));
+            assert!(!grant.monitor.identifiable());
             assert_eq!(grant.node, 42);
             grant.session.close().await.unwrap();
             assert_eq!(closed.load(Ordering::Relaxed), 3);
@@ -618,18 +634,37 @@ fn real_portal_notify_transport_preserves_all_events() {
                 Some((2, Some("kept-token".to_owned())))
             );
             assert_eq!(kept.token().as_deref(), Some("next-token"));
+            assert!(restored.monitor.identifiable());
             restored.session.close().await.unwrap();
+            let kept = kept.restore_only();
+            let switched = open_grant(
+                &vnilink::BackendStartup::new(Duration::from_secs(5)),
+                Some(&kept),
+            )
+            .await
+            .unwrap();
+            assert_eq!(switched.monitor.logical, restored.monitor.logical);
+            assert!(
+                switched.monitor != restored.monitor,
+                "a different monitor of the same size"
+            );
+            switched.session.close().await.unwrap();
             // The portal is free to stop granting persistence. Its previous
             // token must not survive as evidence that another restore is safe.
             kept.keep("last-token").unwrap();
-            let kept = kept.restore_only();
+            granted.store(false, Ordering::Relaxed);
             let temporary = open_grant(
                 &vnilink::BackendStartup::new(Duration::from_secs(5)),
                 Some(&kept),
             )
             .await
             .unwrap();
+            assert!(!temporary.control);
+            assert_eq!(temporary.monitor.logical, (1280, 720));
+            assert_eq!(temporary.monitor.position, Some((1920, 0)));
+            assert!(temporary.monitor != switched.monitor);
             temporary.session.close().await.unwrap();
+            granted.store(true, Ordering::Relaxed);
             assert!(kept.token().is_none());
             let dialogs = offers.lock().unwrap().len();
             assert!(open_grant(
@@ -642,6 +677,21 @@ fn real_portal_notify_transport_preserves_all_events() {
                 offers.lock().unwrap().len(),
                 dialogs,
                 "no new dialog without a token"
+            );
+            kept.mark_declined().unwrap();
+            let reopened = crate::ScreenGrant::at(directory.join("screen-grant"));
+            assert!(matches!(
+                open_grant(
+                    &vnilink::BackendStartup::new(Duration::from_secs(5)),
+                    Some(&reopened),
+                )
+                .await,
+                Err(Error::CaptureDenied(_))
+            ));
+            assert_eq!(
+                offers.lock().unwrap().len(),
+                dialogs,
+                "no dialog on restart"
             );
             let _ = std::fs::remove_dir_all(&directory);
             let closed_before = closed.load(Ordering::Relaxed);

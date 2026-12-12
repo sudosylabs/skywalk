@@ -99,7 +99,7 @@ pub use dbus::open_monitor;
 #[cfg(target_os = "linux")]
 pub use pipewire::{PortalBuffer, PortalCapture, PortalDelivery, PortalFormat};
 #[cfg(target_os = "linux")]
-pub use wayland::{WaylandCapture, WaylandInput};
+pub use wayland::{PortalMonitor, WaylandCapture, WaylandInput};
 
 #[cfg(test)]
 #[path = "tests.rs"]

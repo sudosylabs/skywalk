@@ -14,8 +14,8 @@
 //!   [`CHECK_EVERY`]: when the main display changes, or its size does, the host is replaced.
 //! - Windows: the primary screen, through Desktop Duplication; the host follows its size.
 //! - Linux: the screen someone at this computer chooses in the desktop portal's dialog. The
-//!   portal's consent is kept in the installation, so the dialog appears once; a declined or
-//!   ended consent is asked again only when screen sharing is turned on again.
+//!   portal may return a restore token for the next start. After a refusal or revocation,
+//!   turning screen sharing off and on lets the host ask again.
 //!
 //! A host idles until a viewer connects, and captures only while someone watches; whether a
 //! paired computer may watch is still the engine's decision, from its sharing policy and that
@@ -66,21 +66,26 @@ fn start(
     core: &VnilinkCore,
     screen: Screen,
     grant: Option<std::path::PathBuf>,
+    enabled_again: bool,
 ) -> Result<Host, FfiError> {
     #[cfg(target_os = "macos")]
     {
-        let _ = grant;
+        let _ = (grant, enabled_again);
         core.host_display(screen)
     }
     #[cfg(windows)]
     {
-        let _ = (screen, grant);
+        let _ = (screen, grant, enabled_again);
         core.windows_host()
     }
     #[cfg(target_os = "linux")]
     {
         let _ = screen;
-        core.linux_host(grant)
+        if enabled_again {
+            core.enable_linux_host(grant)
+        } else {
+            core.linux_host(grant)
+        }
     }
 }
 
@@ -108,6 +113,34 @@ fn retry_after(failures: u32) -> Duration {
     wait.min(Duration::from_secs(5 * 60))
 }
 
+/// A stopped portal host cannot be reopened by a permission refresh, a
+/// screen change or another connection. Its owner must enable sharing again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sharing {
+    Loading,
+    Off,
+    Enabled,
+    EnabledAgain,
+    Ended,
+}
+
+impl Sharing {
+    fn setting_changed(self, on: Option<bool>) -> Self {
+        match (self, on) {
+            (Self::Ended, None) => Self::Ended,
+            (_, None) => Self::Loading,
+            (_, Some(false)) => Self::Off,
+            (Self::Loading, Some(true)) => Self::Enabled,
+            (Self::Off, Some(true)) => Self::EnabledAgain,
+            (state, Some(true)) => state,
+        }
+    }
+
+    fn enabled(self) -> bool {
+        matches!(self, Self::Enabled | Self::EnabledAgain)
+    }
+}
+
 pub struct Hosting {
     /// The screen now, as last read.
     screen: Option<Screen>,
@@ -118,11 +151,7 @@ pub struct Hosting {
     refused: Option<Screen>,
     failures: u32,
     retry: Option<Task<()>>,
-    /// A host that ended for good, as a declined portal consent: not started again until
-    /// screen sharing is turned on again.
-    ended: bool,
-    /// Whether screen sharing was on at the last look.
-    sharing: bool,
+    sharing: Sharing,
     /// Starts or stops a host; a change meanwhile is applied once it is done.
     applying: Option<Task<()>>,
     apply_again: bool,
@@ -131,9 +160,7 @@ pub struct Hosting {
 }
 
 /// Keeps the one [`Hosting`] for the application's life.
-struct GlobalHosting {
-    _hosting: Entity<Hosting>,
-}
+struct GlobalHosting(Entity<Hosting>);
 
 impl Global for GlobalHosting {}
 
@@ -142,7 +169,16 @@ impl Hosting {
     /// [`Permissions`] globals must be set.
     pub fn start(cx: &mut App) {
         let hosting = cx.new(Self::new);
-        cx.set_global(GlobalHosting { _hosting: hosting });
+        cx.set_global(GlobalHosting(hosting));
+    }
+
+    pub(crate) fn global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalHosting>()
+            .map(|global| global.0.clone())
+    }
+
+    pub(crate) fn needs_restart(&self) -> bool {
+        self.sharing == Sharing::Ended
     }
 
     fn new(cx: &mut Context<Self>) -> Self {
@@ -181,8 +217,7 @@ impl Hosting {
             refused: None,
             failures: 0,
             retry: None,
-            ended: false,
-            sharing: false,
+            sharing: Sharing::Loading,
             applying: None,
             apply_again: false,
             _watch: watch,
@@ -198,7 +233,8 @@ impl Hosting {
             tracing::info!(target: "vnilink::workbench", %why, "the screen is no longer hosted");
             let host = self.hosted.take();
             cx.background_spawn(async move { drop(host) }).detach();
-            self.ended = true;
+            self.sharing = Sharing::Ended;
+            cx.notify();
         }
         if screen != self.screen {
             self.screen = screen;
@@ -212,12 +248,15 @@ impl Hosting {
         let sharing = Engine::global(cx)
             .read(cx)
             .access()
-            .is_some_and(|access| access.sharing.view);
-        if sharing && !self.sharing {
-            self.ended = false;
-            self.forgive();
+            .map(|access| access.sharing.view);
+        let next = self.sharing.setting_changed(sharing);
+        if self.sharing != next {
+            self.sharing = next;
+            if next.enabled() {
+                self.forgive();
+            }
+            cx.notify();
         }
-        self.sharing = sharing;
         self.apply(cx);
     }
 
@@ -234,7 +273,7 @@ impl Hosting {
     fn wanted(&self, cx: &App) -> Option<(Screen, Arc<VnilinkCore>, Option<std::path::PathBuf>)> {
         let engine = Engine::global(cx).read(cx);
         let core = engine.core()?;
-        if !self.sharing || self.ended {
+        if !self.sharing.enabled() {
             return None;
         }
         if !Permissions::global(cx)
@@ -255,8 +294,14 @@ impl Hosting {
         }
         let wanted = self.wanted(cx);
         let hosted = self.hosted.as_ref().map(|(screen, _)| *screen);
-        if wanted.as_ref().map(|(screen, ..)| *screen) == hosted {
+        let enabled_again = self.sharing == Sharing::EnabledAgain && wanted.is_some();
+        if !enabled_again && wanted.as_ref().map(|(screen, ..)| *screen) == hosted {
             return;
+        }
+        // Consume this one local action. Subsequent refreshes and automatic
+        // retries must respect any refusal returned by the new host.
+        if enabled_again {
+            self.sharing = Sharing::Enabled;
         }
         let old = self.hosted.take();
         self.applying = Some(cx.spawn(async move |this, cx| {
@@ -266,7 +311,7 @@ impl Hosting {
                         host.stop();
                     }
                     let (screen, core, grant) = wanted?;
-                    Some((screen, start(&core, screen, grant)))
+                    Some((screen, start(&core, screen, grant, enabled_again)))
                 })
                 .await;
             this.update(cx, |hosting, cx| {
@@ -305,6 +350,25 @@ impl Hosting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshing_an_enabled_setting_cannot_restart_a_declined_portal() {
+        assert_eq!(
+            Sharing::Loading.setting_changed(Some(true)),
+            Sharing::Enabled
+        );
+        let sharing = Sharing::Ended
+            .setting_changed(None)
+            .setting_changed(Some(true));
+        assert_eq!(sharing, Sharing::Ended);
+        let off = sharing.setting_changed(Some(false));
+        assert_eq!(off, Sharing::Off);
+        assert_eq!(off.setting_changed(Some(true)), Sharing::EnabledAgain);
+        assert_eq!(
+            off.setting_changed(None).setting_changed(Some(true)),
+            Sharing::Enabled
+        );
+    }
 
     #[test]
     fn a_failing_host_waits_longer_each_time_up_to_five_minutes() {

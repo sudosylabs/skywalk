@@ -110,6 +110,22 @@ impl Drop for LinuxHost {
 }
 
 impl VnilinkCore {
+    /// Start after the local owner turned screen sharing off and on.
+    /// Loading an enabled preference at launch uses `linux_host` instead.
+    pub fn enable_linux_host(
+        &self,
+        grant: Option<std::path::PathBuf>,
+    ) -> Result<LinuxHost, FfiError> {
+        if let Some(path) = grant.as_ref() {
+            vnilink_linux::ScreenGrant::at(path)
+                .allow_prompt()
+                .map_err(|error| FfiError::Unsupported {
+                    message: refusal(&error),
+                })?;
+        }
+        self.linux_host(grant)
+    }
+
     /// Hosts the monitor chosen in the portal dialog for remote desktop
     /// viewers, with the keyboard and pointer of the same grant when it
     /// allows them. Sharing policy and peer grants still decide who may view.
@@ -255,8 +271,9 @@ enum Restoration {
 fn restoration(
     previous: vnilink_linux::GrantedScreen,
     now: vnilink_linux::GrantedScreen,
+    same_monitor: bool,
 ) -> Restoration {
-    if previous == now {
+    if previous == now && same_monitor {
         Restoration::Resume
     } else {
         Restoration::Replace
@@ -313,15 +330,42 @@ fn serve(
     };
     let kept = || grant.as_ref().map(vnilink_linux::ScreenGrant::at);
     let restorable = || kept().is_some_and(|grant| grant.token().is_some());
+    let declined = || {
+        report_consent(core, false, false);
+        if let Some(grant) = kept() {
+            vnilink::ignored!(
+                vnilink::trace::CAPTURE,
+                "the screen sharing refusal could not be kept for the next start",
+                grant.mark_declined()
+            );
+        }
+    };
     let refused = |error: &vnilink_media::Error| {
         if stop.load(Ordering::Acquire) {
             return;
         }
         if matches!(error, vnilink_media::Error::CaptureDenied(_)) {
-            report_consent(core, false, false);
+            declined();
         }
         set(false, Some(refusal(error)));
     };
+    if let Some(grant) = kept() {
+        match grant.declined() {
+            Ok(true) => {
+                report_consent(core, false, false);
+                set(
+                    false,
+                    Some("Screen sharing was declined on this computer.".into()),
+                );
+                return;
+            }
+            Err(error) => {
+                refused(&error);
+                return;
+            }
+            Ok(false) => {}
+        }
+    }
     let startup = vnilink::BackendStartup::with_stop(Arc::clone(stop), CONSENT_TIMEOUT);
     // Previous geometry and permissions describe a past session only.
     let first = match WaylandCapture::open(startup, kept()) {
@@ -332,9 +376,12 @@ fn serve(
         }
     };
     let mut screen = described(&first);
-    let input = Arc::new(Mutex::new(first.desktop()));
+    let mut monitor = first.monitor().clone();
+    let mut input = Arc::new(Mutex::new(first.desktop()));
     let mut capture = Some(first);
-    let mut releases = restorable();
+    // When the compositor supplies no stable identity, keep the same
+    // session as for an ephemeral grant. Two monitors can have equal size.
+    let mut releases = monitor.identifiable() && restorable();
     let mut registration = match install(core, stop, screen, &input) {
         Ok(registration) => registration,
         Err(error) => {
@@ -350,14 +397,7 @@ fn serve(
             // The compositor gives no reliable distinction between a grant
             // closed by its user and a lock that closes the whole session.
             // Neither is permission to open another dialog.
-            report_consent(core, false, false);
-            if let Some(grant) = kept() {
-                vnilink::ignored!(
-                    vnilink::trace::CAPTURE,
-                    "the ended screen grant could not be retired",
-                    grant.forget()
-                );
-            }
+            declined();
             set(
                 false,
                 Some("Screen sharing was ended on this computer.".into()),
@@ -401,15 +441,19 @@ fn serve(
                 }
             };
             let now = described(&opened);
-            releases = restorable();
-            *input.lock().unwrap_or_else(|e| e.into_inner()) = opened.desktop();
-            match restoration(screen, now) {
-                Restoration::Resume => registration.set_input_active(now.control),
+            releases = opened.monitor().identifiable() && restorable();
+            match restoration(screen, now, opened.monitor() == &monitor) {
+                Restoration::Resume => {
+                    *input.lock().unwrap_or_else(|e| e.into_inner()) = opened.desktop();
+                    registration.set_input_active(now.control);
+                }
                 Restoration::Replace => {
                     // Retire the old geometry and input lease before any
                     // frame or input can cross into the new grant.
                     drop(registration);
+                    monitor = opened.monitor().clone();
                     screen = now;
+                    input = Arc::new(Mutex::new(opened.desktop()));
                     registration = match install(core, stop, screen, &input) {
                         Ok(registration) => registration,
                         Err(error) => {
@@ -506,7 +550,8 @@ mod tests {
             separate_cursor: true,
             control: true,
         };
-        assert_eq!(restoration(first, first), Restoration::Resume);
+        assert_eq!(restoration(first, first, true), Restoration::Resume);
+        assert_eq!(restoration(first, first, false), Restoration::Replace);
         for changed in [
             vnilink_linux::GrantedScreen {
                 control: false,
@@ -521,7 +566,7 @@ mod tests {
                 ..first
             },
         ] {
-            assert_eq!(restoration(first, changed), Restoration::Replace);
+            assert_eq!(restoration(first, changed, true), Restoration::Replace);
         }
     }
 

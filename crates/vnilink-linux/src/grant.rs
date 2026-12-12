@@ -9,10 +9,9 @@
 //! starts.
 //!
 //! Asked to keep a grant until it is revoked, the RemoteDesktop and
-//! ScreenCast portals answer a start with a restore token. Offered on the
-//! next start, it shares the same screen without asking anyone again, and
-//! each start answers with the token for the next. The first start, and
-//! any after the grant is revoked in the system's privacy settings, ask.
+//! ScreenCast portals may answer a start with a restore token. Offered on
+//! the next start, it lets the portal restore consent or ask again. Each
+//! token is valid for one attempt and the portal can decline to replace it.
 //!
 //! The token stands for that consent. For an application that is not
 //! sandboxed the portal cannot tell which program offers it, so it is kept
@@ -26,15 +25,24 @@ use std::path::{Path, PathBuf};
 
 use vnilink_media::Error;
 
+// Portal tokens are single-line. Store a refusal in the same private
+// installation file so reset retires either decision and never both.
+const DECLINED: &str = "vnilink:screen-sharing\ndeclined";
+
+enum Decision {
+    Ask,
+    Declined,
+    Restore(String),
+}
+
 /// Where one restore token is kept.
 pub struct ScreenGrant {
     path: PathBuf,
     restore_only: bool,
 }
 
-/// What a kept grant shares, learned when it was last opened, so a host can
-/// offer the screen without opening the portal, and without the compositor
-/// announcing a share no one is watching.
+/// What a portal session shares. A previous description alone grants no
+/// access. The current session determines the geometry and input permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrantedScreen {
     pub width: u16,
@@ -60,24 +68,75 @@ impl ScreenGrant {
         self
     }
 
+    fn decision(&self) -> Result<Decision, Error> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Decision::Ask),
+            Err(_) => {
+                return Err(Error::InvalidSetting(
+                    "the previous screen sharing decision could not be read",
+                ))
+            }
+        };
+        let token = text.trim();
+        if token == DECLINED {
+            return Ok(Decision::Declined);
+        }
+        if token.is_empty() || token.contains(['\n', '\r']) {
+            return Err(Error::InvalidSetting(
+                "the previous screen sharing decision is malformed",
+            ));
+        }
+        Ok(Decision::Restore(token.to_owned()))
+    }
+
+    /// Remember a refusal across starts. If replacement fails, retire the
+    /// old token anyway so a later start cannot offer the withdrawn grant.
+    pub fn mark_declined(&self) -> Result<(), Error> {
+        if let Err(error) = replace_private(&self.path, DECLINED) {
+            if !matches!(self.decision(), Ok(Decision::Declined)) {
+                self.forget()?;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Only turning sharing back on locally permits another dialog.
+    /// Preserve a valid restore token when there was no refusal.
+    pub fn allow_prompt(&self) -> Result<(), Error> {
+        if matches!(self.decision()?, Decision::Declined) {
+            self.forget()?;
+        }
+        Ok(())
+    }
+
+    pub fn declined(&self) -> Result<bool, Error> {
+        Ok(matches!(self.decision()?, Decision::Declined))
+    }
+
     /// The portal spends a token on one attempt. A later start can rely
     /// only on a fresh token the portal returned and we actually kept.
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn take_token(&self) -> Result<Option<String>, Error> {
-        let token = self.token();
-        if token.is_some() {
-            self.forget()?;
-        } else if self.restore_only {
-            return Err(Error::CaptureRejected(
+        match self.decision()? {
+            Decision::Declined => Err(Error::CaptureDenied(
+                "screen sharing was declined on this computer",
+            )),
+            Decision::Restore(token) => {
+                self.forget()?;
+                Ok(Some(token))
+            }
+            Decision::Ask if self.restore_only => Err(Error::CaptureRejected(
                 "the previous screen sharing grant is unavailable",
-            ));
+            )),
+            Decision::Ask => Ok(None),
         }
-        Ok(token)
     }
 
     /// Retire the restore token after a local revocation. A remembered
     /// screen without its token cannot reopen a portal session.
-    pub fn forget(&self) -> Result<(), Error> {
+    pub(crate) fn forget(&self) -> Result<(), Error> {
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -87,12 +146,13 @@ impl ScreenGrant {
         }
     }
 
-    /// The token from the last start, if any. A missing, unreadable or
-    /// empty file is no grant: the portal then asks.
+    /// The token from the last start, if any. Absence of a token alone
+    /// does not authorize another dialog.
     pub fn token(&self) -> Option<String> {
-        let text = std::fs::read_to_string(&self.path).ok()?;
-        let token = text.trim();
-        (!token.is_empty() && !token.contains(['\n', '\r'])).then(|| token.to_owned())
+        match self.decision() {
+            Ok(Decision::Restore(token)) => Some(token),
+            _ => None,
+        }
     }
 
     /// Keeps the token the portal answered a start with, replacing the last
@@ -101,6 +161,11 @@ impl ScreenGrant {
         if token.trim().is_empty() || token.contains(['\n', '\r']) {
             return Err(Error::InvalidSetting(
                 "the portal's restore token is malformed",
+            ));
+        }
+        if self.declined()? {
+            return Err(Error::CaptureDenied(
+                "screen sharing was declined on this computer",
             ));
         }
         replace_private(&self.path, token)

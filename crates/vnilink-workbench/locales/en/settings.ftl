@@ -181,6 +181,7 @@ settings-control-start-at-sign-in-failed = This computer did not let VniLink cha
 settings-control-choose-folder = Choose
 settings-control-unsupported = Not available on this computer
 settings-control-sharing-unavailable = This computer’s installation could not be opened, so what it shares can’t be shown.
+settings-control-screen-ended = Screen sharing stopped. Turn “Screen viewing and remote control” off and on to choose a screen again.
 settings-control-settings-unavailable = This computer’s installation could not be opened, so these settings can’t be shown.
 settings-control-reading-sharing = Reading what this computer shares…
 settings-control-reading-settings = Reading this computer’s settings…

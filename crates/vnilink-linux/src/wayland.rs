@@ -179,12 +179,30 @@ impl HostDesktop for WaylandInput {
     }
 }
 
+/// The monitor described by one portal grant. Unlike a PipeWire node ID,
+/// a stream ID can identify the source across restored sessions. Compositor
+/// geometry can differ from the captured pixel size used by the encoder.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PortalMonitor {
+    id: Option<String>,
+    mapping: Option<String>,
+    position: Option<(i32, i32)>,
+    logical: (i32, i32),
+}
+
+impl PortalMonitor {
+    pub fn identifiable(&self) -> bool {
+        self.id.is_some() || self.mapping.is_some()
+    }
+}
+
 /// Capture and input share the same consent and are revoked together.
 /// Someone may allow the screen without remote interaction: the grant is
 /// then view-only, and its session still ends the capture when revoked.
 /// A [`ScreenGrant`] lets the portal return a single-use token for the
 /// next start. It may decline to provide one.
 pub struct WaylandCapture {
+    monitor: PortalMonitor,
     capture: PortalCapture,
     input: WaylandInput,
     cursor_metadata: bool,
@@ -213,7 +231,7 @@ impl WaylandCapture {
             .map_err(|_| Error::CaptureRejected("the Wayland input worker could not start"))?;
         // Consent may need human interaction. Cancellation in the GTK layer
         // fences installation; a lost receiver makes the worker close its grant.
-        let (fd, node, logical, cursor_metadata, control) = match startup.receive(&ready_rx) {
+        let (fd, node, monitor, cursor_metadata, control) = match startup.receive(&ready_rx) {
             Ok(result) => result?,
             Err(error) => {
                 connection.close();
@@ -234,10 +252,11 @@ impl WaylandCapture {
         let input = WaylandInput {
             connection,
             pixels: capture.size(),
-            logical,
+            logical: monitor.logical,
             origin: (0, 0),
         };
         let source = Self {
+            monitor,
             capture,
             input,
             cursor_metadata,
@@ -245,6 +264,9 @@ impl WaylandCapture {
         };
         startup.check().map_err(startup_error)?;
         Ok(source)
+    }
+    pub fn monitor(&self) -> &PortalMonitor {
+        &self.monitor
     }
     pub fn separate_cursor(&self) -> bool {
         self.cursor_metadata
@@ -303,13 +325,13 @@ impl Drop for WaylandCapture {
     }
 }
 
-type Ready = Result<(OwnedFd, u32, (i32, i32), bool, bool), Error>;
+type Ready = Result<(OwnedFd, u32, PortalMonitor, bool, bool), Error>;
 struct Grant {
     proxy: RemoteDesktop,
     session: Session<RemoteDesktop>,
     fd: OwnedFd,
     node: u32,
-    logical: (i32, i32),
+    monitor: PortalMonitor,
     cursor_metadata: bool,
     /// Keyboard and pointer were granted with the screen.
     control: bool,
@@ -400,6 +422,15 @@ async fn open_grant(
             .size()
             .filter(|(w, h)| *w > 0 && *h > 0)
             .ok_or(ashpd::Error::Response(ashpd::desktop::ResponseError::Other))?;
+        let monitor = PortalMonitor {
+            id: stream.id().filter(|id| !id.is_empty()).map(str::to_owned),
+            mapping: stream
+                .mapping_id()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+            position: stream.position(),
+            logical,
+        };
         let node = stream.pipe_wire_node_id();
         let fd = cast
             .open_pipe_wire_remote(&session, Default::default())
@@ -427,7 +458,7 @@ async fn open_grant(
             cursor_metadata,
             "the RemoteDesktop portal granted a session"
         );
-        Ok::<_, ashpd::Error>((fd, node, logical, cursor_metadata, control))
+        Ok::<_, ashpd::Error>((fd, node, monitor, cursor_metadata, control))
     };
     let result = tokio::select! {
         biased;
@@ -435,12 +466,12 @@ async fn open_grant(
         result = work => result,
     };
     match result {
-        Ok((fd, node, logical, cursor_metadata, control)) => Ok(Grant {
+        Ok((fd, node, monitor, cursor_metadata, control)) => Ok(Grant {
             proxy,
             session,
             fd,
             node,
-            logical,
+            monitor,
             cursor_metadata,
             control,
         }),
@@ -527,7 +558,7 @@ fn worker_main(
         session,
         fd,
         node,
-        logical,
+        monitor,
         cursor_metadata,
         control,
     } = grant;
@@ -556,7 +587,7 @@ fn worker_main(
     };
     if startup.check().is_ok()
         && ready
-            .send(Ok((fd, node, logical, cursor_metadata, control)))
+            .send(Ok((fd, node, monitor, cursor_metadata, control)))
             .is_ok()
     {
         while !connection.closed.load(Ordering::Acquire) {

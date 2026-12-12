@@ -106,6 +106,11 @@ impl SettingsPage {
                 |this, _, window, cx| this.show_settings(window, cx),
             ));
         }
+        if rows().any(|row| matches!(row.kind, RowKind::Sharing { .. }))
+            && let Some(hosting) = crate::hosting::Hosting::global(cx)
+        {
+            subscriptions.push(cx.observe(&hosting, |_, _, cx| cx.notify()));
+        }
         // Devices come and go, so the page lists them each time it opens.
         if rows().any(|row| matches!(row.kind, RowKind::Media(_))) {
             Engine::global(cx).update(cx, |engine, cx| engine.list_media(cx));
@@ -606,7 +611,14 @@ impl SettingsPage {
                 )
             })
             .when_some(status, |section, (status, color)| {
-                section.child(div().text_size(text::SMALL).text_color(color).child(status))
+                section.child(
+                    div()
+                        .id(SharedString::from(format!("section-status-{index}")))
+                        .role(gpui_kit::Role::Status)
+                        .text_size(text::SMALL)
+                        .text_color(color)
+                        .child(status),
+                )
             })
             .into_any_element()
     }
@@ -888,7 +900,18 @@ fn engine_unread(section: &Section, cx: &App) -> Option<String> {
     let engine = Engine::global(cx).read(cx);
     let shares = section.rows.iter().any(|row| row.kind.reads_access());
     if engine.access().is_some() && engine.kept().is_some() {
-        shares.then(|| engine.access_notice(cx)).flatten()
+        shares
+            .then(|| engine.access_notice(cx))
+            .flatten()
+            .or_else(|| {
+                (section
+                    .rows
+                    .iter()
+                    .any(|row| matches!(row.kind, RowKind::Sharing { .. }))
+                    && crate::hosting::Hosting::global(cx)
+                        .is_some_and(|hosting| hosting.read(cx).needs_restart()))
+                .then(|| messages(cx).settings_control_screen_ended())
+            })
     } else if engine.has_failed() {
         Some(if shares {
             messages(cx).settings_control_sharing_unavailable()

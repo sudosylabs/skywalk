@@ -105,3 +105,51 @@ fn restoration_requires_a_new_token_after_every_attempt() {
     grant.forget().unwrap();
     assert!(grant.take_token().is_err(), "a revoked grant stays retired");
 }
+
+#[test]
+fn a_refusal_survives_reopening_until_the_owner_enables_sharing_again() {
+    let scratch = Scratch::new("declined");
+    let path = scratch.0.join("screen-grant");
+    let grant = ScreenGrant::at(&path);
+    grant.keep("previous").unwrap();
+    grant.allow_prompt().unwrap();
+    assert_eq!(grant.token().as_deref(), Some("previous"));
+    grant.mark_declined().unwrap();
+
+    let reopened = ScreenGrant::at(&path);
+    assert!(reopened.declined().unwrap());
+    assert!(reopened.token().is_none());
+    assert!(reopened.keep("late-token").is_err());
+    assert!(matches!(
+        reopened.take_token(),
+        Err(vnilink_media::Error::CaptureDenied(_))
+    ));
+    assert!(reopened.declined().unwrap());
+    reopened.allow_prompt().unwrap();
+    assert_eq!(reopened.take_token().unwrap(), None);
+    reopened.keep("new").unwrap();
+    assert_eq!(reopened.take_token().unwrap().as_deref(), Some("new"));
+}
+
+#[test]
+fn failure_to_store_a_refusal_still_retires_the_previous_token() {
+    let scratch = Scratch::new("failed-write");
+    let path = scratch.0.join("screen-grant");
+    let grant = ScreenGrant::at(&path);
+    grant.keep("revoked").unwrap();
+    let temporary = scratch
+        .0
+        .join(format!(".screen-grant.{}", std::process::id()));
+    std::fs::create_dir(temporary).unwrap();
+    assert!(grant.mark_declined().is_err());
+    assert!(ScreenGrant::at(&path).restore_only().take_token().is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_unreadable_decision_does_not_open_another_dialog() {
+    let scratch = Scratch::new("unreadable");
+    let grant = ScreenGrant::at(&scratch.0);
+    assert!(grant.take_token().is_err());
+    assert!(grant.allow_prompt().is_err());
+}
