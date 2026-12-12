@@ -83,6 +83,24 @@ fn live_snapshot_reports_pipeline_path_and_lease() -> TestResult {
             == DesktopControlState::Controlling)
             .then_some(())
     });
+    // Count the request before publishing any picture. An arriving
+    // keyframe satisfies a pending request even before the viewer sends
+    // it, including a frame published to refresh the loss report below.
+    desktop.request_keyframe()?;
+    wait_for(
+        "the viewer to count the keyframe it asked for",
+        DEFAULT_WAIT,
+        || {
+            let requested = controller
+                .core
+                .diagnostic_snapshot()
+                .expect("the viewer's snapshot")
+                .pipelines
+                .first()?
+                .keyframes_requested;
+            (requested >= 1).then_some(())
+        },
+    );
     // One frame, so the produce queue has something to count.
     let remote = host
         .hosted_for(ServiceKind::Desktop, controller)
@@ -167,21 +185,6 @@ fn live_snapshot_reports_pipeline_path_and_lease() -> TestResult {
                     .expect("another keyframe");
             }
             (loss == (Some(0), Some(0))).then_some(())
-        },
-    );
-    desktop.request_keyframe()?;
-    wait_for(
-        "the viewer to count the keyframe it asked for",
-        DEFAULT_WAIT,
-        || {
-            let requested = controller
-                .core
-                .diagnostic_snapshot()
-                .expect("the viewer's snapshot")
-                .pipelines
-                .first()?
-                .keyframes_requested;
-            (requested >= 1).then_some(())
         },
     );
     let viewer = &controller.core.diagnostic_snapshot()?.pipelines[0];
