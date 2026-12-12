@@ -72,6 +72,10 @@
 
 use super::*;
 
+mod admissions;
+pub(super) use admissions::Admissions;
+use admissions::Reservation;
+
 use std::collections::HashMap;
 
 use std::sync::atomic::Ordering;
@@ -212,6 +216,10 @@ pub(super) struct JobRecord {
     resumed_files: u64,
     skipped_files: u64,
     pub(super) waiting_file: Option<usize>,
+    /// Include the question in progress comparisons, even if a race asks
+    /// about the same name twice. Never restore an old dialog on restart.
+    #[serde(skip_deserializing)]
+    conflict: Option<job::ConflictId>,
     skipped_symlinks: u64,
     landed: HashMap<usize, String>,
     choices: HashMap<usize, ConflictChoice>,
@@ -255,6 +263,8 @@ impl JobRecord {
             self.attempt += 1;
         }
         if self.state != state {
+            self.conflict =
+                (state == JobState::WaitingDecision && !self.sender).then(job::ConflictId::new);
             let (from, to) = (self.state.name(), state.name());
             if state.is_terminal() {
                 tracing::info!(target: crate::trace::FILES, job = self.id, sender = self.sender, from, to, files_done = self.files_done, done_bytes = self.done_bytes, "job state");
@@ -264,6 +274,28 @@ impl JobRecord {
         }
         self.state = state;
     }
+    /// Match and consume one question under the same lock as its answer.
+    fn answer(
+        &mut self,
+        conflict: job::ConflictId,
+        choice: ConflictChoice,
+        apply_to_remaining: bool,
+    ) -> Result<(), Error> {
+        if self.state != JobState::WaitingDecision || self.conflict != Some(conflict) {
+            return Err(Error::InvalidSetting("the transfer question has changed"));
+        }
+        let file = self.waiting_file.ok_or(Error::Malformed)?;
+        if !self.sender {
+            self.choices.insert(file, choice);
+            if apply_to_remaining {
+                self.apply_remaining = Some(choice);
+            }
+        }
+        self.enter(JobState::Transferring);
+        self.waiting_file = None;
+        Ok(())
+    }
+
     /// A download of one `size`-byte file, as a receiver holds it.
     #[cfg(test)]
     pub(super) fn test_receiver(id: u64, size: u64) -> Self {
@@ -296,6 +328,7 @@ impl JobRecord {
             resumed_files: 0,
             skipped_files: 0,
             waiting_file: None,
+            conflict: None,
             landed: HashMap::new(),
             choices: HashMap::new(),
             apply_remaining: None,
@@ -366,12 +399,12 @@ impl JobRecord {
     }
 
     /// What a receiver's answer may change on its sender.
-    fn reported(&self) -> (JobState, [u64; 3], Option<String>, Option<usize>) {
+    fn reported(&self) -> (JobState, [u64; 3], Option<String>, Option<job::ConflictId>) {
         (
             self.state,
             [self.done_bytes, self.files_done, self.skipped_files],
             self.error.clone(),
-            self.waiting_file,
+            self.conflict,
         )
     }
 
@@ -428,6 +461,11 @@ impl JobRecord {
             return 0;
         };
         if !self.sender || !matches!(self.state, JobState::Serving | JobState::Transferring) {
+            return 0;
+        }
+        // The manifest prefix includes skipped files. Once the receiver
+        // skipped one, use its confirmed byte count for progress.
+        if self.skipped_files != 0 {
             return 0;
         }
         let before = self
@@ -498,6 +536,7 @@ impl JobRecord {
             resumed_files: self.resumed_files,
             skipped_files: self.skipped_files,
             skipped_symlinks: self.skipped_symlinks,
+            conflict: self.conflict,
             waiting_file: self
                 .waiting_file
                 .and_then(|index| Some(self.file(index)?.path.clone())),
@@ -757,13 +796,6 @@ fn retention_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-fn allocate_job_id(shared: &Shared) -> Result<u64, Error> {
-    shared
-        .job_next
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .map_err(|_| Error::Busy)
 }
 
 /// Re-checks a sending leg's files against its manifest through the
@@ -1405,6 +1437,7 @@ mod lifecycle_tests {
             resumed_files: 0,
             skipped_files: 0,
             waiting_file: None,
+            conflict: None,
             skipped_symlinks: 0,
             landed: HashMap::new(),
             choices: HashMap::new(),
@@ -1747,6 +1780,25 @@ mod retry_tests {
         Core::retry_settled(&mut record);
         assert!(record.retry.is_none());
         assert!(record.error.is_none());
+    }
+
+    #[test]
+    fn asking_about_the_same_name_twice_invalidates_the_first_answer() {
+        let mut job = JobRecord::test_receiver(1, 1);
+        job.enter(JobState::WaitingDecision);
+        job.waiting_file = Some(0);
+        let first = job.snapshot().conflict.unwrap();
+        let progress = job.progress_line();
+        job.answer(first, ConflictChoice::KeepBoth, false).unwrap();
+        job.choices.clear();
+        job.enter(JobState::WaitingDecision);
+        job.waiting_file = Some(0);
+        assert_ne!(job.progress_line(), progress);
+        assert!(job.answer(first, ConflictChoice::Replace, true).is_err());
+        assert!(job.choices.is_empty());
+        assert!(job.apply_remaining.is_none());
+        let restored: JobRecord = serde_json::from_str(&progress).unwrap();
+        assert!(restored.conflict.is_none());
     }
 
     /// The file moving now is the receiver's own place, or for a sender the

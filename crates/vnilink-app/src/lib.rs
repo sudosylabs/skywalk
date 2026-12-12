@@ -115,6 +115,8 @@ pub use storage::{CredentialStore, FfiRelay, FfiRelayInput};
 #[cfg(windows)]
 pub use windows::WindowsHost;
 
+pub use vnilink::ConflictId as FfiConflictId;
+
 pub use error::FfiError;
 pub use events::{EventPoller, VideoPoller};
 pub use files::{
@@ -263,15 +265,19 @@ impl VnilinkCore {
             if vnilink_log::write_to(&store.log_folder()).is_err() {
                 tracing::warn!(target: vnilink::trace::STORAGE, "the engine log file could not be opened");
             }
-            let grants = (store.screenshot_grant(), store.screen_grant());
+            let grants = (
+                store.screenshot_grant(),
+                store.screen_grant(),
+                store.transfers(),
+            );
             Self::open_persistent(Box::new(store)).map(|core| (core, grants))
         };
-        let (core, (screenshot_grant, screen_grant)) =
+        let (core, (screenshot_grant, screen_grant, transfers)) =
             installation::open_or_start_fresh(start_fresh, open, || {
                 installation::start_fresh(channel)
             })?;
+        core.prepare_file_jobs(&transfers)?;
         let backends = core.initialize_native_backends(Some(screenshot_grant));
-        core.start_file_job_driver();
         // Paired computers show as connected only while they are reachable.
         core.set_presence_links(true)?;
         Ok(Opened {
@@ -279,6 +285,16 @@ impl VnilinkCore {
             backends,
             screen_grant,
         })
+    }
+
+    /// Production and loopback installations use the same journal and driver startup.
+    fn prepare_file_jobs(&self, transfers: &std::path::Path) -> Result<(), FfiError> {
+        installation::prepare_transfers(transfers)?;
+        self.inner
+            .set_transfer_directory(transfers)
+            .map_err(map_error)?;
+        self.start_file_job_driver();
+        Ok(())
     }
 
     /// The core itself, for callers in Rust: its typed API, events and

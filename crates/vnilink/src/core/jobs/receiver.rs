@@ -42,7 +42,7 @@ impl Core {
                 return self.mark_interrupted(id, PERMISSION_OFF);
             }
             if let Err(error) = self.ensure_receiver_dirs(id) {
-                return self.interrupt_on_drive_change(id, error);
+                return self.directory_failure(id, error);
             }
             match self.finalize_receiver(id) {
                 Err(error) => return self.interrupt_on_drive_change(id, error),
@@ -57,7 +57,7 @@ impl Core {
                 return self.mark_interrupted(id, PERMISSION_OFF);
             }
             if let Err(error) = self.ensure_receiver_dirs(id) {
-                return self.interrupt_on_drive_change(id, error);
+                return self.directory_failure(id, error);
             }
         }
         let entry = {
@@ -94,7 +94,6 @@ impl Core {
                 return self.job_snapshot(id);
             }
             record.skipped_files += 1;
-            record.done_bytes = record.done_bytes.saturating_add(entry.size);
             record.in_flight = 0;
             record.file_index += 1;
             drop(jobs);
@@ -335,6 +334,7 @@ impl Core {
             return self.job_snapshot(id);
         };
         let reply: job::ManifestReply = job::decode(&bytes)?;
+        job::check_version(reply.v)?;
         if reply.id != query.id || reply.job_id != job_id {
             return Err(Error::Malformed);
         }
@@ -354,6 +354,7 @@ impl Core {
                 return Ok(record.snapshot());
             }
             record.manifest = Some(manifest);
+            record.skipped_symlinks = reply.skipped_symlinks;
             if record.state == JobState::Preparing {
                 record.enter(JobState::Transferring);
             }
@@ -686,6 +687,22 @@ impl Core {
                 self.mark_interrupted(id, fs::DRIVE_CHANGED)
             }
             error => Err(error),
+        }
+    }
+
+    /// A conflicting file or unwritable folder needs someone to fix the destination.
+    /// Release the worker and keep the partials for an explicit resume.
+    fn directory_failure(&self, id: u64, error: Error) -> Result<JobSnapshot, Error> {
+        match error {
+            Error::NoSession | Error::StaleSession => Err(error),
+            Error::InvalidSetting(fs::DRIVE_CHANGED) => {
+                self.mark_interrupted(id, fs::DRIVE_CHANGED)
+            }
+            Error::Disk(fault) => self.mark_interrupted(id, fault.message()),
+            _ => self.mark_interrupted(
+                id,
+                "check that the destination folders can be created, then resume",
+            ),
         }
     }
 

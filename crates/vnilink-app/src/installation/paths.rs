@@ -32,6 +32,7 @@ pub(crate) struct InstallationPaths {
     pub(crate) wal: PathBuf,
     pub(crate) shm: PathBuf,
     pub(crate) lock_file: PathBuf,
+    pub(crate) transfers: PathBuf,
     /// The desktop portal's restore token for sharing this screen
     /// (`vnilink_linux::ScreenGrant`), private as the database is.
     pub(crate) screen_grant: PathBuf,
@@ -48,6 +49,7 @@ impl InstallationPaths {
             wal: sibling(&database, "-wal"),
             shm: sibling(&database, "-shm"),
             lock_file: engine_dir.join(LOCK_NAME),
+            transfers: engine_dir.join("transfers"),
             screen_grant: engine_dir.join(SCREEN_GRANT_NAME),
             screenshot_grant: engine_dir.join(SCREENSHOT_GRANT_NAME),
             database,

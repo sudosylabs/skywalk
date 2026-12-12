@@ -377,7 +377,7 @@ impl Core {
             folder_watches: Mutex::new(std::collections::HashMap::new()),
             watch_next: std::sync::atomic::AtomicU64::new(1),
             jobs: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            job_next: std::sync::atomic::AtomicU64::new(1),
+            job_admissions: jobs::Admissions::default(),
             job_journal: Mutex::new(Default::default()),
             job_owner_gate: Mutex::new(()),
             job_cancel: Mutex::new(std::collections::HashMap::new()),

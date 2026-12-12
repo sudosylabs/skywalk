@@ -11,13 +11,18 @@ use super::*;
 
 impl Core {
     pub(super) fn poll_sender(&self, id: u64) -> Result<JobSnapshot, Error> {
-        let (peer_key, outgoing, owner) = {
+        let (peer_key, outgoing, owner, asked) = {
             let jobs = lock(&self.shared.jobs);
             let record = jobs.get(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
             if record.telling_resume {
                 return Ok(record.snapshot());
             }
-            (record.peer_key, record.outgoing, record.owner)
+            (
+                record.peer_key,
+                record.outgoing,
+                record.owner,
+                record.conflict,
+            )
         };
         let generation = match self.generation_for(&peer_key, outgoing, owner) {
             Ok(generation) => generation,
@@ -47,6 +52,7 @@ impl Core {
             Err(_) => return self.retry_later(id, UNREACHABLE),
         };
         let reply: job::JobStateReply = job::decode(&reply_bytes).map_err(|_| Error::Malformed)?;
+        job::check_version(reply.v)?;
         if reply.id != query.id {
             return Err(Error::Malformed);
         }
@@ -57,6 +63,11 @@ impl Core {
         let changed = {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs.get_mut(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
+            // The decision was acknowledged while this poll was in
+            // flight. Its answer may predate the acknowledgment.
+            if record.conflict != asked {
+                return Ok(record.snapshot());
+            }
             let before = record.reported();
             Self::retry_settled(record);
             // Do not overwrite a locally cancelled record with a stale
@@ -89,15 +100,12 @@ impl Core {
                                 .filter(|entry| !entry.is_dir)
                                 .position(|entry| entry.path == path)
                         });
-                        // A reply sent before this side's answer reached the
-                        // receiver asks a question already answered here.
-                        let answered = record.state != JobState::WaitingDecision
-                            && waiting.is_some_and(|file| record.choices.contains_key(&file));
-                        if !answered {
-                            record.enter(JobState::WaitingDecision);
-                            record.error = None;
-                            record.waiting_file = waiting;
-                        }
+                        let conflict = reply.conflict.ok_or(Error::Malformed)?;
+                        let file = waiting.ok_or(Error::Malformed)?;
+                        record.enter(JobState::WaitingDecision);
+                        record.error = None;
+                        record.waiting_file = Some(file);
+                        record.conflict = Some(conflict);
                     }
                     JobState::Transferring if record.state == JobState::WaitingDecision => {
                         super::service_jobs::check_owner(&lock(&self.shared.state), record.owner)?;

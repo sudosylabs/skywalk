@@ -16,10 +16,50 @@ use std::time::Duration;
 
 use vnilink::probes::{ScanHooks, MAX_ACTIVE_JOBS};
 use vnilink::{Core, Error, JobState, ServicePhase};
-use vnilink_testkit::files::{drive_to_end, payload};
+use vnilink_testkit::files::{download, drive_to_end, payload, upload};
 use vnilink_testkit::{holds, lock, traced, wait_for, Pair, TestResult, DEFAULT_WAIT};
 
 const TRANSFER: Duration = Duration::from_secs(30);
+
+/// Both copy directions share the same slots. A cancelled copy gives up
+/// its slot and has to claim one again before either side resumes.
+#[test]
+fn uploads_downloads_and_resumes_compete_for_the_same_slots() -> TestResult {
+    let _trace = traced();
+    let pair = Pair::for_files();
+    let files = pair.open_files();
+    std::fs::write(pair.controller.folder().join("up"), b"send")?;
+    std::fs::write(pair.host.folder().join("down"), b"fetch")?;
+    let send = || upload(&pair, &files, "up", "sent");
+    let fetch = || download(&pair, &files, "down", "received");
+    let first = send()?;
+    for index in 1..MAX_ACTIVE_JOBS {
+        if index % 2 == 0 {
+            send()?;
+        } else {
+            fetch()?;
+        }
+    }
+    assert!(matches!(send(), Err(Error::Busy)));
+    assert!(matches!(fetch(), Err(Error::Busy)));
+    let controller = &pair.controller.core;
+    controller.job_cancel(first)?;
+    let next = fetch()?;
+    assert!(matches!(controller.job_resume(first), Err(Error::Busy)));
+    assert_eq!(controller.job_snapshot(first)?.state, JobState::Cancelled);
+    controller.job_cancel(next)?;
+    assert_eq!(controller.job_resume(first)?.state, JobState::Serving);
+    for engine in [&pair.controller, &pair.host] {
+        let active = engine
+            .core
+            .job_list()?
+            .into_iter()
+            .filter(|job| !job.state.is_terminal() && job.state != JobState::Interrupted)
+            .count();
+        assert_eq!(active, MAX_ACTIVE_JOBS);
+    }
+    Ok(())
+}
 
 /// Transfers left interrupted when their Files owner went wait to resume
 /// and hold back nothing: with as many as may be active, one more is

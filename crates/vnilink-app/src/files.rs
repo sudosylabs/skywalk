@@ -175,6 +175,7 @@ pub struct FfiJobSnapshot {
     pub skipped_files: u64,
     pub skipped_symlinks: u64,
     pub waiting_file: Option<String>,
+    pub conflict: Option<vnilink::ConflictId>,
     pub current_file: Option<String>,
     pub error: Option<String>,
     /// Where the transfer lands, when this side submitted it.
@@ -348,6 +349,7 @@ pub(crate) fn job_snapshot(snapshot: vnilink::JobSnapshot) -> FfiJobSnapshot {
         skipped_files: snapshot.skipped_files,
         skipped_symlinks: snapshot.skipped_symlinks,
         waiting_file: snapshot.waiting_file,
+        conflict: snapshot.conflict,
         current_file: snapshot.current_file,
         error: snapshot.error,
         destination: snapshot.destination.map(|destination| FfiJobDestination {
@@ -519,11 +521,12 @@ impl VnilinkCore {
     pub fn job_resolve(
         &self,
         id: u64,
+        conflict: vnilink::ConflictId,
         choice: FfiConflictChoice,
         apply_to_remaining: bool,
     ) -> Result<FfiJobSnapshot, FfiError> {
         self.inner
-            .job_resolve(id, to_conflict_choice(choice), apply_to_remaining)
+            .job_resolve(id, conflict, to_conflict_choice(choice), apply_to_remaining)
             .map(job_snapshot)
             .map_err(map_error)
     }

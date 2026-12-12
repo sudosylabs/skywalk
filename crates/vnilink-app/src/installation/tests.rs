@@ -1176,8 +1176,26 @@ fn developer_reset_moves_artifacts_before_deleting_the_key() {
         fs::set_permissions(&wal, fs::Permissions::from_mode(0o600)).unwrap();
     }
     let paths = paths::InstallationPaths::from_engine(fixture.engine.clone());
+    super::prepare_transfers(&paths.transfers).unwrap();
+    let artifacts: [(&str, &[u8]); 4] = [
+        ("next-job", &8_u64.to_le_bytes()),
+        ("jobs/7.jsonl", b"unfinished job"),
+        ("staging/job-7/files/report", b"unfinished"),
+        ("staging/job-7/segments/report", b"segment journal"),
+    ];
+    for (name, bytes) in artifacts {
+        let path = paths.transfers.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    paths::create_private_file(&paths.screen_grant).unwrap();
+    paths::create_private_file(&paths.screenshot_grant).unwrap();
     let recovered = recover_installation(&paths, vault.as_ref()).unwrap();
     assert!(recovered.key_deleted);
+    assert!(!paths.screen_grant.exists());
+    assert!(!paths.screenshot_grant.exists());
+    super::prepare_transfers(&paths.transfers).unwrap();
+    assert!(fs::read_dir(&paths.transfers).unwrap().next().is_none());
     assert!(recovered
         .moved
         .iter()
@@ -1198,6 +1216,31 @@ fn developer_reset_moves_artifacts_before_deleting_the_key() {
         .unwrap();
     assert!(recovery.path().join("installation.sqlite3").is_file());
     assert!(recovery.path().join("installation.sqlite3-wal").is_file());
+    assert_eq!(
+        recovered.moved.first().map(String::as_str),
+        Some("transfers")
+    );
+    for (name, bytes) in artifacts {
+        let preserved = recovery.path().join("transfers").join(name);
+        assert_eq!(fs::read(preserved).unwrap(), bytes);
+    }
+    assert!(recovery.path().join("screen-grant").is_file());
+    assert!(recovery.path().join("screenshot-grant").is_file());
+}
+
+#[test]
+fn developer_reset_refuses_a_file_in_place_of_transfer_storage_before_moving_the_database() {
+    let fixture = Fixture::new();
+    let vault = memory();
+    let store = open(&fixture.engine, as_vault(&vault));
+    store.save(b"original".to_vec()).unwrap();
+    drop(store);
+    let paths = paths::InstallationPaths::from_engine(fixture.engine.clone());
+    fs::write(&paths.transfers, b"preserve").unwrap();
+    assert!(recover_installation(&paths, vault.as_ref()).is_err());
+    assert_eq!(fs::read(paths.transfers).unwrap(), b"preserve");
+    let store = open(&fixture.engine, as_vault(&vault));
+    assert_eq!(store.load().unwrap().as_deref(), Some(&b"original"[..]));
 }
 
 #[test]

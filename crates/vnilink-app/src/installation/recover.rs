@@ -8,7 +8,7 @@
 //! Reset of one installation directory, for the application's start fresh
 //! ([`super::start_fresh`]) and the developer command.
 //!
-//! The database, journal, and any unexpected WAL or SHM files are renamed into
+//! The database, journals, transfer staging and portal grants are renamed into
 //! a private recovery directory on the same file system. The installation key
 //! is deleted only after that preservation and its directory sync succeed.
 //! `installation.lock` stays. Quarantined ciphertext is not a working copy
@@ -63,7 +63,14 @@ pub(crate) fn recover(
         .map_err(|_| RecoverFailure::Stopped { step: "lease" })?;
     paths::validate_dir(&paths.engine_dir)
         .map_err(|_| RecoverFailure::Stopped { step: "namespace" })?;
-    let artifacts = [&paths.database, &paths.journal, &paths.wal, &paths.shm];
+    let artifacts = [
+        &paths.database,
+        &paths.journal,
+        &paths.wal,
+        &paths.shm,
+        &paths.screen_grant,
+        &paths.screenshot_grant,
+    ];
     let mut present = Vec::new();
     for path in artifacts {
         match paths::file_len(path) {
@@ -78,6 +85,15 @@ pub(crate) fn recover(
             }
             Err(_) => return Err(RecoverFailure::Stopped { step: "validate" }),
         }
+    }
+    match fs::symlink_metadata(&paths.transfers) {
+        Ok(_) => {
+            paths::validate_dir(&paths.transfers)
+                .map_err(|_| RecoverFailure::Stopped { step: "validate" })?;
+            present.insert(0, &paths.transfers);
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err(RecoverFailure::Stopped { step: "validate" }),
     }
     if present.is_empty() {
         delete_key(vault, Vec::new())?;
@@ -113,7 +129,13 @@ pub(crate) fn recover(
         moved.push(name.to_owned());
     }
     for name in &moved {
-        if paths::sync_file(&recovery_dir.join(name)).is_err() {
+        let preserved = recovery_dir.join(name);
+        let sync = if paths.engine_dir.join(name) == paths.transfers {
+            paths::sync_dir(&preserved)
+        } else {
+            paths::sync_file(&preserved)
+        };
+        if sync.is_err() {
             return Err(RecoverFailure::Partial {
                 step: "sync",
                 moved,

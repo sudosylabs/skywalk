@@ -60,6 +60,7 @@ pub(in crate::core) async fn handle_job_request(
             state: JobState::Interrupted.name().to_owned(),
             error: None,
             waiting_file: None,
+            conflict: None,
             done_bytes: 0,
             files_done: 0,
             skipped_files: 0,
@@ -138,28 +139,33 @@ pub(super) async fn handle_manifest_query(
 ) -> Result<(), ()> {
     let query: job::JobStatus = job::decode(payload).map_err(|_| ())?;
     job::check_version(query.v).map_err(|_| ())?;
-    let answer = |status: u8, manifest: Option<Manifest>| job::ManifestReply {
+    let answer = |status: u8, manifest: Option<Manifest>, skipped_symlinks| job::ManifestReply {
         v: job::JOB_VERSION,
         id: query.id,
         status,
         job_id: query.job_id,
         manifest,
+        skipped_symlinks,
     };
     let reply = if !peer_session_live(&lock(&shared.state), peer, true, query.generation) {
-        answer(job::STATUS_STALE, None)
+        answer(job::STATUS_STALE, None, 0)
     } else {
         let jobs = lock(&shared.jobs);
         match wire_job(&jobs, peer, query.job_id).filter(|record| record.sender) {
-            Some(record) if record.state == JobState::Preparing => answer(job::STATUS_OK, None),
+            Some(record) if record.state == JobState::Preparing => answer(job::STATUS_OK, None, 0),
             Some(record)
                 if matches!(
                     record.state,
                     JobState::Serving | JobState::Transferring | JobState::WaitingDecision
                 ) =>
             {
-                answer(job::STATUS_OK, record.manifest.clone())
+                answer(
+                    job::STATUS_OK,
+                    record.manifest.clone(),
+                    record.skipped_symlinks,
+                )
             }
-            _ => answer(job::STATUS_ERROR, None),
+            _ => answer(job::STATUS_ERROR, None, 0),
         }
     };
     let bytes = job::encode(&reply).map_err(|_| ())?;
@@ -281,6 +287,7 @@ pub(super) async fn handle_status_query(
             state: JobState::Interrupted.name().to_owned(),
             error: None,
             waiting_file: None,
+            conflict: None,
             done_bytes: 0,
             files_done: 0,
             skipped_files: 0,
@@ -313,6 +320,7 @@ pub(super) async fn handle_status_query(
                     state: record.state.name().to_owned(),
                     error: record.error.clone(),
                     waiting_file,
+                    conflict: record.conflict,
                     done_bytes: record.done(),
                     files_done: record.files_done,
                     skipped_files: record.skipped_files,
@@ -325,6 +333,7 @@ pub(super) async fn handle_status_query(
                 state: JobState::Interrupted.name().to_owned(),
                 error: None,
                 waiting_file: None,
+                conflict: None,
                 done_bytes: 0,
                 files_done: 0,
                 skipped_files: 0,
@@ -395,42 +404,18 @@ pub(super) async fn handle_resolve(
     let status = {
         let mut jobs = lock(&shared.jobs);
         match wire_job_mut(&mut jobs, peer, resolve.job_id) {
-            Some(record)
-                if record.peer_key == *peer
-                    && !record.sender
-                    && record.state == JobState::WaitingDecision =>
-            {
-                // Stale-dialog fence: the waiting file must still name the
-                // same manifest path; choices apply only to their job/file.
-                let expected = record.waiting_file.and_then(|index| {
-                    record
-                        .manifest
-                        .as_ref()?
-                        .entries
-                        .iter()
-                        .filter(|entry| !entry.is_dir)
-                        .nth(index)
-                        .map(|entry| entry.path.clone())
-                });
-                // The sender forwards the owner's decision without naming a
-                // file (it mirrors state); the receiver applies to its
-                // current waiting file. If the protocol later names files,
-                // fence here. For now, apply to the current waiting file.
-                let _ = expected;
-                let file = record.waiting_file.ok_or(())?;
-                record.choices.insert(file, choice);
-                if resolve.apply_to_remaining {
-                    record.apply_remaining = Some(choice);
+            Some(record) if record.peer_key == *peer && !record.sender => {
+                match record.answer(resolve.conflict, choice, resolve.apply_to_remaining) {
+                    Ok(()) => job::STATUS_OK,
+                    Err(_) => job::STATUS_ERROR,
                 }
-                record.enter(JobState::Transferring);
-                record.waiting_file = None;
-                job::STATUS_OK
             }
             _ => job::STATUS_ERROR,
         }
     };
-    // `status` computed under lock; save outside (save takes jobs lock).
-    persist_jobs(shared);
+    if status == job::STATUS_OK {
+        persist_jobs(shared);
+    }
     reply(
         send,
         job::encode(&job::JobReply {
@@ -547,24 +532,16 @@ pub(super) async fn handle_resume(
             source_ids,
         } => (sender, local_root, local_rel, manifest, source_ids),
     };
-    // Peer-triggered resumes respect the same concurrency bound as local
-    // resumes; excess resumes are refused without touching state.
-    {
-        let active = lock(&shared.jobs)
-            .values()
-            .filter(|record| ACTIVE_STATES.contains(&record.state))
-            .count();
-        if active >= MAX_ACTIVE_JOBS {
-            let err = job::JobReply {
-                v: job::JOB_VERSION,
-                id: resume.id,
-                status: job::STATUS_ERROR,
-                job_id: resume.job_id,
-            };
-            reply(send, job::encode(&err).map_err(|_| ())?).await?;
-            return Ok(());
-        }
-    }
+    let Ok(reservation) = Reservation::acquire(shared) else {
+        let err = job::JobReply {
+            v: job::JOB_VERSION,
+            id: resume.id,
+            status: job::STATUS_BUSY,
+            job_id: resume.job_id,
+        };
+        reply(send, job::encode(&err).map_err(|_| ())?).await?;
+        return Ok(());
+    };
     if sender {
         // Re-verify each source through handles: a changed source fails
         // instead of moving new bytes.
@@ -669,6 +646,7 @@ pub(super) async fn handle_resume(
         drop(jobs);
         persist_jobs(shared);
     }
+    drop(reservation);
     reply(
         send,
         job::encode(&job::JobReply {
@@ -684,7 +662,7 @@ pub(super) async fn handle_resume(
 }
 
 pub(in crate::core) async fn handle_upload_offer(
-    shared: &Shared,
+    shared: &std::sync::Arc<Shared>,
     peer: &[u8; 32],
     send: &mut iroh::endpoint::SendStream,
     payload: &[u8],
@@ -708,7 +686,7 @@ pub(in crate::core) async fn handle_upload_offer(
     let id = offer.sender_job;
     // Decide under short locks; the reply goes out after every guard is
     // dropped so no mutex is held across an await.
-    let accept: Result<(), u8> = (|| {
+    let accept: Result<(), u8> = async {
         if lock(&shared.transfer_dir).is_none() {
             return Err(job::STATUS_ERROR);
         }
@@ -721,17 +699,20 @@ pub(in crate::core) async fn handle_upload_offer(
         // Pin the destination leg before insertion (sequential roots
         // hold, never nested): a drive replaced between here and first use then
         // fails the leg instead of landing bytes in the new directory.
+        let _slot = Reservation::acquire(shared).map_err(|_| job::STATUS_BUSY)?;
         let local_pin = lock(&shared.file_roots).pin(offer.dst_root).ok();
+        let local_id = Admissions::allocate_incoming(shared, Some(id))
+            .await
+            .map_err(|_| job::STATUS_ERROR)?;
         let mut jobs = lock(&shared.jobs);
         let state = lock(&shared.state);
         super::service_jobs::check_owner(&state, owner).map_err(|_| job::STATUS_STALE)?;
+        if !state.trust.granted(peer, Grant::Transfer) {
+            return Err(job::STATUS_DENIED);
+        }
         if wire_job(&jobs, peer, id).is_some() {
             return Err(job::STATUS_ERROR);
         }
-        let local_id = allocate_job_id(shared).map_err(|_| job::STATUS_ERROR)?;
-        shared
-            .job_next
-            .fetch_max(id.saturating_add(1), Ordering::Relaxed);
         jobs.insert(
             local_id,
             JobRecord {
@@ -758,7 +739,8 @@ pub(in crate::core) async fn handle_upload_offer(
                 resumed_files: 0,
                 skipped_files: 0,
                 waiting_file: None,
-                skipped_symlinks: 0,
+                conflict: None,
+                skipped_symlinks: offer.skipped_symlinks,
                 choices: HashMap::new(),
                 apply_remaining: None,
                 error: None,
@@ -772,7 +754,8 @@ pub(in crate::core) async fn handle_upload_offer(
             },
         );
         Ok(())
-    })();
+    }
+    .await;
     persist_jobs(shared);
     let status = match accept {
         Ok(()) => job::STATUS_OK,
@@ -807,7 +790,7 @@ pub(super) fn prepared_download_permitted(
 }
 
 pub(in crate::core) async fn handle_download_request(
-    shared: &Shared,
+    shared: &std::sync::Arc<Shared>,
     session_id: u64,
     peer: &[u8; 32],
     send: &mut iroh::endpoint::SendStream,
@@ -829,13 +812,18 @@ pub(in crate::core) async fn handle_download_request(
     }
     let request: job::DownloadRequest = job::decode(payload).map_err(|_| ())?;
     job::check_version(request.v).map_err(|_| ())?;
-    let respond = |status: u8, job_id: u64, manifest: Option<Manifest>| {
+    let respond = |status: u8, job_id: u64, prepared: Option<(Manifest, u64)>| {
+        let (manifest, skipped_symlinks) = match prepared {
+            Some((manifest, skipped)) => (Some(manifest), skipped),
+            None => (None, 0),
+        };
         job::encode(&job::ManifestReply {
             v: job::JOB_VERSION,
             id: request.id,
             status,
             job_id,
             manifest,
+            skipped_symlinks,
         })
     };
     // Fast gates first, without holding anything across an await.
@@ -866,7 +854,11 @@ pub(in crate::core) async fn handle_download_request(
     // leg instead of serving moved bytes.
     let local_pin = lock(&shared.file_roots).pin(request.src_root).ok();
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let admitted: Result<u64, u8> = (|| {
+    let admitted: Result<u64, u8> = async {
+        let _slot = Reservation::acquire(shared).map_err(|_| job::STATUS_BUSY)?;
+        let id = Admissions::allocate_incoming(shared, None)
+            .await
+            .map_err(|_| job::STATUS_ERROR)?;
         let mut jobs = lock(&shared.jobs);
         let state = lock(&shared.state);
         if !prepared_download_permitted(
@@ -879,9 +871,9 @@ pub(in crate::core) async fn handle_download_request(
         {
             return Err(job::STATUS_DENIED);
         }
-        // Sender job ids minted on the host share the local allocator, so
-        // adopted controller ids can never collide with a later mint.
-        let id = allocate_job_id(shared).map_err(|_| job::STATUS_ERROR)?;
+        if wire_job(&jobs, peer, id).is_some() {
+            return Err(job::STATUS_BUSY);
+        }
         jobs.insert(
             id,
             JobRecord {
@@ -908,6 +900,7 @@ pub(in crate::core) async fn handle_download_request(
                 resumed_files: 0,
                 skipped_files: 0,
                 waiting_file: None,
+                conflict: None,
                 landed: HashMap::new(),
                 choices: HashMap::new(),
                 apply_remaining: None,
@@ -923,7 +916,8 @@ pub(in crate::core) async fn handle_download_request(
         );
         lock(&shared.job_cancel).insert(id, stop);
         Ok(id)
-    })();
+    }
+    .await;
     let id = match admitted {
         Ok(id) => id,
         Err(status) => {
@@ -971,10 +965,10 @@ pub(in crate::core) async fn handle_download_request(
     let finished = finish_preparation(shared, &request, session_id, permission_epoch, id, prepared);
     unfinished.id = 0;
     match finished {
-        Ok(manifest) => {
+        Ok(prepared) => {
             reply(
                 send,
-                respond(job::STATUS_OK, id, Some(manifest)).map_err(|_| ())?,
+                respond(job::STATUS_OK, id, Some(prepared)).map_err(|_| ())?,
             )
             .await?;
         }
@@ -1031,7 +1025,7 @@ pub(super) fn finish_preparation(
     permission_epoch: u64,
     id: u64,
     prepared: Result<(Manifest, u64, Vec<u64>), u8>,
-) -> Result<Manifest, u8> {
+) -> Result<(Manifest, u64), u8> {
     lock(&shared.job_cancel).remove(&id);
     let settled = {
         let mut jobs = lock(&shared.jobs);
@@ -1059,7 +1053,7 @@ pub(super) fn finish_preparation(
                 record.skipped_symlinks = skipped;
                 record.source_ids = source_ids;
                 record.enter(JobState::Serving);
-                Ok(manifest)
+                Ok((manifest, skipped))
             }
             Err(status) => {
                 record.enter(JobState::Failed);

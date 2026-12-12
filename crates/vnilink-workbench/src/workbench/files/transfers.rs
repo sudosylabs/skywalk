@@ -50,7 +50,15 @@ pub fn status(job: &Job, words: &Messages) -> String {
         },
         JobState::Cancelled => words.files_cancelled(),
         JobState::Failed => reason.map_or_else(|| words.files_failed(), str::to_owned),
-        JobState::Done => words.files_complete(job.files_total as usize, &total),
+        JobState::Done if job.skipped_files > 0 || job.skipped_symlinks > 0 => {
+            let count = job.skipped_files.saturating_add(job.skipped_symlinks) as usize;
+            if job.files_done == 0 {
+                words.files_all_skipped(count)
+            } else {
+                words.files_some_skipped(job.files_done as usize, &done, count)
+            }
+        }
+        JobState::Done => words.files_complete(job.files_done as usize, &done),
     }
 }
 
@@ -221,11 +229,20 @@ impl FilesTab {
         let decision = (job.state == JobState::Deciding).then(|| {
             let computer = self.computer(job.to, cx);
             let file = job.waiting_file.clone().unwrap_or_default();
+            let conflict = job.conflict;
             let choice = |label: String, kind, choice: FfiConflictChoice, key: &str| {
                 TextButton::new(SharedString::from(format!("{key}-{id}")), label, kind).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.session
-                            .update(cx, |session, cx| session.resolve(id, choice, cx))
+                    cx.listener(move |this, click: &gpui_kit::ClickEvent, _, cx| {
+                        // A fast receiver can show the next question before
+                        // the second click of a double click lands.
+                        if click.click_count() > 1 {
+                            return;
+                        }
+                        if let Some(conflict) = conflict {
+                            this.session.update(cx, |session, cx| {
+                                session.resolve(id, conflict, choice, cx)
+                            });
+                        }
                     }),
                 )
             };
@@ -319,7 +336,10 @@ mod tests {
             done_bytes: 1_400_000_000,
             files_total: 5,
             files_done: 2,
+            skipped_files: 0,
+            skipped_symlinks: 0,
             waiting_file: None,
+            conflict: None,
             current_file: None,
             error: None,
             destination: None,
@@ -329,6 +349,22 @@ mod tests {
 
     fn plain(text: String) -> String {
         text.replace(['\u{2068}', '\u{2069}'], "")
+    }
+
+    #[test]
+    fn skipped_items_are_never_reported_as_checked() {
+        let words = crate::language::english_catalog();
+        let mut done = job(JobState::Done);
+        done.skipped_files = 3;
+        done.skipped_symlinks = 1;
+        assert_eq!(
+            plain(status(&done, &words)),
+            "2 files copied, 1.4 GB · 4 skipped"
+        );
+        done.skipped_files = 5;
+        done.files_done = 0;
+        done.done_bytes = 0;
+        assert_eq!(plain(status(&done, &words)), "6 skipped · No files copied");
     }
 
     #[test]

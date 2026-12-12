@@ -165,7 +165,18 @@ impl Drop for PanicFlag<'_> {
     }
 }
 
+/// Creates the private directory before the journal or job driver can use it.
+/// A link or wrong owner is an installation error, never a fallback location.
+pub(crate) fn prepare_transfers(path: &std::path::Path) -> Result<(), FfiError> {
+    paths::ensure_private_dir(path)?;
+    Ok(())
+}
+
 impl EncryptedInstallationStore {
+    pub(crate) fn transfers(&self) -> std::path::PathBuf {
+        self.paths.transfers.clone()
+    }
+
     /// Where this installation keeps its screen sharing grant: beside the
     /// database, in the engine's private directory.
     pub fn screen_grant(&self) -> std::path::PathBuf {

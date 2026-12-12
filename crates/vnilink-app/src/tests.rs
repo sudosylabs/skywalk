@@ -21,7 +21,8 @@ fn started(core: VnilinkCore) -> VnilinkCore {
 }
 
 fn open_core() -> VnilinkCore {
-    let core = VnilinkCore::create(true, vec![]).expect("public-relay core starts");
+    let core = VnilinkCore::open_persistent_direct(Box::new(TestCredentialStore::default()))
+        .expect("loopback core starts");
     crate::unattended(&core);
     core
 }
@@ -307,7 +308,7 @@ impl crate::CredentialStore for TestCredentialStore {
 #[test]
 fn native_store_keeps_identity_names_and_opaque_relay_credentials() {
     let store = TestCredentialStore::default();
-    let core = VnilinkCore::open_persistent(Box::new(store.clone())).unwrap();
+    let core = VnilinkCore::open_persistent_direct(Box::new(store.clone())).unwrap();
     let id = core.endpoint_id();
     let peer = open_core();
     let device = core
@@ -331,7 +332,7 @@ fn native_store_keeps_identity_names_and_opaque_relay_credentials() {
     }])
     .unwrap();
     core.shutdown();
-    let reopened = VnilinkCore::open_persistent(Box::new(store)).unwrap();
+    let reopened = VnilinkCore::open_persistent_direct(Box::new(store)).unwrap();
     assert_eq!(reopened.endpoint_id(), id);
     assert_eq!(
         reopened.snapshot().unwrap().devices[0].pet_name.as_deref(),

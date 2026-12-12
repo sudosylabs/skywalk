@@ -170,7 +170,9 @@ fn conflicts_wait_for_a_choice_and_follow_it() -> TestResult {
             Some(format!("set/{name}").as_str()),
             "the job asks about one file at a time, in order"
         );
-        pair.host.core.job_resolve(receiver, choice, false)?;
+        pair.host
+            .core
+            .job_resolve(receiver, waiting.conflict.unwrap(), choice, false)?;
         wait_for("the choice to be taken", DEFAULT_WAIT, || {
             let now = pair.host.core.job_snapshot(receiver).ok()?;
             (now.waiting_file.as_deref() != Some(format!("set/{name}").as_str())).then_some(())

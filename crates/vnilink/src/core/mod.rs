@@ -663,8 +663,8 @@ struct Shared {
     /// Transfer job records. Polled by each side; senders learn
     /// completion by asking the receiver.
     jobs: Arc<Mutex<HashMap<u64, jobs::JobRecord>>>,
-    /// Next local job id. Adopted peer ids bump it past collisions.
-    job_next: AtomicU64,
+    /// Admission slots cover work before a record enters the active set.
+    job_admissions: jobs::Admissions,
     /// What each job's journal holds; its lock orders the writers.
     job_journal: Mutex<job_journal::JobJournal>,
     job_owner_gate: Mutex<()>,

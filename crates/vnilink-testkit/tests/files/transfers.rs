@@ -129,6 +129,106 @@ fn a_download_lands_exactly_as_the_host_sender_mirrors_it() -> TestResult {
     Ok(())
 }
 
+/// A file blocking the destination must stop the worker. After the person moves it,
+/// the same job can continue, including when it contains only empty directories.
+#[test]
+fn a_file_in_place_of_a_folder_interrupts_until_resumed() -> TestResult {
+    let _trace = traced();
+    for empty in [true, false] {
+        let pair = Pair::for_files();
+        let source = pair.controller.folder().join("tree");
+        std::fs::create_dir_all(source.join("sub"))?;
+        if !empty {
+            std::fs::write(source.join("sub/item"), b"new")?;
+        }
+        let dest = pair.host.folder().join("dest/tree");
+        std::fs::create_dir_all(&dest)?;
+        std::fs::write(dest.join("sub"), b"keep")?;
+        let files = pair.open_files();
+        let job = Job::submit(&pair, &files, Way::Upload, "tree", "dest")?;
+        let stopped = pair.host.core.job_poll(job.host)?;
+        assert_eq!(stopped.state, JobState::Interrupted);
+        assert!(stopped.error.is_some());
+        assert_eq!(pair.host.core.job_poll(job.host)?, stopped);
+        assert_eq!(std::fs::read(dest.join("sub"))?, b"keep");
+        std::fs::rename(dest.join("sub"), dest.join("aside"))?;
+        pair.host.core.job_resume(job.host)?;
+        let (_, got) = job.drive_to_end(&pair, TRANSFER);
+        assert_eq!(got.state, JobState::Complete);
+        assert!(dest.join("sub").is_dir());
+        if !empty {
+            assert_eq!(std::fs::read(dest.join("sub/item"))?, b"new");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn both_sides_count_links_skipped_during_the_scan() -> TestResult {
+    let _trace = traced();
+    let pair = Pair::for_files();
+    let files = pair.open_files();
+    for (way, source) in [
+        (Way::Upload, pair.controller.folder()),
+        (Way::Download, pair.host.folder()),
+    ] {
+        let tree = source.join("tree");
+        write_files(&tree, &[("file", 9)]);
+        std::os::unix::fs::symlink("file", tree.join("link"))?;
+        let job = Job::submit(&pair, &files, way, "tree", "dest")?;
+        let (sent, got) = job.drive_to_end(&pair, TRANSFER);
+        for done in [sent, got] {
+            assert_eq!(done.state, JobState::Complete);
+            assert_eq!(done.skipped_symlinks, 1);
+            assert_eq!(done.files_done, 1);
+        }
+        pair.controller.core.job_forget(job.controller)?;
+        pair.host.core.job_forget(job.host)?;
+    }
+    Ok(())
+}
+
+/// The receiver answered locally after its peer showed the first prompt.
+/// A late answer from the peer must leave the second question intact.
+#[test]
+fn a_mirrored_replace_cannot_answer_a_later_question() -> TestResult {
+    let _trace = traced();
+    let pair = Pair::for_files();
+    write_files(&pair.controller.folder().join("set"), &[("a", 9), ("b", 9)]);
+    let dest = pair.host.folder().join("set");
+    std::fs::create_dir_all(&dest)?;
+    std::fs::write(dest.join("a"), b"keep a")?;
+    std::fs::write(dest.join("b"), b"keep b")?;
+    let files = pair.open_files();
+    let job = Job::submit(&pair, &files, Way::Upload, "set", "")?;
+    let host = &pair.host.core;
+    let sender = &pair.controller.core;
+    let first = host.job_poll(job.host)?.conflict.unwrap();
+    assert_eq!(sender.job_poll(job.controller)?.conflict, Some(first));
+    host.job_resolve(job.host, first, ConflictChoice::Skip, false)?;
+    let next = poll_within(host, job.host, 10, "the next question", |s| {
+        s.conflict.is_some()
+    });
+    assert_eq!(next.waiting_file.as_deref(), Some("set/b"));
+    assert!(sender
+        .job_resolve(job.controller, first, ConflictChoice::Replace, true)
+        .is_err());
+    assert_eq!(host.job_snapshot(job.host)?, next);
+    let mirrored = sender.job_poll(job.controller)?.conflict.unwrap();
+    assert_eq!(Some(mirrored), next.conflict);
+    assert_ne!(mirrored, first);
+    sender.job_resolve(job.controller, mirrored, ConflictChoice::Skip, false)?;
+    let (sent, got) = job.drive_to_end(&pair, TRANSFER);
+    for done in [sent, got] {
+        assert_eq!(done.state, JobState::Complete);
+        assert_eq!(done.skipped_files, 2);
+        assert_eq!((done.files_done, done.done_bytes), (0, 0));
+    }
+    assert_eq!(std::fs::read(dest.join("b"))?, b"keep b");
+    Ok(())
+}
+
 /// Each name already at the destination waits for its own choice, and
 /// files that were not sent stay as they were.
 #[test]
@@ -148,6 +248,7 @@ fn conflicts_follow_each_choice_and_leave_other_files_alone() -> TestResult {
 
     // Each answer covers its own file, so every path is asked about: the
     // first at the first poll, each next within ten.
+    let mut previous = None;
     for (name, choice, polls) in [
         ("set/a.txt", ConflictChoice::Replace, 1),
         ("set/b.txt", ConflictChoice::Skip, 10),
@@ -165,7 +266,20 @@ fn conflicts_follow_each_choice_and_leave_other_files_alone() -> TestResult {
             Some(name),
             "conflicts are asked one file at a time, in order: {asked:?}"
         );
-        pair.host.core.job_resolve(job.host, choice, false)?;
+        let conflict = asked.conflict.unwrap();
+        if let Some(old) = previous {
+            assert_ne!(conflict, old);
+            assert!(pair
+                .host
+                .core
+                .job_resolve(job.host, old, ConflictChoice::Replace, true)
+                .is_err());
+            assert_eq!(pair.host.core.job_snapshot(job.host)?, asked);
+        }
+        pair.host
+            .core
+            .job_resolve(job.host, conflict, choice, false)?;
+        previous = Some(conflict);
     }
     let (sent, got) = job.drive_to_end(&pair, TRANSFER);
     assert_eq!(
@@ -179,6 +293,10 @@ fn conflicts_follow_each_choice_and_leave_other_files_alone() -> TestResult {
         "the sender completes: {sent:?}"
     );
 
+    for done in [&sent, &got] {
+        assert_eq!((done.files_done, done.skipped_files), (2, 1));
+        assert_eq!((done.done_bytes, done.total_bytes), (200, 300));
+    }
     assert_eq!(
         std::fs::read(destination.join("a.txt"))?,
         std::fs::read(source.join("a.txt"))?,
@@ -224,7 +342,7 @@ fn conflicts_follow_each_choice_and_leave_other_files_alone() -> TestResult {
           files: file served ended=sent from=0 sent=100 size=100
           files: file served ended=sent from=0 sent=100 size=100
           files: file served ended=sent from=0 sent=100 size=100
-          files: job state done_bytes=300 files_done=2 from=serving job=1 sender=true to=complete
+          files: job state done_bytes=200 files_done=2 from=serving job=1 sender=true to=complete
         host:
           files: job state from=transferring job=1 sender=false to=waiting-decision
           files: job state from=waiting-decision job=1 sender=false to=transferring
@@ -233,7 +351,7 @@ fn conflicts_follow_each_choice_and_leave_other_files_alone() -> TestResult {
           files: job state from=transferring job=1 sender=false to=waiting-decision
           files: job state from=waiting-decision job=1 sender=false to=transferring
           files: received files flushed job=1
-          files: job state done_bytes=300 files_done=2 from=transferring job=1 sender=false to=complete
+          files: job state done_bytes=200 files_done=2 from=transferring job=1 sender=false to=complete
     "#]],
         || {
             trace
@@ -644,16 +762,19 @@ fn a_refused_publication_keeps_the_original_and_resumes() -> TestResult {
     let files = pair.open_files();
     let job = Job::submit(&pair, &files, Way::Download, "set", "got")?;
     // Replace, so publication is attempted.
-    poll_within(
+    let asked = poll_within(
         &pair.controller.core,
         job.controller,
         10,
         "the job to ask about a conflict",
         |s| s.state == JobState::WaitingDecision,
     );
-    pair.controller
-        .core
-        .job_resolve(job.controller, ConflictChoice::Replace, false)?;
+    pair.controller.core.job_resolve(
+        job.controller,
+        asked.conflict.unwrap(),
+        ConflictChoice::Replace,
+        false,
+    )?;
     let (_, got) = job.drive_to_end(&pair, TRANSFER);
     assert_eq!(
         got.state,
@@ -912,9 +1033,12 @@ fn an_upload_conflict_reaches_its_sender_who_answers_it() -> TestResult {
         Some("a.txt"),
         "the sender names the file in conflict"
     );
-    pair.controller
-        .core
-        .job_resolve(job.controller, ConflictChoice::Replace, false)?;
+    pair.controller.core.job_resolve(
+        job.controller,
+        mirrored.conflict.unwrap(),
+        ConflictChoice::Replace,
+        false,
+    )?;
     let (sent, got) = job.drive_to_end(&pair, TRANSFER);
     assert_eq!(
         got.state,
@@ -1172,9 +1296,12 @@ fn a_receivers_keep_both_unblocks_a_sender_mirroring_the_conflict() -> TestResul
         JobState::WaitingDecision,
         "the sender mirrors the question: {mirrored:?}"
     );
-    pair.host
-        .core
-        .job_resolve(job.host, ConflictChoice::KeepBoth, false)?;
+    pair.host.core.job_resolve(
+        job.host,
+        asked.conflict.unwrap(),
+        ConflictChoice::KeepBoth,
+        false,
+    )?;
     let (sent, got) = job.drive_to_end(&pair, TRANSFER);
     assert_eq!(
         got.state,

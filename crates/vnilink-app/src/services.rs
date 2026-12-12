@@ -629,6 +629,7 @@ impl FilesService {
     pub fn job_resolve(
         &self,
         job: u64,
+        conflict: vnilink::ConflictId,
         choice: crate::FfiConflictChoice,
         apply_to_remaining: bool,
     ) -> Result<crate::FfiJobSnapshot, FfiError> {
@@ -638,6 +639,7 @@ impl FilesService {
                 info.id,
                 info.generation,
                 job,
+                conflict,
                 crate::files::to_conflict_choice(choice),
                 apply_to_remaining,
             )

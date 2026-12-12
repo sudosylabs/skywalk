@@ -177,9 +177,12 @@ fn a_replace_choice_applies_only_on_the_drive_it_was_made_for() -> TestResult {
         JobState::WaitingDecision,
         "a name already there waits for a choice"
     );
-    controller
-        .core
-        .job_resolve(job, ConflictChoice::Replace, false)?;
+    controller.core.job_resolve(
+        job,
+        controller.core.job_snapshot(job)?.conflict.unwrap(),
+        ConflictChoice::Replace,
+        false,
+    )?;
     let original = drive.swap();
     let valuable = payload(512, 1611);
     std::fs::create_dir_all(drive.files().join("got/set"))?;
@@ -262,7 +265,12 @@ fn a_saved_replace_choice_refuses_another_volume_at_its_drive() -> TestResult {
         JobState::WaitingDecision,
         "a name already there waits for a choice"
     );
-    controller.job_resolve(job, ConflictChoice::Replace, false)?;
+    controller.job_resolve(
+        job,
+        controller.job_snapshot(job)?.conflict.unwrap(),
+        ConflictChoice::Replace,
+        false,
+    )?;
     drop(files);
     controller.shutdown();
     let original = drive.swap();

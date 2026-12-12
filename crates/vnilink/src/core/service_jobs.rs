@@ -405,13 +405,14 @@ impl Core {
         id: u64,
         generation: u64,
         job: u64,
+        conflict: crate::ConflictId,
         choice: crate::ConflictChoice,
         apply_to_remaining: bool,
     ) -> Result<JobSnapshot, Error> {
         let _engine = self.engine();
         let _owner_gate = lock(&self.shared.job_owner_gate);
         self.files_service_job_owner(id, generation, job)?;
-        self.job_resolve(job, choice, apply_to_remaining)
+        self.job_resolve(job, conflict, choice, apply_to_remaining)
     }
     pub fn files_service_job_forget(
         &self,
@@ -455,7 +456,7 @@ impl Core {
 }
 
 pub(super) async fn serve(
-    shared: &Shared,
+    shared: &std::sync::Arc<Shared>,
     session_id: u64,
     peer: &[u8; 32],
     send: &mut iroh::endpoint::SendStream,

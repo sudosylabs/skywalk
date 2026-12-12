@@ -88,6 +88,17 @@ pub enum ConflictChoice {
     KeepBoth,
 }
 
+/// A single outstanding name collision, issued by the receiving side.
+/// Asking again, even for the same file, always requires a fresh answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictId([u8; 16]);
+
+impl ConflictId {
+    pub(crate) fn new() -> Self {
+        Self(rand::random())
+    }
+}
+
 /// The observable picture of one job. Counts are exact; names of waiting
 /// files are exposed so the UI can ask a scoped question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +119,9 @@ pub struct JobSnapshot {
     pub skipped_files: u64,
     pub skipped_symlinks: u64,
     pub waiting_file: Option<String>,
+    /// Required when answering the displayed question.
+    #[serde(default)]
+    pub conflict: Option<ConflictId>,
     /// The file moving now, while the transfer moves files.
     pub current_file: Option<String>,
     /// Why the transfer stopped, failed, or is trying again while it

@@ -419,7 +419,7 @@ fn a_temporary_engine_does_not_touch_the_production_store_or_the_fixture() {
     let parent = production.parent().unwrap().to_path_buf();
     let before = file_stamp(&production);
     let parent_existed = parent.exists();
-    let temporary = VnilinkCore::create(true, Vec::new());
+    let temporary = VnilinkCore::create_loopback_for_test();
     if let Ok(core) = temporary {
         assert!(!core.endpoint_id().is_empty());
         core.shutdown();

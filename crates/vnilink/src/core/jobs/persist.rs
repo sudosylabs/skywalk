@@ -57,8 +57,10 @@ pub(in crate::core) fn load_jobs(shared: &Shared) {
         return;
     };
     let Some((mut records, clean)) = super::job_journal::read_journals(&dir) else {
+        shared.job_admissions.restore(&dir, 0, true);
         return;
     };
+    lock(&shared.job_journal).loaded(&records);
     let mut max = 0u64;
     {
         let mut jobs = lock(&shared.jobs);
@@ -77,7 +79,11 @@ pub(in crate::core) fn load_jobs(shared: &Shared) {
                     record.enter(JobState::Failed);
                     record.error = Some(PREPARE_STOPPED.to_owned());
                 }
-                JobState::Preparing | JobState::Serving | JobState::Transferring => {
+                JobState::Preparing
+                | JobState::Serving
+                | JobState::Transferring
+                | JobState::WaitingDecision => {
+                    record.waiting_file = None;
                     record.enter(JobState::Interrupted);
                     record.error = Some(APP_CLOSED.to_owned());
                 }
@@ -90,12 +96,7 @@ pub(in crate::core) fn load_jobs(shared: &Shared) {
     if clean {
         reconcile_staging(shared, &dir);
     }
-    let next = shared.job_next.load(Ordering::Relaxed);
-    if max.saturating_add(1) > next {
-        shared
-            .job_next
-            .store(max.saturating_add(1), Ordering::Relaxed);
-    }
+    shared.job_admissions.restore(&dir, max, clean);
 }
 
 /// Only reconcile after every journal was read. Missing or unreadable

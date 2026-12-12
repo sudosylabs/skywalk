@@ -259,9 +259,12 @@ fn a_thousand_skipped_files_take_no_pass_each() -> TestResult {
             == JobState::WaitingDecision)
             .then_some(())
     });
-    pair.host
-        .core
-        .job_resolve(job.host, ConflictChoice::Skip, true)?;
+    pair.host.core.job_resolve(
+        job.host,
+        asking.conflict.unwrap(),
+        ConflictChoice::Skip,
+        true,
+    )?;
     // How long the skipping takes is the computer's speed; the bound only
     // ends a hang.
     let done = wait_for("every file to be skipped", Duration::from_secs(60), || {
@@ -286,7 +289,7 @@ fn a_thousand_skipped_files_take_no_pass_each() -> TestResult {
         host:
           files: job state from=transferring job=1 sender=false to=waiting-decision
           files: job state from=waiting-decision job=1 sender=false to=transferring
-          files: job state done_bytes=1000 files_done=0 from=transferring job=1 sender=false to=complete
+          files: job state done_bytes=0 files_done=0 from=transferring job=1 sender=false to=complete
     "#]],
         || trace.engine_story("host", &["files"]),
     );
@@ -336,7 +339,12 @@ fn a_waiting_transfer_does_not_wake_itself() -> TestResult {
         b"mine",
         "the question stands before the file is touched"
     );
-    controller.job_resolve(job, ConflictChoice::Replace, false)?;
+    controller.job_resolve(
+        job,
+        controller.job_snapshot(job)?.conflict.unwrap(),
+        ConflictChoice::Replace,
+        false,
+    )?;
     wait_for(
         "the answered job to complete",
         Duration::from_secs(5),

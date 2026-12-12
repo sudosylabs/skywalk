@@ -99,6 +99,11 @@ files-complete = { $files ->
     [one] { $size }, checked
    *[other] { $files } files, { $size }, checked
     }
+files-all-skipped = { $count } skipped · No files copied
+files-some-skipped = { $files ->
+    [one] 1 file copied, { $size } · { $count } skipped
+   *[other] { $files } files copied, { $size } · { $count } skipped
+    }
 files-skip = Skip
 files-keep-both = Keep Both
 files-replace = Replace

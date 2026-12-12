@@ -19,8 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 use crate::manifest::Manifest;
 
-/// Job wire version. Bump on any incompatible change.
-pub const JOB_VERSION: u8 = 1;
+/// Version 2 requires both peers to identify the exact conflict being
+/// answered. A version 1 peer could apply a delayed answer to the next file,
+/// so job control never falls back to version 1. Both peers must upgrade.
+pub const JOB_VERSION: u8 = 2;
 
 /// Largest job-control frame. It holds a whole manifest: up to
 /// `MAX_MANIFEST_FILES` entries of a path, a size and a modification
@@ -66,6 +68,7 @@ pub struct UploadOffer {
     pub generation: u64,
     pub sender_job: u64,
     pub manifest: Manifest,
+    pub skipped_symlinks: u64,
     pub dst_root: u64,
     pub dst_rel: String,
 }
@@ -100,6 +103,7 @@ pub struct ManifestReply {
     pub status: u8,
     pub job_id: u64,
     pub manifest: Option<Manifest>,
+    pub skipped_symlinks: u64,
 }
 
 /// Either side asks the other for one job's receiver-side state.
@@ -134,6 +138,7 @@ pub struct JobStateReply {
     pub state: String,
     pub error: Option<String>,
     pub waiting_file: Option<String>,
+    pub conflict: Option<super::ConflictId>,
     /// Bytes the receiver holds, verified, including the file arriving now.
     #[serde(default)]
     pub done_bytes: u64,
@@ -152,6 +157,7 @@ pub struct JobResolve {
     pub id: u32,
     pub generation: u64,
     pub job_id: u64,
+    pub conflict: super::ConflictId,
     pub choice: String,
     pub apply_to_remaining: bool,
 }
@@ -191,5 +197,23 @@ pub(crate) fn error_for_status(status: u8) -> Error {
         STATUS_STALE => Error::StaleSession,
         STATUS_BUSY => Error::Busy,
         _ => Error::InvalidSetting("the peer refused the job request"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unscoped_decisions_are_never_accepted() {
+        assert!(matches!(check_version(1), Err(Error::IncompatibleVersion)));
+        let old = serde_json::json!({
+            "v": JOB_VERSION, "id": 1, "generation": 2, "job_id": 3,
+            "choice": "replace", "apply_to_remaining": true
+        });
+        assert!(matches!(
+            decode::<JobResolve>(&encode(&old).unwrap()),
+            Err(Error::Malformed)
+        ));
     }
 }

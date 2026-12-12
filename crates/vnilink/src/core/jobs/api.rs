@@ -31,7 +31,7 @@ impl Core {
         let peer = parse_endpoint_id(peer_endpoint_id)?;
         self.ensure_alive()?;
         check_sources(src_folder, names)?;
-        Self::check_job_capacity(&self.shared)?;
+        let reservation = Reservation::acquire(&self.shared)?;
         {
             let state = lock(&self.shared.state);
             state.trust.get(&peer).cloned().ok_or(Error::NotPaired)?;
@@ -76,7 +76,7 @@ impl Core {
         manifest.entries.sort_by(|a, b| a.path.cmp(&b.path));
         manifest::validate(&manifest)?;
         let source_ids = source_ids(&manifest, src_folder, &scanned);
-        let id = allocate_job_id(&self.shared)?;
+        let id = Admissions::allocate(&self.shared, None)?;
         let record = JobRecord {
             owner,
             destination: Some(Landing {
@@ -105,6 +105,7 @@ impl Core {
             resumed_files: 0,
             skipped_files: 0,
             waiting_file: None,
+            conflict: None,
             landed: HashMap::new(),
             choices: HashMap::new(),
             apply_remaining: None,
@@ -124,6 +125,7 @@ impl Core {
             generation,
             sender_job: id,
             manifest,
+            skipped_symlinks,
             dst_root,
             dst_rel: dst_rel.to_owned(),
         };
@@ -143,7 +145,11 @@ impl Core {
                 &mut record.local_pin,
             )?;
             record.enter(JobState::Serving);
+            if wire_job(&jobs, &peer, id).is_some() {
+                return Err(Error::Busy);
+            }
             jobs.insert(id, record);
+            drop(reservation);
         }
         let announced = (|| {
             let reply_bytes = self.service_job_round_trip(
@@ -153,7 +159,8 @@ impl Core {
                 &job::encode(&offer)?,
             )?;
             let reply: job::JobReply = job::decode(&reply_bytes)?;
-            if reply.id != offer.id {
+            job::check_version(reply.v)?;
+            if reply.id != offer.id || reply.job_id != id {
                 return Err(Error::Malformed);
             }
             match reply.status {
@@ -191,7 +198,7 @@ impl Core {
         let peer = parse_endpoint_id(peer_endpoint_id)?;
         self.ensure_alive()?;
         check_sources(src_folder, names)?;
-        Self::check_job_capacity(&self.shared)?;
+        let reservation = Reservation::acquire(&self.shared)?;
         {
             let state = lock(&self.shared.state);
             state.trust.get(&peer).cloned().ok_or(Error::NotPaired)?;
@@ -223,6 +230,7 @@ impl Core {
             &job::encode(&request)?,
         )?;
         let reply: job::ManifestReply = job::decode(&reply_bytes)?;
+        job::check_version(reply.v)?;
         if reply.id != request.id {
             return Err(Error::Malformed);
         }
@@ -235,7 +243,7 @@ impl Core {
         if let Some(manifest) = &reply.manifest {
             manifest::validate(manifest)?;
         }
-        let id;
+        let id = Admissions::allocate(&self.shared, Some(reply.job_id))?;
         {
             let mut jobs = lock(&self.shared.jobs);
             let state = lock(&self.shared.state);
@@ -246,10 +254,6 @@ impl Core {
             {
                 return Err(Error::InvalidSetting("the job id is already in use"));
             }
-            id = allocate_job_id(&self.shared)?;
-            self.shared
-                .job_next
-                .fetch_max(reply.job_id.saturating_add(1), Ordering::Relaxed);
             jobs.insert(
                 id,
                 JobRecord {
@@ -284,7 +288,8 @@ impl Core {
                     resumed_files: 0,
                     skipped_files: 0,
                     waiting_file: None,
-                    skipped_symlinks: 0,
+                    conflict: None,
+                    skipped_symlinks: reply.skipped_symlinks,
                     choices: HashMap::new(),
                     apply_remaining: None,
                     error: None,
@@ -297,6 +302,7 @@ impl Core {
                     source_ids: Vec::new(),
                 },
             );
+            drop(reservation);
         }
         save_jobs(&self.shared)?;
         Ok(id)
@@ -488,17 +494,6 @@ impl Core {
         self.shared.job_revision.load(Ordering::Acquire)
     }
 
-    pub(super) fn check_job_capacity(shared: &Shared) -> Result<(), Error> {
-        let active = lock(&shared.jobs)
-            .values()
-            .filter(|record| ACTIVE_STATES.contains(&record.state))
-            .count();
-        if active >= MAX_ACTIVE_JOBS {
-            return Err(Error::Busy);
-        }
-        Ok(())
-    }
-
     /// Cancels one job. The partial file stays for an explicit resume; the
     /// destination never holds a partial file. Cancellation is symmetric:
     /// the peer is notified best-effort so its record stops as well. A
@@ -588,7 +583,7 @@ impl Core {
             (record.sender, record.peer_key, record.outgoing)
         };
         // Resuming reactivates bulk work: respect the concurrency bound.
-        Self::check_job_capacity(&self.shared)?;
+        let reservation = Reservation::acquire(&self.shared)?;
         let snapshot = if sender {
             match self.resume_sender(id) {
                 Ok(snapshot) => snapshot,
@@ -614,16 +609,20 @@ impl Core {
             save_jobs(&self.shared)?;
             self.job_snapshot(id)?
         };
+        drop(reservation);
         // Best-effort peer coordination: without a live session the local
         // resume still stands and a later status poll reconciles.
-        told_peer(
-            "resume",
-            id,
-            self.notify_peer_resume(&peer_key, outgoing, id),
-        );
+        let told = self.notify_peer_resume(&peer_key, outgoing, id);
         if sender {
             self.told_resume(id);
         }
+        if matches!(told, Err(Error::Busy)) && !snapshot.state.is_terminal() {
+            return self.mark_interrupted(
+                id,
+                "the other computer is busy. Resume when another transfer finishes",
+            );
+        }
+        told_peer("resume", id, told);
         Ok(snapshot)
     }
 
@@ -641,7 +640,6 @@ impl Core {
         outgoing: bool,
         job_id: u64,
     ) -> Result<(), Error> {
-        let local = job_id;
         let (job_id, owner) = {
             let jobs = lock(&self.shared.jobs);
             let record = jobs.get(&job_id).ok_or(Error::InvalidSetting(NO_JOB))?;
@@ -655,12 +653,16 @@ impl Core {
             job_id,
         };
         let payload = job::encode(&resume)?;
-        told_peer(
-            "resume",
-            local,
-            self.job_round_trip_side(peer, outgoing, owner, job::TAG_JOB_RESUME, &payload)
-                .map(drop),
-        );
+        let bytes =
+            self.job_round_trip_side(peer, outgoing, owner, job::TAG_JOB_RESUME, &payload)?;
+        let reply: job::JobReply = job::decode(&bytes)?;
+        job::check_version(reply.v)?;
+        if reply.id != resume.id || reply.job_id != job_id {
+            return Err(Error::Malformed);
+        }
+        if reply.status != job::STATUS_OK {
+            return Err(job::error_for_status(reply.status));
+        }
         Ok(())
     }
 
@@ -672,40 +674,72 @@ impl Core {
     pub fn job_resolve(
         &self,
         id: u64,
+        conflict: job::ConflictId,
         choice: ConflictChoice,
         apply_to_remaining: bool,
     ) -> Result<JobSnapshot, Error> {
         let _engine = self.engine();
         self.ensure_alive()?;
-        let (sender, peer_key, outgoing) = {
+        let forward = {
+            let jobs = lock(&self.shared.jobs);
+            let record = jobs.get(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
+            super::service_jobs::check_owner(&lock(&self.shared.state), record.owner)?;
+            if record.conflict != Some(conflict) {
+                return Err(Error::InvalidSetting("the transfer question has changed"));
+            }
+            record.sender.then(|| {
+                (
+                    record.peer_key,
+                    record.outgoing,
+                    record.owner,
+                    wire_job_id(record),
+                )
+            })
+        };
+        // Leave the question open until the receiver confirms that this
+        // exact answer was applied. A lost reply is reconciled by polling.
+        if let Some((peer, outgoing, owner, job_id)) = forward {
+            let resolve = job::JobResolve {
+                v: job::JOB_VERSION,
+                id: 1,
+                generation: self.generation_for(&peer, outgoing, owner)?,
+                job_id,
+                conflict,
+                choice: match choice {
+                    ConflictChoice::Skip => "skip",
+                    ConflictChoice::Replace => "replace",
+                    ConflictChoice::KeepBoth => "keep-both",
+                }
+                .to_owned(),
+                apply_to_remaining,
+            };
+            let bytes = self.job_round_trip_side(
+                &peer,
+                outgoing,
+                owner,
+                job::TAG_JOB_RESOLVE,
+                &job::encode(&resolve)?,
+            )?;
+            let reply: job::JobReply = job::decode(&bytes)?;
+            job::check_version(reply.v)?;
+            if reply.id != resolve.id || reply.job_id != job_id {
+                return Err(Error::Malformed);
+            }
+            if reply.status != job::STATUS_OK {
+                return Err(job::error_for_status(reply.status));
+            }
+        }
+        {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs.get_mut(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
             super::service_jobs::check_owner(&lock(&self.shared.state), record.owner)?;
-            if record.state != JobState::WaitingDecision {
-                return Err(Error::InvalidSetting(
-                    "the job is not waiting for a decision",
-                ));
+            if forward.is_some() && record.conflict != Some(conflict) {
+                // A poll already observed the receiver advancing.
+                return Ok(record.snapshot());
             }
-            let file = record.waiting_file.ok_or(Error::InvalidSetting(NO_JOB))?;
-            record.choices.insert(file, choice);
-            if apply_to_remaining {
-                record.apply_remaining = Some(choice);
-            }
-            // Receivers own their conflicts; senders mirror and forward.
-            // Optimistically advance local state; the next status poll
-            // reconciles if forwarding failed.
-            record.enter(JobState::Transferring);
-            record.waiting_file = None;
-            (record.sender, record.peer_key, record.outgoing)
-        };
-        save_jobs(&self.shared)?;
-        if sender {
-            told_peer(
-                "choice",
-                id,
-                self.notify_peer_resolve(&peer_key, outgoing, id, choice, apply_to_remaining),
-            );
+            record.answer(conflict, choice, apply_to_remaining)?;
         }
+        save_jobs(&self.shared)?;
         self.job_snapshot(id)
     }
 
@@ -735,45 +769,6 @@ impl Core {
         remove_staging(&self.shared, id);
         lock(&self.shared.jobs).remove(&id);
         save_jobs(&self.shared)?;
-        Ok(())
-    }
-
-    pub(super) fn notify_peer_resolve(
-        &self,
-        peer: &[u8; 32],
-        outgoing: bool,
-        job_id: u64,
-        choice: ConflictChoice,
-        apply_to_remaining: bool,
-    ) -> Result<(), Error> {
-        let local = job_id;
-        let (job_id, owner) = {
-            let jobs = lock(&self.shared.jobs);
-            let record = jobs.get(&job_id).ok_or(Error::InvalidSetting(NO_JOB))?;
-            (wire_job_id(record), record.owner)
-        };
-        let generation = self.generation_for(peer, outgoing, owner)?;
-        let choice_name = match choice {
-            ConflictChoice::Skip => "skip",
-            ConflictChoice::Replace => "replace",
-            ConflictChoice::KeepBoth => "keep-both",
-        }
-        .to_owned();
-        let resolve = job::JobResolve {
-            v: job::JOB_VERSION,
-            id: 1,
-            generation,
-            job_id,
-            choice: choice_name,
-            apply_to_remaining,
-        };
-        let payload = job::encode(&resolve)?;
-        told_peer(
-            "choice",
-            local,
-            self.job_round_trip_side(peer, outgoing, owner, job::TAG_JOB_RESOLVE, &payload)
-                .map(drop),
-        );
         Ok(())
     }
 

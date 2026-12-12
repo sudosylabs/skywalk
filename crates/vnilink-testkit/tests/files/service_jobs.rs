@@ -491,6 +491,10 @@ fn closing_one_computers_files_service_keeps_another_computers_transfer() -> Tes
             one.id,
             one.generation,
             kept,
+            serde_json::from_value(serde_json::json!([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]))
+            .unwrap(),
             vnilink::ConflictChoice::Skip,
             true
         )

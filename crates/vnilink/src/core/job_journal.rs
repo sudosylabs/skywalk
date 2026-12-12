@@ -238,10 +238,26 @@ fn write_journal(dir: &std::path::Path, id: u64, write: &Write) -> Result<(), Er
 /// started with a readable record, which is what allows cleaning up
 /// after jobs that no journal names.
 pub(super) fn read_journals(dir: &std::path::Path) -> Option<(Vec<JobRecord>, bool)> {
-    let entries = std::fs::read_dir(dir.join(JOURNAL_DIR)).ok()?;
+    let entries = match std::fs::read_dir(dir.join(JOURNAL_DIR)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some((Vec::new(), false)),
+    };
+    Some(read_entries(entries))
+}
+
+/// An unreadable directory slot can hide the owner of any partial. Keep
+/// loading the other records but never sweep from an incomplete inventory.
+fn read_entries(
+    entries: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
+) -> (Vec<JobRecord>, bool) {
     let mut records = Vec::new();
     let mut clean = true;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            clean = false;
+            continue;
+        };
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -269,7 +285,7 @@ pub(super) fn read_journals(dir: &std::path::Path) -> Option<(Vec<JobRecord>, bo
             _ => clean = false,
         }
     }
-    Some((records, clean))
+    (records, clean)
 }
 
 /// The record a journal ends with. A line that does not read, such as
@@ -295,6 +311,23 @@ impl JobJournal {
     /// are about to be read, and each job's next save writes it afresh.
     pub(super) fn reset(&mut self) {
         self.written.clear();
+    }
+
+    /// Keep a loaded record visible to a forget even if nothing else changed
+    /// after startup. Its next save rewrites the journal, including any torn tail.
+    pub(super) fn loaded(&mut self, records: &[JobRecord]) {
+        for record in records {
+            self.written.insert(
+                record.id,
+                Written {
+                    progress: String::new(),
+                    has_manifest: record.has_manifest(),
+                    needs_rewrite: true,
+                    record_bytes: 0,
+                    appended_bytes: 0,
+                },
+            );
+        }
     }
 }
 
@@ -335,6 +368,19 @@ mod tests {
             .join("blobs")
             .join(JOURNAL_DIR)
             .join(format!("{id}.jsonl"))
+    }
+
+    #[test]
+    fn an_unreadable_directory_slot_prevents_cleaning_up_partials() {
+        let (core, scratch) = core_with_transfer_dir();
+        lock(&core.shared.jobs).insert(1, JobRecord::test_receiver_of(1, 1));
+        save_jobs(&core.shared).unwrap();
+        let entries = std::fs::read_dir(scratch.0.join("blobs").join(JOURNAL_DIR)).unwrap();
+        let failed = Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let (records, clean) = read_entries(std::iter::once(failed).chain(entries));
+        assert_eq!(records.len(), 1);
+        assert!(!clean);
+        core.shutdown();
     }
 
     /// A job of many files grows its journal by a short line per file

@@ -236,12 +236,9 @@ fn native_desktop_contract_covers_shortcuts_clipboard_and_bidirectional_files() 
     let controller_dir = root.join("controller");
     std::fs::create_dir_all(&host_dir).unwrap();
     std::fs::create_dir_all(&controller_dir).unwrap();
-    host.inner
-        .set_transfer_directory(root.join("host-blobs"))
-        .unwrap();
+    host.prepare_file_jobs(&root.join("host-blobs")).unwrap();
     controller
-        .inner
-        .set_transfer_directory(root.join("controller-blobs"))
+        .prepare_file_jobs(&root.join("controller-blobs"))
         .unwrap();
     host.inner.enable_filesystem_access().unwrap();
     let host_files = FilesystemLocation::on(&host.inner, &host_dir);
@@ -403,12 +400,10 @@ fn service_jobs_cross_the_ffi_boundary() {
     let controller_root = scratch.0.join("controller-root");
     std::fs::create_dir_all(&host_root).unwrap();
     std::fs::create_dir_all(&controller_root).unwrap();
-    host.inner
-        .set_transfer_directory(scratch.0.join("host-blobs"))
+    host.prepare_file_jobs(&scratch.0.join("host-blobs"))
         .unwrap();
     controller
-        .inner
-        .set_transfer_directory(scratch.0.join("controller-blobs"))
+        .prepare_file_jobs(&scratch.0.join("controller-blobs"))
         .unwrap();
     host.inner.enable_filesystem_access().unwrap();
     let host_files = FilesystemLocation::on(&host.inner, &host_root);
@@ -438,19 +433,20 @@ fn service_jobs_cross_the_ffi_boundary() {
             host_files.path("uploaded"),
         )
         .unwrap();
-    let up_rx = host.inner.job_list().unwrap()[0].id;
-    for _ in 0..10 {
-        host.inner.job_poll(up_rx).unwrap();
-        controller.inner.job_poll(up).unwrap();
-    }
-    assert_eq!(
-        controller.inner.job_snapshot(up).unwrap().state,
-        vnilink::JobState::Complete
-    );
+    crate::wait::wait_until("the upload to finish", || {
+        pipe.job_snapshot(up).unwrap().state == FfiJobState::Complete
+    });
     assert_eq!(
         std::fs::read(host_root.join("uploaded/up.txt")).unwrap(),
         b"ffi upload"
     );
+    // An installed driver can start a download immediately, including
+    // creating destination folders. A conflict holds it before publication
+    // until we close the owner, regardless of how quickly either side runs.
+    let destination = controller_root.join("cancelled");
+    std::fs::create_dir(&destination).unwrap();
+    let existing = destination.join("down.txt");
+    std::fs::write(&existing, b"local copy").unwrap();
     let down = controller
         .files_service_download(
             owner.id,
@@ -469,11 +465,21 @@ fn service_jobs_cross_the_ffi_boundary() {
             .len(),
         2
     );
-    pipe.close();
-    crate::wait::wait_until("the owned job to be interrupted", || {
-        controller.inner.job_snapshot(down).unwrap().state == vnilink::JobState::Interrupted
+    let conflict = crate::wait::wait_for("the download to ask before replacing", || {
+        let job = pipe.job_snapshot(down).unwrap();
+        (job.state == FfiJobState::WaitingDecision).then(|| job.conflict.unwrap())
     });
-    assert!(!controller_root.join("cancelled").exists());
+    pipe.close();
+    let interrupted = crate::wait::wait_for("the owned job to be interrupted", || {
+        let job = controller.job_snapshot(down).unwrap();
+        (job.state == FfiJobState::Interrupted).then_some(job)
+    });
+    assert!(interrupted.conflict.is_none());
+    assert_eq!(interrupted.files_done, 0);
+    assert!(pipe
+        .job_resolve(down, conflict, FfiConflictChoice::Replace, false)
+        .is_err());
+    assert_eq!(std::fs::read(existing).unwrap(), b"local copy");
     assert!(controller
         .files_service_download(
             owner.id,
@@ -489,6 +495,8 @@ fn service_jobs_cross_the_ffi_boundary() {
         controller.controller_session(session.id).unwrap().phase,
         FfiSessionPhase::Active
     );
+    controller.shutdown();
+    host.shutdown();
 }
 
 #[test]
@@ -930,8 +938,7 @@ fn files_handle_owns_submission_queue_and_cleanup() {
     for (core, name) in [(&host, "host"), (&controller, "controller")] {
         std::fs::create_dir_all(directory.join(name).join("root")).unwrap();
         core.inner.enable_filesystem_access().unwrap();
-        core.inner
-            .set_transfer_directory(directory.join(name).join("blobs"))
+        core.prepare_file_jobs(&directory.join(name).join("blobs"))
             .unwrap();
     }
     let host_files = FilesystemLocation::on(&host.inner, &directory.join("host").join("root"));

@@ -420,8 +420,11 @@ pub struct Job {
     pub done_bytes: u64,
     pub files_total: u64,
     pub files_done: u64,
+    pub skipped_files: u64,
+    pub skipped_symlinks: u64,
     /// The name a decision is about.
     pub waiting_file: Option<SharedString>,
+    pub conflict: Option<vnilink_app::FfiConflictId>,
     pub current_file: Option<SharedString>,
     /// Why it stopped, failed or is trying again, in the engine's words.
     pub error: Option<SharedString>,
@@ -462,7 +465,10 @@ impl Job {
             done_bytes: job.done_bytes,
             files_total: job.files_total,
             files_done: job.files_done,
+            skipped_files: job.skipped_files,
+            skipped_symlinks: job.skipped_symlinks,
             waiting_file: job.waiting_file.map(base),
+            conflict: job.conflict,
             current_file: job.current_file.map(base),
             error: job.error.map(Into::into),
             destination: job.destination.map(|destination| {
@@ -508,6 +514,7 @@ struct Open {
     owner: FfiServiceInfo,
     closed: std::sync::Once,
     service: Arc<FilesService>,
+    recovered: Vec<FfiJobSnapshot>,
 }
 
 // A successful background open may outlive the tab awaiting it. Normal
@@ -531,14 +538,20 @@ impl Open {
                 return Err(error);
             }
         };
-        if let Err(error) = service.resume_orphans() {
-            tracing::info!(%error, "the stopped transfers were not taken back");
-        }
+        let recovered = match service.resume_orphans() {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                service.close();
+                core.retire_controller_service(&owner);
+                return Err(error);
+            }
+        };
         Ok(Self {
             core,
             owner,
             closed: std::sync::Once::new(),
             service,
+            recovered,
         })
     }
 
@@ -580,6 +593,9 @@ pub struct FilesSession {
     connection: Option<u64>,
     open: Option<Arc<Open>>,
     jobs: Vec<Job>,
+    /// Failed claims are absent from this service's list. A failed resume
+    /// after a successful claim can also have a more useful reason here.
+    recovery: Vec<Job>,
     /// The last job revision read, and when each job's bytes were last seen.
     revision: Option<u64>,
     seen: Vec<(u64, u64, Instant)>,
@@ -613,6 +629,7 @@ impl FilesSession {
             connection: None,
             open: None,
             jobs: Vec::new(),
+            recovery: Vec::new(),
             revision: None,
             seen: Vec::new(),
             folder_revision: 0,
@@ -699,9 +716,25 @@ impl FilesSession {
     }
 
     /// Answers the decision transfer `job` waits on.
-    pub fn resolve(&mut self, job: u64, choice: FfiConflictChoice, cx: &mut Context<Self>) {
+    pub fn resolve(
+        &mut self,
+        job: u64,
+        conflict: vnilink_app::FfiConflictId,
+        choice: FfiConflictChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self
+            .jobs
+            .iter_mut()
+            .find(|row| row.id == job && row.conflict == Some(conflict))
+        else {
+            return;
+        };
+        row.conflict = None;
         self.act(job, cx, move |service| {
-            service.job_resolve(job, choice, false).map(|_| ())
+            service
+                .job_resolve(job, conflict, choice, false)
+                .map(|_| ())
         });
     }
 
@@ -710,7 +743,13 @@ impl FilesSession {
     }
 
     pub fn resume(&mut self, job: u64, cx: &mut Context<Self>) {
-        self.act(job, cx, move |service| service.job_resume(job).map(|_| ()));
+        let recover = self.recovery.iter().any(|row| row.id == job);
+        self.act(job, cx, move |service| {
+            if recover {
+                service.adopt_job(job)?;
+            }
+            service.job_resume(job).map(|_| ())
+        });
     }
 
     /// Takes the finished transfers off the list.
@@ -746,13 +785,32 @@ impl FilesSession {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let done = cx
-                .background_spawn(async move { action(&open.service) })
-                .await;
-            if let Err(error) = done {
-                tracing::info!(%error, job, "the transfer did not take the answer");
-            }
-            this.update(cx, |this, _| this.revision = None).ok();
+            let service = open.service.clone();
+            let done = cx.background_spawn(async move { action(&service) }).await;
+            this.update(cx, |this, cx| {
+                if !this
+                    .open
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(&open, active))
+                {
+                    return;
+                }
+                this.revision = None;
+                this.recovery.retain(|row| row.id != job);
+                if let Err(error) = done {
+                    tracing::info!(%error, job, "the transfer did not take the answer");
+                    if let Some(row) = this
+                        .jobs
+                        .iter_mut()
+                        .find(|row| row.id == job && row.state == JobState::Stopped)
+                    {
+                        row.error = Some(error.to_string().into());
+                        this.recovery.push(row.clone());
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -776,11 +834,22 @@ impl FilesSession {
         }));
     }
 
-    fn go_live(&mut self, open: Open, cx: &mut Context<Self>) {
+    fn go_live(&mut self, mut open: Open, cx: &mut Context<Self>) {
+        let recovered = std::mem::take(&mut open.recovered);
         let open = Arc::new(open);
         self.open = Some(open);
         self.phase = Phase::Live;
         self.revision = None;
+        self.recovery.clear();
+        self.take_jobs(recovered, cx);
+        self.recovery.extend(
+            self.jobs
+                .iter()
+                .filter(|row| {
+                    matches!(row.state, JobState::Stopped | JobState::Failed) && row.error.is_some()
+                })
+                .cloned(),
+        );
         cx.emit(FilesEvent::Opened);
         self.watching = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -833,7 +902,7 @@ impl FilesSession {
 
     fn take_jobs(&mut self, jobs: Vec<FfiJobSnapshot>, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let jobs: Vec<Job> =
+        let mut jobs: Vec<Job> =
             jobs.into_iter()
                 .map(|job| {
                     let rate = self.seen.iter().find(|(id, ..)| *id == job.id).and_then(
@@ -852,6 +921,7 @@ impl FilesSession {
                     Job::from(job, rate)
                 })
                 .collect();
+        include_recovery(&mut self.recovery, &mut jobs);
         for job in &jobs {
             let was_done = self
                 .jobs
@@ -899,6 +969,23 @@ impl FilesSession {
             cx.background_spawn(async move { open.close() }).detach();
         }
     }
+}
+
+/// Keep a recovery error visible until the owner actually makes progress.
+fn include_recovery(recovery: &mut Vec<Job>, jobs: &mut Vec<Job>) {
+    recovery.retain_mut(|pending| {
+        if let Some(row) = jobs.iter_mut().find(|row| row.id == pending.id) {
+            if row.state != JobState::Stopped {
+                return false;
+            }
+            row.error = pending.error.clone();
+        } else {
+            // Adoption failed, so offer Resume even for a failed transfer.
+            pending.state = JobState::Stopped;
+            jobs.push(pending.clone());
+        }
+        true
+    });
 }
 
 /// How the live service is doing now. Blocks.
@@ -976,6 +1063,43 @@ async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_claim_survives_refresh_until_the_transfer_resumes() {
+        let pending = Job {
+            id: 8,
+            to: Side::Here,
+            state: JobState::Failed,
+            total_bytes: 90,
+            done_bytes: 15,
+            files_total: 1,
+            files_done: 0,
+            skipped_files: 0,
+            skipped_symlinks: 0,
+            waiting_file: None,
+            conflict: None,
+            current_file: None,
+            error: Some("the transfer is busy".into()),
+            destination: None,
+            rate: None,
+        };
+        let mut recovery = vec![pending];
+        let mut rows = vec![];
+        include_recovery(&mut recovery, &mut rows);
+        assert_eq!(rows[0].state, JobState::Stopped);
+        rows[0].error = Some("the owner went away".into());
+        include_recovery(&mut recovery, &mut rows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].error.as_deref(), Some("the transfer is busy"));
+        rows[0].state = JobState::Moving { started: true };
+        rows[0].error = None;
+        include_recovery(&mut recovery, &mut rows);
+        assert!(recovery.is_empty());
+        assert!(rows[0].error.is_none());
+        rows.clear();
+        include_recovery(&mut recovery, &mut rows);
+        assert!(rows.is_empty());
+    }
 
     #[test]
     fn a_new_name_is_checked_as_every_computer_checks_one() {
