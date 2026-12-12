@@ -15,6 +15,17 @@ pub struct FfiNativeBackend {
     pub ready: bool,
     pub error: Option<String>,
 }
+/// The registrations that need a platform adapter. Filesystem access is
+/// provided directly by the engine on every platform.
+pub(super) enum Adapter {
+    System,
+    Terminal,
+    Power,
+    Clipboard,
+    Video,
+    Snapshot(Option<std::path::PathBuf>),
+}
+
 impl VnilinkCore {
     /// `screenshot_grant` is where screenshots keep the system's grant to
     /// read the screen, where one is kept (the desktop portal's, on Linux).
@@ -22,14 +33,36 @@ impl VnilinkCore {
         &self,
         screenshot_grant: Option<std::path::PathBuf>,
     ) -> Vec<FfiNativeBackend> {
+        self.register_backends(screenshot_grant, Self::install_adapter)
+    }
+
+    pub(super) fn install_adapter(&self, adapter: Adapter) -> Result<(), FfiError> {
+        match adapter {
+            Adapter::System => self.enable_native_system_actions(),
+            Adapter::Terminal => self.enable_default_native_terminal(),
+            Adapter::Power => self.enable_native_power(true),
+            Adapter::Clipboard => self.enable_native_clipboard(),
+            Adapter::Video => self.prepare_native_video(),
+            Adapter::Snapshot(grant) => self.enable_native_snapshot(grant),
+        }
+    }
+
+    pub(super) fn register_backends(
+        &self,
+        screenshot_grant: Option<std::path::PathBuf>,
+        mut install: impl FnMut(&Self, Adapter) -> Result<(), FfiError>,
+    ) -> Vec<FfiNativeBackend> {
         let operations = [
-            ("system", self.enable_native_system_actions()),
-            ("terminal", self.enable_default_native_terminal()),
-            ("power", self.enable_native_power(true)),
-            ("clipboard", self.enable_native_clipboard()),
-            ("video", self.prepare_native_video()),
+            ("system", install(self, Adapter::System)),
+            ("terminal", install(self, Adapter::Terminal)),
+            ("power", install(self, Adapter::Power)),
+            ("clipboard", install(self, Adapter::Clipboard)),
+            ("video", install(self, Adapter::Video)),
             ("filesystem", self.enable_filesystem_access()),
-            ("snapshot", self.enable_native_snapshot(screenshot_grant)),
+            (
+                "snapshot",
+                install(self, Adapter::Snapshot(screenshot_grant)),
+            ),
         ];
         operations
             .into_iter()

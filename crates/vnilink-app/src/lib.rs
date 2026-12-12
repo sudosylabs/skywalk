@@ -56,6 +56,7 @@ pub use camera::{
     FfiCameraEnd, ALL_CAMERAS,
 };
 mod clipboard;
+mod composition;
 pub use clipboard::{ClipboardStatus, ClipboardTarget, ClipboardWriter};
 mod error;
 mod events;
@@ -277,33 +278,7 @@ impl VnilinkCore {
     /// chose; any other failure leaves the installation as it is. Blocks: call
     /// it from a background thread.
     pub fn open_installation(channel: Channel, start_fresh: bool) -> Result<Opened, FfiError> {
-        let open = || {
-            let store = installation::EncryptedInstallationStore::open_production(channel)?;
-            // An engine that cannot write its log file still runs, with its recorder.
-            if vnilink_log::write_to(&store.log_folder()).is_err() {
-                tracing::warn!(target: vnilink::trace::STORAGE, "the engine log file could not be opened");
-            }
-            let grants = (
-                store.screenshot_grant(),
-                store.screen_grant(),
-                store.transfers(),
-            );
-            Self::open_persistent(Box::new(store)).map(|core| (core, grants))
-        };
-        let (core, (screenshot_grant, screen_grant, transfers)) =
-            installation::open_or_start_fresh(start_fresh, open, || {
-                installation::start_fresh(channel)
-            })?;
-        core.inner.require_local_system_notice();
-        core.prepare_file_jobs(&transfers)?;
-        let backends = core.initialize_native_backends(Some(screenshot_grant));
-        // Paired computers show as connected only while they are reachable.
-        core.set_presence_links(true)?;
-        Ok(Opened {
-            core,
-            backends,
-            screen_grant,
-        })
+        composition::open(channel, start_fresh)
     }
 
     /// Production and loopback installations use the same journal and driver startup.

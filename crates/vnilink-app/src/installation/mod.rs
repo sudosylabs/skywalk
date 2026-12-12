@@ -96,6 +96,8 @@ use crate::{CredentialStore, FfiError};
 
 use crypto::KEY_LEN;
 use database::{InstallationDatabase, WriteResult};
+#[cfg(test)]
+pub(crate) use key::MemoryVault;
 use key::{KeyAccess, KeyVault, KeyringVault};
 use paths::{InstallationLease, InstallationPaths};
 
@@ -197,6 +199,21 @@ impl EncryptedInstallationStore {
     pub fn open_production(channel: Channel) -> Result<Self, FfiError> {
         let paths = paths::production_paths(channel)?;
         open_at(paths, Arc::new(KeyringVault::production(channel)), false).map_err(FfiError::from)
+    }
+
+    /// Prepare a channel beneath a synthetic data directory, with all the
+    /// production checks on its application and engine folders.
+    #[cfg(test)]
+    pub(crate) fn prepare_channel_fixture(
+        root: &std::path::Path,
+        channel: Channel,
+    ) -> Result<std::path::PathBuf, FfiError> {
+        #[cfg(target_os = "linux")]
+        let application = paths::linux_app_dir(None, Some(root.as_os_str()), channel)
+            .map_err(|()| FfiError::StoreUnavailable)?;
+        #[cfg(not(target_os = "linux"))]
+        let application = root.join(channel.folder());
+        Ok(paths::prepare_application(&application)?.engine_dir)
     }
 
     #[cfg(test)]

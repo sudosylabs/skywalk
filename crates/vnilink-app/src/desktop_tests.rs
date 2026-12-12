@@ -72,6 +72,10 @@ fn pair(host: &VnilinkCore, controller: &VnilinkCore, clipboard: bool, transfer:
     host.set_video_codecs(full_codecs()).unwrap();
     controller.set_video_codecs(full_codecs()).unwrap();
     host.inner.set_capture(Box::new(Capture)).unwrap();
+    pair_registered(host, controller, clipboard, transfer);
+}
+
+fn pair_registered(host: &VnilinkCore, controller: &VnilinkCore, clipboard: bool, transfer: bool) {
     controller
         .accept_invitation(host.create_invitation(60).unwrap())
         .unwrap();
@@ -218,33 +222,49 @@ fn service_handles_and_cancellation_cross_the_ffi_boundary() {
 
 #[test]
 fn native_desktop_contract_covers_shortcuts_clipboard_and_bidirectional_files() {
-    let host = core();
-    let controller = core();
+    use crate::{composition::fixture::Installation, native::Adapter};
+    let hosting = Installation::new(Channel::Stable);
+    let controlling = Installation::new(Channel::Dev);
     let input = Arc::new(Mutex::new(Vec::new()));
     let pasteboard = Arc::new(Mutex::new(None));
-    host.inner
-        .set_desktop(Box::new(Desktop(input.clone())))
-        .unwrap();
-    host.install_clipboard(Box::new(Pasteboard(pasteboard.clone())))
-        .unwrap();
-    let root = std::env::temp_dir().join(format!(
-        "vnilink-desktop-{}-{}",
-        std::process::id(),
-        host.endpoint_id()
-    ));
-    let host_dir = root.join("host");
-    let controller_dir = root.join("controller");
-    std::fs::create_dir_all(&host_dir).unwrap();
-    std::fs::create_dir_all(&controller_dir).unwrap();
-    host.prepare_file_jobs(&root.join("host-blobs")).unwrap();
-    controller
-        .prepare_file_jobs(&root.join("controller-blobs"))
-        .unwrap();
-    host.inner.enable_filesystem_access().unwrap();
+    let host = hosting
+        .open(|core, adapter| match adapter {
+            Adapter::Video => {
+                core.inner
+                    .set_desktop(Box::new(Desktop(input.clone())))
+                    .map_err(map_error)?;
+                core.inner
+                    .set_capture(Box::new(Capture))
+                    .map_err(map_error)?;
+                core.set_video_codecs(full_codecs())
+            }
+            Adapter::Clipboard => core.install_clipboard(Box::new(Pasteboard(pasteboard.clone()))),
+            _ => Err(FfiError::Unsupported {
+                message: "no adapter in this fixture".into(),
+            }),
+        })
+        .unwrap()
+        .core;
+    let controller = controlling
+        .open(|core, adapter| match adapter {
+            Adapter::Video => core.set_video_codecs(full_codecs()),
+            _ => Err(FfiError::Unsupported {
+                message: "no adapter in this fixture".into(),
+            }),
+        })
+        .unwrap()
+        .core;
+    crate::unattended(&host);
+    let host_dir = hosting.files();
+    let controller_dir = controlling.files();
     let host_files = FilesystemLocation::on(&host.inner, &host_dir);
-    controller.inner.enable_filesystem_access().unwrap();
     let controller_files = FilesystemLocation::on(&controller.inner, &controller_dir);
-    pair(&host, &controller, true, true);
+    pair_registered(&host, &controller, true, true);
+    crate::wait::wait_until("the installation's presence link to reach the host", || {
+        controller.snapshot().unwrap().devices.iter().any(|device| {
+            device.endpoint_id == host.endpoint_id() && device.presence == "connected"
+        })
+    });
     controller
         .set_desktop_sharing(false, false, false, true)
         .unwrap();
@@ -285,15 +305,13 @@ fn native_desktop_contract_covers_shortcuts_clipboard_and_bidirectional_files() 
     let files = controller
         .attach_controller_service(keys.id, keys.generation, FfiServiceKind::Files)
         .unwrap();
-    let _pipe = controller
+    let pipe = controller
         .open_files_service(files.id, files.generation)
         .unwrap();
     std::fs::write(controller_dir.join("sent.bin"), [0, 255, 10]).unwrap();
     std::fs::write(host_dir.join("returned.bin"), [4, 2]).unwrap();
-    let up = controller
-        .files_service_upload(
-            files.id,
-            files.generation,
+    let up = pipe
+        .upload(
             controller_files.root,
             controller_files.path(""),
             vec!["sent.bin".to_owned()],
@@ -301,10 +319,8 @@ fn native_desktop_contract_covers_shortcuts_clipboard_and_bidirectional_files() 
             host_files.path(""),
         )
         .unwrap();
-    let down = controller
-        .files_service_download(
-            files.id,
-            files.generation,
+    let down = pipe
+        .download(
             host_files.root,
             host_files.path(""),
             vec!["returned.bin".to_owned()],
@@ -312,22 +328,13 @@ fn native_desktop_contract_covers_shortcuts_clipboard_and_bidirectional_files() 
             controller_files.path(""),
         )
         .unwrap();
-    let host_jobs: Vec<u64> = host
-        .inner
-        .job_list()
-        .unwrap()
-        .iter()
-        .map(|job| job.id)
-        .collect();
-    assert_eq!(host_jobs.len(), 2);
-    crate::wait::wait_until("both jobs to complete", || {
-        for id in &host_jobs {
-            host.inner.job_poll(*id).unwrap();
-        }
-        controller.inner.job_poll(up).unwrap();
-        controller.inner.job_poll(down).unwrap();
-        controller.inner.job_snapshot(up).unwrap().state == vnilink::JobState::Complete
-            && controller.inner.job_snapshot(down).unwrap().state == vnilink::JobState::Complete
+    // Reading snapshots must suffice. Polling a job here would drive it by
+    // hand and hide an installation that forgot to start its worker.
+    crate::wait::wait_until("both installed drivers to finish the copies", || {
+        let complete = |jobs: Vec<FfiJobSnapshot>| {
+            jobs.len() == 2 && jobs.iter().all(|job| job.state == FfiJobState::Complete)
+        };
+        complete(pipe.jobs().unwrap()) && complete(host.job_list().unwrap())
     });
     assert_eq!(
         std::fs::read(host_dir.join("sent.bin")).unwrap(),
@@ -337,10 +344,43 @@ fn native_desktop_contract_covers_shortcuts_clipboard_and_bidirectional_files() 
         std::fs::read(controller_dir.join("returned.bin")).unwrap(),
         [4, 2]
     );
+    let identity = controller.endpoint_id();
+    pipe.close();
+    drop(pipe);
     controller.disconnect().unwrap();
     controller.shutdown();
+    drop(controller);
+
+    // Reopen the encrypted installation without video. The identity,
+    // pairing and both job journals must survive the loss of that backend.
+    let reopened =
+        crate::wait::wait_for(
+            "the installation lease to be released",
+            || match controlling.open(|_, _| {
+                Err(FfiError::Unsupported {
+                    message: "adapter unavailable".into(),
+                })
+            }) {
+                Err(FfiError::StoreUnavailable) => None,
+                result => Some(result.unwrap()),
+            },
+        );
+    let restored = &reopened.core;
+    assert_eq!(restored.endpoint_id(), identity);
+    assert_eq!(
+        restored.snapshot().unwrap().devices[0].endpoint_id,
+        host.endpoint_id()
+    );
+    assert!(!restored.capabilities().h264_decode);
+    assert!(restored.capabilities().file_transfer);
+    for id in [up, down] {
+        assert_eq!(
+            restored.job_snapshot(id).unwrap().state,
+            FfiJobState::Complete
+        );
+    }
+    restored.shutdown();
     host.shutdown();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -882,6 +922,10 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
         Err(FfiError::ClipboardDenied)
     ));
     assert!(board.lock().unwrap().is_none());
+    assert_eq!(
+        desktop.clipboard_status(),
+        crate::ClipboardStatus::Unavailable
+    );
     assert!(host
         .reading()
         .unwrap()
@@ -894,6 +938,9 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
             ..Default::default()
         })
         .unwrap();
+    crate::wait::wait_until("the viewer to see the clipboard grant", || {
+        desktop.clipboard_status() == crate::ClipboardStatus::Shared
+    });
     desktop.submit_clipboard("from controller".into()).unwrap();
     assert_eq!(board.lock().unwrap().as_deref(), Some("from controller"));
     let events = controller.subscribe_events().unwrap();
@@ -940,6 +987,7 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
     .is_none());
     host.send_clipboard_to(target, "from host".into()).unwrap();
     assert!(desktop.inner.has_clipboard_text());
+    assert_eq!(desktop.clipboard_status(), crate::ClipboardStatus::Received);
     assert_eq!(
         desktop.clipboard_text().unwrap().as_deref(),
         Some("from host")
@@ -956,6 +1004,9 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
         desktop.submit_clipboard("denied".into()),
         Err(FfiError::ClipboardDenied)
     ));
+    crate::wait::wait_until("the viewer to hide the revoked actions", || {
+        desktop.clipboard_status() == crate::ClipboardStatus::Unavailable
+    });
     assert!(!desktop.is_cancelled());
     desktop.close();
     assert!(desktop.clipboard_text().is_err());
