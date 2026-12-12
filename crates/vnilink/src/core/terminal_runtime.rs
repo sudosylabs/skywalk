@@ -14,7 +14,7 @@ use std::time::Instant;
 
 pub(super) struct HostedTerminal {
     pub(super) peer: [u8; 32],
-    pub(super) info: Mutex<TerminalSessionInfo>,
+    session: Mutex<Session>,
     pub(super) commands: std::sync::mpsc::SyncSender<TerminalCommand>,
     pub(super) stop: Arc<AtomicBool>,
     /// Wakes the task that serves the terminal: a stop, a detach, or a change
@@ -26,7 +26,17 @@ pub(super) struct HostedTerminal {
     pub(super) changed: tokio::sync::watch::Sender<u64>,
     policy: TerminalPolicy,
     log: Mutex<Log>,
-    detached: Mutex<Option<Instant>>,
+}
+
+/// A deadline exists only while detached. Claiming an expired session and
+/// resuming it take the same lock, so a stale timer cannot end a new attach.
+struct Session {
+    id: String,
+    process_id: u32,
+    shell: String,
+    size: TerminalSize,
+    persistent: bool,
+    detached_until: Option<Instant>,
 }
 
 /// Stream attachment ownership must settle even when a parent JoinSet aborts
@@ -103,42 +113,60 @@ impl HostedTerminal {
     pub(super) fn recheck(&self) {
         self.wake.notify_one();
     }
-    /// When a terminal nobody is attached to ends, if it is not attached.
-    fn detached_until(&self) -> Option<Instant> {
-        lock(&self.detached)
-            .map(|at| at + Duration::from_secs(u64::from(self.policy.detached_timeout_secs)))
+    pub(super) fn info(&self) -> TerminalSessionInfo {
+        let session = lock(&self.session);
+        TerminalSessionInfo {
+            id: session.id.clone(),
+            process_id: session.process_id,
+            shell: session.shell.clone(),
+            size: session.size,
+            persistent: session.persistent,
+            attached: session.detached_until.is_none(),
+        }
     }
-    fn detached_expired(&self, now: Instant) -> bool {
-        lock(&self.detached)
-            .and_then(|at| now.checked_duration_since(at))
-            .is_some_and(|elapsed| {
-                elapsed >= Duration::from_secs(u64::from(self.policy.detached_timeout_secs))
-            })
+
+    pub(super) fn resized(&self, size: TerminalSize) {
+        lock(&self.session).size = size;
     }
+
+    fn expire(&self, now: Instant) -> bool {
+        let session = lock(&self.session);
+        if session.detached_until.is_some_and(|until| now >= until) {
+            self.request_stop();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn detach(&self) {
-        lock(&self.info).attached = false;
-        *lock(&self.detached) = Some(Instant::now());
-        if !lock(&self.info).persistent {
+        let mut session = lock(&self.session);
+        session.detached_until = Some(
+            Instant::now() + Duration::from_secs(u64::from(self.policy.detached_timeout_secs)),
+        );
+        if session.persistent {
+            self.wake.notify_one();
+        } else {
             self.request_stop();
         }
-        self.wake.notify_one();
     }
+
     pub(super) fn attach(&self, size: TerminalSize) -> Result<(), Error> {
-        let mut info = lock(&self.info);
+        let mut session = lock(&self.session);
         if self.stop.load(Ordering::Acquire) {
             return Err(Error::NoSession);
         }
-        if info.attached {
-            return Err(Error::Busy);
+        let until = session.detached_until.ok_or(Error::Busy)?;
+        if Instant::now() >= until {
+            self.request_stop();
+            return Err(Error::NoSession);
         }
         // The redraw and restore are admitted as one command, so a full
         // queue cannot leave the terminal at a temporary size.
         self.commands
             .try_send(TerminalCommand::Redraw(size))
             .map_err(|_| Error::Busy)?;
-        info.size = size;
-        info.attached = true;
-        *lock(&self.detached) = None;
+        session.size = size;
+        session.detached_until = None;
         Ok(())
     }
 }
@@ -157,13 +185,13 @@ pub(super) fn start(
     let terminal = Arc::new(HostedTerminal {
         peer,
         policy,
-        info: Mutex::new(TerminalSessionInfo {
+        session: Mutex::new(Session {
             id: id.clone(),
             process_id: backend.process_id,
             shell: backend.shell.clone(),
             size: options.size,
             persistent: options.persistent,
-            attached: true,
+            detached_until: None,
         }),
         commands: backend.commands.clone(),
         stop: backend.stop.clone(),
@@ -174,7 +202,6 @@ pub(super) fn start(
             offset: 0,
             ended: None,
         }),
-        detached: Mutex::new(None),
         wake: tokio::sync::Notify::new(),
     });
     {
@@ -191,12 +218,12 @@ pub(super) fn start(
             // Asleep until output arrives, the terminal is told to stop or
             // its peer's permission changes, or a detached terminal's time
             // is up.
-            let until = runtime.detached_until();
+            let until = lock(&runtime.session).detached_until;
             let event = tokio::select! {
                 event = backend.output.recv(), if lock(&runtime.log).ended.is_none() => event,
                 () = runtime.wake.notified() => {
                     let permitted = { let state = lock(&shared.state); !state.shut_down && state.trust.service_granted(&peer, crate::ServiceKind::Terminal) };
-                    if runtime.stop.load(Ordering::Acquire) || !permitted || runtime.detached_expired(Instant::now()) { break; }
+                    if runtime.stop.load(Ordering::Acquire) || !permitted || runtime.expire(Instant::now()) { break; }
                     continue;
                 }
                 () = async {
@@ -205,7 +232,7 @@ pub(super) fn start(
                         None => std::future::pending().await,
                     }
                 } => {
-                    if runtime.detached_expired(Instant::now()) { break; }
+                    if runtime.expire(Instant::now()) { break; }
                     continue;
                 }
             };
@@ -252,7 +279,7 @@ mod attachment_tests {
                     peer: [0; 32],
                     closed_by_viewer: AtomicBool::new(false),
                     policy: TerminalPolicy::default(),
-                    info: Mutex::new(TerminalSessionInfo {
+                    session: Mutex::new(Session {
                         id: "test".into(),
                         process_id: 0,
                         shell: "test".into(),
@@ -261,7 +288,7 @@ mod attachment_tests {
                             columns: 80,
                         },
                         persistent,
-                        attached: true,
+                        detached_until: None,
                     }),
                     commands,
                     stop: Arc::new(AtomicBool::new(false)),
@@ -272,7 +299,6 @@ mod attachment_tests {
                         offset: 0,
                         ended: None,
                     }),
-                    detached: Mutex::new(None),
                 });
                 let attachment = Attachment {
                     terminal: terminal.clone(),
@@ -287,8 +313,15 @@ mod attachment_tests {
                 entered.await.unwrap();
                 task.abort();
                 assert!(task.await.unwrap_err().is_cancelled());
-                assert!(!lock(&terminal.info).attached);
-                assert!(lock(&terminal.detached).is_some());
+                assert!(!terminal.info().attached);
+                if persistent && !explicit {
+                    let until = lock(&terminal.session).detached_until.unwrap();
+                    let size = terminal.info().size;
+                    terminal.attach(size).unwrap();
+                    assert!(terminal.info().attached);
+                    assert!(!terminal.expire(until), "the previous timer is stale");
+                    assert!(matches!(terminal.attach(size), Err(Error::Busy)));
+                }
                 assert_eq!(
                     terminal.stop.load(Ordering::Acquire),
                     !persistent || explicit
@@ -375,11 +408,10 @@ mod policy_tests {
         log.push(last, 2 * TERMINAL_CHUNK);
         assert_eq!(log.offset, TERMINAL_CHUNK as u64);
         assert_eq!(log.bytes.len(), 2 * TERMINAL_CHUNK);
-        let at = Instant::now();
         let terminal = HostedTerminal {
             peer: [0; 32],
             closed_by_viewer: AtomicBool::new(false),
-            info: Mutex::new(TerminalSessionInfo {
+            session: Mutex::new(Session {
                 id: "test".into(),
                 process_id: 0,
                 shell: "test".into(),
@@ -388,7 +420,7 @@ mod policy_tests {
                     columns: 80,
                 },
                 persistent: true,
-                attached: false,
+                detached_until: None,
             }),
             policy: TerminalPolicy {
                 history_bytes: (2 * TERMINAL_CHUNK) as u32,
@@ -401,7 +433,6 @@ mod policy_tests {
             wake: tokio::sync::Notify::new(),
             changed,
             log: Mutex::new(log),
-            detached: Mutex::new(Some(at)),
         };
         // The window opens on the line start after the newline at its first byte.
         assert_eq!(terminal.replay_start(), (2 * TERMINAL_CHUNK + 1) as u64);
@@ -409,10 +440,16 @@ mod policy_tests {
         assert_eq!(offset, (2 * TERMINAL_CHUNK + 1) as u64);
         assert_eq!(bytes, vec![3; TERMINAL_CHUNK - 1]);
         assert_eq!(ended, None);
-        assert!(!terminal.detached_expired(at + Duration::from_secs(17) - Duration::from_nanos(1)));
-        assert!(terminal.detached_expired(at + Duration::from_secs(17)));
-        *lock(&terminal.detached) = None;
-        assert!(!terminal.detached_expired(at + Duration::from_secs(100)));
+        let before = Instant::now();
+        terminal.detach();
+        let until = lock(&terminal.session).detached_until.unwrap();
+        assert!(until >= before + Duration::from_secs(17));
+        assert!(until <= Instant::now() + Duration::from_secs(17));
+        assert!(!terminal.expire(until - Duration::from_nanos(1)));
+        assert!(terminal.expire(until));
+        assert!(terminal.stop.load(Ordering::Acquire));
+        let size = terminal.info().size;
+        assert!(matches!(terminal.attach(size), Err(Error::NoSession)));
     }
 }
 
@@ -420,12 +457,21 @@ mod policy_tests {
 mod replay_tests {
     use super::*;
 
+    #[test]
+    fn a_late_attach_cannot_beat_a_delayed_expiry_task() {
+        let terminal = hosted(&[], 0);
+        let size = terminal.info().size;
+        assert!(matches!(terminal.attach(size), Err(Error::NoSession)));
+        assert!(!terminal.info().attached);
+        assert!(terminal.stop.load(Ordering::Acquire));
+    }
+
     fn hosted(bytes: &[u8], replay: u32) -> HostedTerminal {
         let (commands, _rx) = std::sync::mpsc::sync_channel(1);
         HostedTerminal {
             peer: [0; 32],
             closed_by_viewer: AtomicBool::new(false),
-            info: Mutex::new(TerminalSessionInfo {
+            session: Mutex::new(Session {
                 id: "test".into(),
                 process_id: 0,
                 shell: "test".into(),
@@ -434,7 +480,7 @@ mod replay_tests {
                     columns: 80,
                 },
                 persistent: true,
-                attached: false,
+                detached_until: Some(Instant::now()),
             }),
             policy: TerminalPolicy {
                 replay_bytes: replay,
@@ -449,7 +495,6 @@ mod replay_tests {
                 offset: 0,
                 ended: None,
             }),
-            detached: Mutex::new(None),
         }
     }
 

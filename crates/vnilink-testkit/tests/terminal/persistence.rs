@@ -64,6 +64,9 @@ fn a_persistent_shell_resumes_with_its_identity_history_and_environment() -> Tes
         |output| contains(output, "BEFORE_DETACH"),
     );
     controller.disconnect_session(hosting.connection.id)?;
+    // Host detachment and controller shutdown settle on separate workers.
+    pair.controller
+        .wait_phase(hosting.connection.id, SessionPhase::Closed);
     host_keeps_detached(&pair.host, &metadata.id);
     let connection = pair.controller.connect_services(&pair.host)?;
     let discovered = controller.remote_terminal_sessions(connection.id, connection.generation)?;

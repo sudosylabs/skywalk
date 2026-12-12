@@ -214,7 +214,7 @@ impl Core {
         self.ensure_alive()?;
         let mut sessions: Vec<_> = lock(&self.shared.terminal_sessions)
             .values()
-            .map(|s| lock(&s.info).clone())
+            .map(|s| s.info())
             .collect();
         sessions.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(sessions)
@@ -630,7 +630,7 @@ pub(super) async fn serve(
             explicit_close: explicit_close.clone(),
         });
         write(&mut send, vec![1, 0, 4]).await?;
-        let metadata = lock(&runtime.info).clone();
+        let metadata = runtime.info();
         write(
             &mut send,
             serde_json::to_vec(&metadata).map_err(|_| Error::Malformed)?,
@@ -694,7 +694,7 @@ pub(super) async fn serve(
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 if let Some(size) = new_size {
-                    lock(&runtime.info).size = size;
+                    runtime.resized(size);
                 }
             }
         };
@@ -902,7 +902,7 @@ pub(super) async fn registry(
                     .filter(|s| {
                         s.peer == peer && !s.stop.load(std::sync::atomic::Ordering::Acquire)
                     })
-                    .map(|s| lock(&s.info).clone())
+                    .map(|s| s.info())
                     .collect();
                 sessions.sort_by(|a, b| a.id.cmp(&b.id));
                 serde_json::to_vec(&sessions).map_err(|_| Error::Malformed)
