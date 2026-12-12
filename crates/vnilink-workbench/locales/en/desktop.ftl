@@ -86,7 +86,11 @@ picture-decoder = { $codec } · { $decoder }
 picture-mbps = { $value } Mb/s
 picture-kbps = { $value } kb/s
 
-system-privacy-on = Privacy mode on: the screen of { $name } is blank there and its keyboard and mouse are blocked.
+system-privacy-on = The screen on { $name } is blank and its keyboard and mouse are blocked.
+system-privacy-screen = The screen on { $name } is blank. Its keyboard and mouse still work.
+system-privacy-input = The keyboard and mouse on { $name } are blocked. Its screen is still visible.
+system-privacy-unknown = Privacy on { $name } could not be confirmed. Assume its screen is visible and its keyboard and mouse work.
+system-privacy-release = Try to turn off privacy mode
 system-privacy-off = Privacy mode off.
 system-privacy-denied = { $name } doesn’t let this computer use privacy mode.
 system-privacy-unsupported = { $name } can’t blank its screen.
@@ -170,3 +174,14 @@ remote-swapped-mac = { $mode } · ⌘ is Control there
 remote-swapped-other = { $mode } · Ctrl is ⌘ there
 remote-release-mac = ⌃⌥Esc for the session bar
 remote-release-other = Ctrl+Alt+Home for the session bar
+
+clipboard-send = Send Clipboard Text
+clipboard-send-to = Send clipboard text to { $name }
+clipboard-copy-from-host = Copy Text from Host
+clipboard-empty = There’s no text to copy.
+clipboard-too-large = Select less text. Clipboard sharing is limited to 256 KiB.
+clipboard-denied = Clipboard sharing is off on the host.
+clipboard-failed = Couldn’t share clipboard text. Try again.
+clipboard-sent = Clipboard text sent.
+clipboard-copied = Text copied to your clipboard.
+clipboard-received = The host sent text. Choose Copy Text from Host in the More menu to copy it.

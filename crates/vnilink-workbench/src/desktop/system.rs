@@ -7,7 +7,43 @@
 
 //! Wording for the answers from the other computer's System service.
 
-use vnilink_app::{FfiError, FfiOperationState, FfiSystemAction, SystemAnswer, SystemRequest};
+use vnilink_app::{
+    FfiError, FfiOperationState, FfiPrivacyState, FfiSystemAction, SystemAnswer, SystemRequest,
+};
+
+/// The two restrictions can be supported and released independently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Privacy {
+    #[default]
+    Off,
+    Screen,
+    Input,
+    Both,
+    Unknown,
+}
+
+impl From<FfiPrivacyState> for Privacy {
+    fn from(state: FfiPrivacyState) -> Self {
+        match (state.display_private, state.input_blocked) {
+            (false, false) => Self::Off,
+            (true, false) => Self::Screen,
+            (false, true) => Self::Input,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
+impl Privacy {
+    pub fn message(self, name: &str, words: &crate::language::Messages) -> String {
+        match self {
+            Self::Off => words.system_privacy_off(),
+            Self::Screen => words.system_privacy_screen(name),
+            Self::Input => words.system_privacy_input(name),
+            Self::Both => words.system_privacy_on(name),
+            Self::Unknown => words.system_privacy_unknown(name),
+        }
+    }
+}
 
 /// What the tab says once a request is answered, for the computer called `name`.
 pub fn outcome(
@@ -17,10 +53,10 @@ pub fn outcome(
     words: &crate::language::Messages,
 ) -> String {
     match (request, result) {
-        (SystemRequest::Privacy(_), Ok(SystemAnswer::Privacy(true))) => {
-            words.system_privacy_on(name)
+        (SystemRequest::Privacy(_), Ok(SystemAnswer::Privacy(state))) => {
+            Privacy::from(*state).message(name, words)
         }
-        (SystemRequest::Privacy(_), Ok(_)) => words.system_privacy_off(),
+        (SystemRequest::Privacy(_), Ok(_)) => words.system_privacy_failed(),
         (SystemRequest::Action(action), Ok(SystemAnswer::Operation(operation))) => {
             let action = action_id(action);
             match operation.state {
@@ -71,5 +107,41 @@ fn action_id(action: FfiSystemAction) -> &'static str {
         FfiSystemAction::Lock => "lock",
         FfiSystemAction::Restart => "restart",
         FfiSystemAction::Shutdown => "shutdown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blank_screen_does_not_imply_blocked_input() {
+        let words = crate::language::english_catalog();
+        let answer = |display_private, input_blocked| {
+            outcome(
+                SystemRequest::Privacy(true),
+                &Ok(SystemAnswer::Privacy(FfiPrivacyState {
+                    display_private,
+                    input_blocked,
+                    holder_connection: Some(7),
+                })),
+                "Studio PC",
+                &words,
+            )
+            .replace(['\u{2068}', '\u{2069}'], "")
+        };
+        assert_eq!(
+            answer(true, false),
+            "The screen on Studio PC is blank. Its keyboard and mouse still work."
+        );
+        assert_eq!(
+            answer(false, true),
+            "The keyboard and mouse on Studio PC are blocked. Its screen is still visible."
+        );
+        assert_eq!(
+            answer(true, true),
+            "The screen on Studio PC is blank and its keyboard and mouse are blocked."
+        );
+        assert_eq!(answer(false, false), "Privacy mode off.");
     }
 }

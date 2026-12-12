@@ -73,3 +73,7 @@ devices-forget = Forget computer…
 devices-forget-title = Forget { $name }?
 devices-forget-help = This ends the connection and removes all access. To connect again, pair the computers again.
 devices-forget-confirm = Forget
+host-microphone = Microphone
+host-system-audio = System audio
+host-system-actions = System actions
+host-screen-preview = Screen preview

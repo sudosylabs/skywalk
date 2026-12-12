@@ -209,6 +209,16 @@ fn privacy_narrowing_restores_exactly_once_and_failed_save_preserves_lease() -> 
     let sibling_connection = sibling.connect_services_to(&host.endpoint_id())?;
     let sibling_system = sibling.open_system(&sibling_connection)?;
     system.set_privacy(true, true)?;
+    assert_eq!(
+        sibling_system.privacy()?,
+        PrivacyState::default(),
+        "a second System service cannot claim the holder's restrictions"
+    );
+    assert_eq!(
+        system.privacy()?,
+        host.system_privacy()?,
+        "the owner reads both facilities"
+    );
     let done = |fake: &FakeSystem| {
         let calls = fake.calls();
         (calls.display.done(), calls.input.done())

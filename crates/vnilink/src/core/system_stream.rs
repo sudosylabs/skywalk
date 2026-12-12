@@ -300,6 +300,8 @@ impl RemoteSystemService {
         ])?)
     }
 
+    /// What this System service currently holds. Another service's restrictions are
+    /// never evidence of privacy for this viewer.
     pub fn privacy(&self) -> Result<PrivacyState, Error> {
         decode_privacy(&self.request(vec![REQ_GET_PRIVACY])?)
     }
@@ -1180,6 +1182,26 @@ fn current_privacy(state: &State) -> PrivacyState {
     }
 }
 
+fn service_privacy(shared: &Shared, admission: &Admission) -> Vec<u8> {
+    // A restore temporarily removes the lease while it waits on the OS. A failed
+    // restore puts it back. Report Busy during that interval so a viewer will
+    // recheck instead of treating the missing lease as a confirmed release.
+    let Ok(_serial) = shared.privacy_serial.try_lock() else {
+        return vec![1, 4, 0];
+    };
+    let state = lock(&shared.state);
+    let observed = match state.privacy.as_ref() {
+        Some(lease)
+            if lease.connection_id == admission.connection_id
+                && lease.service_id == admission.service_id =>
+        {
+            current_privacy(&state)
+        }
+        _ => PrivacyState::default(),
+    };
+    encode_privacy(observed)
+}
+
 #[cfg(test)]
 fn set_privacy(
     shared: &Shared,
@@ -1669,7 +1691,7 @@ async fn serve_inner(
                 }
             }
             REQ_GET_PRIVACY if request.len() == 1 => {
-                let reply = encode_privacy(current_privacy(&lock(&shared.state)));
+                let reply = service_privacy(shared, &admission);
                 write(send, reply).await?;
             }
             _ => return Err(Error::Malformed),
@@ -2028,8 +2050,12 @@ mod v7_privacy_admission_probe {
             ..Default::default()
         })
         .unwrap();
-        let (admission, _system) = admitted_system_owner(&host, &controller);
+        let (admission, system) = admitted_system_owner(&host, &controller);
         let serial = lock(&host.shared.privacy_serial);
+        assert!(
+            matches!(system.privacy(), Err(Error::Busy)),
+            "a read during a native privacy transition must be retried"
+        );
         let queued_shared = host.shared.clone();
         let (entered, ready) = std::sync::mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {

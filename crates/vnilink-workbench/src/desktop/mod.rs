@@ -17,24 +17,29 @@
 //! Closing the tab, ending, or trying again closes the service and disconnects the
 //! connection in the background, so a closed tab never leaves the other computer shared.
 
+pub(crate) mod clipboard;
 mod keys;
 mod picture;
 mod status;
 mod system;
 mod viewer;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{App, AppContext, Context, SharedString, Subscription, Task, WeakEntity};
 use vnilink_app::{
-    DesktopAudio, DesktopService, DesktopSystem, FfiDesktopControlState, FfiDesktopEnd, FfiDisplay,
-    FfiError, FfiKeyboardMode, FfiServiceInfo, FfiServiceKind, FfiSessionPhase, SystemAnswer,
-    VnilinkCore,
+    ClipboardStatus, DesktopAudio, DesktopService, DesktopSystem, FfiDesktopControlState,
+    FfiDesktopEnd, FfiDisplay, FfiError, FfiKeyboardMode, FfiServiceInfo, FfiServiceKind,
+    FfiSessionPhase, SystemAnswer, VnilinkCore,
 };
 
 pub use keys::{HeldModifiers, KeyChange, usage_for_key_name};
 pub use picture::{Wheel, local_point, placement, remote_point};
 pub use status::PictureStatus;
+pub use system::Privacy;
 pub use viewer::{CursorImage, CursorUpdate, Frame, Viewer};
 pub use vnilink_app::SystemRequest;
 
@@ -42,6 +47,7 @@ use crate::{
     computers::{Device, System},
     connection::{self, Refused, Step},
     engine::Engine,
+    platform::Platform,
     settings::{
         Settings,
         model::{Input, SwapModifiers, Typing},
@@ -49,6 +55,9 @@ use crate::{
 };
 
 const LIVE_CHECK: Duration = Duration::from_millis(250);
+/// Leave room for the host to open capture and retry once. The admission
+/// dialog has its own deadline and never spends this time.
+const FIRST_PICTURE: Duration = Duration::from_secs(30);
 /// How long a notice about a command stays.
 const NOTICE_TIME: Duration = Duration::from_secs(5);
 
@@ -278,7 +287,12 @@ impl Drop for Desktop {
 impl Desktop {
     /// Attaches to and opens the desktop of a connection the host admitted this computer to.
     /// Blocks.
-    fn open(core: Arc<VnilinkCore>, connection: u64, generation: u64) -> Result<Self, FfiError> {
+    fn open(
+        core: Arc<VnilinkCore>,
+        connection: u64,
+        generation: u64,
+        muted: bool,
+    ) -> Result<Self, FfiError> {
         let owner =
             core.attach_controller_service(connection, generation, FfiServiceKind::Desktop)?;
         let opened = core
@@ -297,7 +311,7 @@ impl Desktop {
                 return Err(error);
             }
         };
-        let audio = DesktopAudio::start(core.clone(), &service);
+        let audio = DesktopAudio::start(core.clone(), &service, muted);
         let codec = service.desktop_info().map_or(0, |info| info.codec);
         let system = DesktopSystem::new(core.clone(), connection);
         Ok(Self {
@@ -370,6 +384,7 @@ impl Desktop {
             codec: self.codec,
         });
         Check {
+            clipboard: self.service.clipboard_status(),
             ended,
             reconnecting,
             controlling,
@@ -380,6 +395,7 @@ impl Desktop {
 }
 
 struct Check {
+    clipboard: ClipboardStatus,
     ended: Option<Ending>,
     reconnecting: bool,
     controlling: bool,
@@ -402,7 +418,9 @@ impl Typed {
             Typing::TranslateShortcuts => FfiKeyboardMode::Translate,
         };
         let swap = swap.unwrap_or(match input.swap_modifiers {
-            SwapModifiers::BetweenMacAndPc => cfg!(target_os = "macos") != other_is_mac,
+            SwapModifiers::BetweenMacAndPc => {
+                (Platform::CURRENT == Platform::MacOs) != other_is_mac
+            }
             SwapModifiers::Always => true,
             SwapModifiers::Never => false,
         });
@@ -418,13 +436,20 @@ pub struct DesktopSession {
     /// The connection begun for this desktop, to disconnect however it ends.
     connection: Option<u64>,
     desktop: Option<Arc<Desktop>>,
+    /// The stream is open, but no frame has reached a texture yet.
+    waiting_for_picture: Option<Instant>,
+    clipboard: ClipboardStatus,
+    clipboard_task: Option<Task<()>>,
     controlling: bool,
     typed: Option<Typed>,
     /// Swap Control and Command as chosen for this connection, over the setting.
     swap: Option<bool>,
     picture: Option<PictureStatus>,
     displays: Vec<FfiDisplay>,
-    privacy: bool,
+    privacy: Privacy,
+    privacy_watch: Option<Task<()>>,
+    /// A retry replaces the playback worker but keeps the tab's listening preference.
+    muted: bool,
     /// The display the other computer was asked to show and take input on, for this
     /// desktop. Its pointer refuses input until one is.
     selected: Option<u64>,
@@ -447,12 +472,17 @@ impl DesktopSession {
             core: None,
             connection: None,
             desktop: None,
+            waiting_for_picture: None,
+            clipboard: ClipboardStatus::Unavailable,
+            clipboard_task: None,
             controlling: false,
             typed: None,
             swap: None,
             picture: None,
             displays: Vec::new(),
-            privacy: false,
+            privacy: Privacy::Off,
+            privacy_watch: None,
+            muted: false,
             selected: None,
             system_request: None,
             notice: None,
@@ -485,12 +515,17 @@ impl DesktopSession {
             core: None,
             connection: None,
             desktop: None,
+            waiting_for_picture: None,
+            clipboard: ClipboardStatus::Unavailable,
+            clipboard_task: None,
             controlling: true,
             typed: None,
             swap: None,
             picture: live.then(status::sample),
             displays: vec![display(1, 0, 2560, 1440), display(2, 2560, 1920, 1080)],
-            privacy: false,
+            privacy: Privacy::Off,
+            privacy_watch: None,
+            muted: false,
             selected: None,
             system_request: None,
             notice: None,
@@ -510,7 +545,7 @@ impl DesktopSession {
         &self.phase
     }
 
-    /// The open desktop, while it is live or reconnecting.
+    /// The open desktop, including while its first picture is on the way.
     pub fn desktop(&self) -> Option<&Arc<Desktop>> {
         self.desktop.as_ref()
     }
@@ -528,6 +563,23 @@ impl DesktopSession {
     /// Chooses `id`, the display whose pictures arrive, unless one was chosen already: the
     /// other computer takes input only on a chosen display. Zero names none.
     pub fn show_arriving(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.waiting_for_picture.take().is_some() {
+            if self.phase == Phase::Connecting {
+                self.phase = Phase::Live;
+                cx.notify();
+            }
+            // An idle portal host restores its input grant with the picture.
+            if let Some(desktop) = self.desktop.clone() {
+                cx.background_spawn(async move {
+                    if let Ok(FfiDesktopControlState::Viewing) = desktop.service.control_state()
+                        && let Err(error) = desktop.service.acquire_control()
+                    {
+                        tracing::info!(%error, "this computer did not take control of the desktop");
+                    }
+                })
+                .detach();
+            }
+        }
         if self.selected.is_none() && id != 0 {
             self.show_display(id, cx);
         }
@@ -538,9 +590,24 @@ impl DesktopSession {
         &self.displays
     }
 
-    /// Whether privacy mode is on at the other computer.
-    pub fn privacy(&self) -> bool {
+    /// What the host most recently confirmed for this desktop's System service.
+    pub fn privacy(&self) -> Privacy {
         self.privacy
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn toggle_sound(&mut self, cx: &mut Context<Self>) {
+        if self.phase != Phase::Live {
+            return;
+        }
+        self.muted = !self.muted;
+        if let Some(desktop) = &self.desktop {
+            desktop.audio.set_muted(self.muted);
+        }
+        cx.notify();
     }
 
     /// Whether a request to the other computer's system is still on its way.
@@ -560,7 +627,7 @@ impl DesktopSession {
 
     /// Whether one of the two keyboards has Command and the other doesn't.
     pub fn keyboards_differ(&self) -> bool {
-        cfg!(target_os = "macos") != self.other_is_mac()
+        (Platform::CURRENT == Platform::MacOs) != self.other_is_mac()
     }
 
     /// Whether the other computer can translate shortcuts: a Linux computer, running X11.
@@ -601,6 +668,9 @@ impl DesktopSession {
         if self.asking() {
             return;
         }
+        if matches!(request, SystemRequest::Privacy(_)) {
+            self.privacy_watch = None;
+        }
         let name = self.device.name.clone();
         self.system_request = Some(cx.spawn(async move |this, cx| {
             let answer = cx
@@ -613,14 +683,69 @@ impl DesktopSession {
                 let notice =
                     system::outcome(request, &answer, &name, crate::language::messages(cx));
                 this.system_request = None;
-                if let Ok(SystemAnswer::Privacy(on)) = answer {
-                    this.privacy = on;
+                if let SystemRequest::Privacy(_) = request {
+                    this.privacy = match answer {
+                        Ok(SystemAnswer::Privacy(state)) => state.into(),
+                        Err(
+                            FfiError::NotAdmitted
+                            | FfiError::Declined
+                            | FfiError::Unanswered
+                            | FfiError::Unauthorized
+                            | FfiError::Unsupported { .. }
+                            | FfiError::Busy,
+                        ) if this.privacy == Privacy::Off => Privacy::Off,
+                        _ => Privacy::Unknown,
+                    };
+                    this.watch_privacy(cx);
                 }
                 this.say(notice, cx);
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    /// An owner can release privacy at the host without ending the desktop. Keep this
+    /// round trip separate from the desktop checks so a slow answer cannot stall them.
+    fn watch_privacy(&mut self, cx: &mut Context<Self>) {
+        if self.privacy == Privacy::Off {
+            return;
+        }
+        let Some(desktop) = self.desktop.clone() else {
+            return;
+        };
+        self.privacy_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let owner = desktop.clone();
+                let observed = cx
+                    .background_spawn(async move { owner.system.privacy() })
+                    .await;
+                let ended = matches!(
+                    observed,
+                    Err(FfiError::NoSession | FfiError::StaleSession | FfiError::ShutDown)
+                );
+                let privacy = observed.map(Privacy::from).unwrap_or(Privacy::Unknown);
+                if this
+                    .update(cx, |this, cx| this.privacy_changed(privacy, cx))
+                    .is_err()
+                    || privacy == Privacy::Off
+                    || ended
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn privacy_changed(&mut self, privacy: Privacy, cx: &mut Context<Self>) {
+        if self.privacy != privacy {
+            self.privacy = privacy;
+            self.say(
+                privacy.message(&self.device.name, crate::language::messages(cx)),
+                cx,
+            );
+        }
     }
 
     /// Shows `notice` for a few seconds.
@@ -658,39 +783,32 @@ impl DesktopSession {
         };
         self.core = Some(core.clone());
         let endpoint = self.device.id.to_string();
+        let muted = self.muted;
         self.connecting = Some(cx.spawn(async move |this, cx| {
-            let opened = open(core, endpoint, this.clone(), cx).await;
+            let opened = open(core, endpoint, muted, this.clone(), cx).await;
             this.update(cx, |this, cx| match opened {
-                Ok(desktop) => this.go_live(desktop, cx),
+                Ok(desktop) => this.opened(desktop, cx),
                 Err(ending) => this.end(ending, cx),
             })
             .ok();
         }));
     }
 
-    fn go_live(&mut self, desktop: Desktop, cx: &mut Context<Self>) {
+    fn opened(&mut self, desktop: Desktop, cx: &mut Context<Self>) {
         if self.phase == Phase::Ended(Ending::Disconnected) {
             // Disconnected while it opened: close what opened too.
             let desktop = Arc::new(desktop);
             cx.background_spawn(async move { desktop.close() }).detach();
             return;
         }
-        let desktop = Arc::new(desktop);
-        self.desktop = Some(desktop.clone());
+        self.desktop = Some(Arc::new(desktop));
         self.selected = None;
-        self.phase = Phase::Live;
+        self.phase = Phase::Connecting;
+        self.waiting_for_picture = Some(Instant::now());
         self.typed = None;
         self.apply_settings(cx);
         let settings = Settings::global(cx);
         self._settings = Some(cx.observe(&settings, |this, _, cx| this.apply_settings(cx)));
-        cx.background_spawn(async move {
-            if let Ok(FfiDesktopControlState::Viewing) = desktop.service.control_state()
-                && let Err(error) = desktop.service.acquire_control()
-            {
-                tracing::info!(%error, "this computer did not take control of the desktop");
-            }
-        })
-        .detach();
         self.watching = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LIVE_CHECK).await;
@@ -715,17 +833,29 @@ impl DesktopSession {
             self.end(ending, cx);
             return false;
         }
-        let phase = match check.reconnecting {
-            true => Phase::Reconnecting,
-            false => Phase::Live,
+        let phase = match (check.reconnecting, self.waiting_for_picture) {
+            (true, _) => Phase::Reconnecting,
+            (false, Some(began)) if began.elapsed() >= FIRST_PICTURE => {
+                self.end(Ending::HostFailed, cx);
+                return false;
+            }
+            (false, Some(_)) => Phase::Connecting,
+            (false, None) => Phase::Live,
         };
         if self.phase != phase
             || self.controlling != check.controlling
+            || self.clipboard != check.clipboard
             || self.picture != check.picture
             || self.displays != check.displays
         {
+            if self.clipboard != ClipboardStatus::Received
+                && check.clipboard == ClipboardStatus::Received
+            {
+                self.say(crate::language::messages(cx).clipboard_received(), cx);
+            }
             self.phase = phase;
             self.controlling = check.controlling;
+            self.clipboard = check.clipboard;
             self.picture = check.picture;
             self.displays = check.displays;
             cx.notify();
@@ -755,13 +885,19 @@ impl DesktopSession {
             tracing::warn!("the desktop ended for an unexpected reason");
         }
         self.phase = Phase::Ended(ending);
+        self.waiting_for_picture = None;
         self.connecting = None;
         self.watching = None;
         self._settings = None;
         self.controlling = false;
         self.picture = None;
-        self.privacy = false;
+        self.privacy = Privacy::Off;
+        self.privacy_watch = None;
+        self.notice = None;
+        self.notice_shown = None;
         self.system_request = None;
+        self.clipboard = ClipboardStatus::Unavailable;
+        self.clipboard_task = None;
         self.close(cx);
         cx.notify();
     }
@@ -779,6 +915,7 @@ impl DesktopSession {
 async fn open(
     core: Arc<VnilinkCore>,
     endpoint: String,
+    muted: bool,
     this: WeakEntity<DesktopSession>,
     cx: &mut gpui_kit::AsyncApp,
 ) -> Result<Desktop, Ending> {
@@ -808,9 +945,9 @@ async fn open(
             Refused::Unreachable => Ending::Unreachable,
             Refused::Gone => Ending::Disconnected,
         })?;
-    cx.background_spawn(
-        async move { Desktop::open(core, admitted.connection, admitted.generation) },
-    )
+    cx.background_spawn(async move {
+        Desktop::open(core, admitted.connection, admitted.generation, muted)
+    })
     .await
     .map_err(failed)
 }
@@ -818,6 +955,77 @@ async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_connection_needs_a_drawable_picture_before_it_is_live(cx: &mut gpui_kit::TestAppContext) {
+        let crate::computers::Devices::Ready(devices) = crate::computers::Sample::List.devices()
+        else {
+            unreachable!("the list contains a computer");
+        };
+        let connected = || Check {
+            clipboard: ClipboardStatus::Unavailable,
+            ended: None,
+            reconnecting: false,
+            controlling: true,
+            picture: Some(status::sample()),
+            displays: Vec::new(),
+        };
+        cx.update(|cx| {
+            let session = cx.new(|_| DesktopSession::sample(devices[0].clone(), Phase::Connecting));
+            session.update(cx, |session, cx| {
+                session.waiting_for_picture = Some(Instant::now());
+                assert!(session.checked(connected(), cx));
+                assert_eq!(session.phase, Phase::Connecting);
+                session.show_arriving(0, cx);
+                assert_eq!(session.phase, Phase::Live);
+                assert!(session.checked(connected(), cx));
+                session.waiting_for_picture = Some(Instant::now() - FIRST_PICTURE);
+                assert!(!session.checked(connected(), cx));
+                assert_eq!(session.phase, Phase::Ended(Ending::HostFailed));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn privacy_reports_change_without_losing_the_tab_mute_preference(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let crate::computers::Devices::Ready(devices) = crate::computers::Sample::List.devices()
+        else {
+            unreachable!("the list contains a computer");
+        };
+        cx.update(|cx| {
+            crate::language::english(cx);
+            let session = cx.new(|_| DesktopSession::sample(devices[0].clone(), Phase::Live));
+            session.update(cx, |session, cx| {
+                session.toggle_sound(cx);
+                session.privacy_changed(Privacy::Both, cx);
+                session.privacy_changed(Privacy::Screen, cx);
+                assert!(
+                    session
+                        .notice()
+                        .is_some_and(|notice| notice.contains("still work"))
+                );
+                session.privacy_changed(Privacy::Unknown, cx);
+                assert!(
+                    session
+                        .notice()
+                        .is_some_and(|notice| notice.contains("could not be confirmed"))
+                );
+                session.privacy_changed(Privacy::Off, cx);
+                assert_eq!(
+                    session.notice().map(|message| message.as_ref()),
+                    Some("Privacy mode off.")
+                );
+                session.disconnect(cx);
+                assert!(session.muted(), "a retry inherits the listening preference");
+                assert!(
+                    session.notice().is_none(),
+                    "a previous privacy receipt cannot outlive this desktop"
+                );
+            });
+        });
+    }
 
     #[cfg(target_os = "macos")]
     #[gpui::test]

@@ -12,7 +12,7 @@
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 
 use crate::{
-    FfiError, FfiServiceInfo, FfiServiceKind, FfiSystemAction, FfiSystemOperation,
+    FfiError, FfiPrivacyState, FfiServiceInfo, FfiServiceKind, FfiSystemAction, FfiSystemOperation,
     SystemServiceHandle, VnilinkCore,
 };
 
@@ -26,8 +26,8 @@ pub enum SystemRequest {
 /// What the system service answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemAnswer {
-    /// Whether privacy mode is on now.
-    Privacy(bool),
+    /// What the host actually restricted for this service.
+    Privacy(FfiPrivacyState),
     Operation(FfiSystemOperation),
 }
 
@@ -57,6 +57,30 @@ impl DesktopSystem {
     /// Asks the other computer for an action, opening the service if necessary.
     pub fn ask(&self, request: SystemRequest) -> Result<SystemAnswer, FfiError> {
         self.service()?.ask(request)
+    }
+
+    /// Reads the existing lease without requesting admission or opening a new service.
+    /// Older hosts can report another viewer's privacy, so compare the host's own
+    /// connection number with the receipt it sent this service.
+    pub fn privacy(&self) -> Result<FfiPrivacyState, FfiError> {
+        let system = match &*self.lock() {
+            State::Open(system) if !system.handle.is_cancelled() => system.clone(),
+            _ => return Err(FfiError::NoSession),
+        };
+        let observed = system.handle.privacy()?;
+        if !matches!(&*self.lock(), State::Open(current) if Arc::ptr_eq(current, &system))
+            || system.handle.is_cancelled()
+        {
+            return Err(FfiError::NoSession);
+        }
+        let holder = *system
+            .privacy_holder
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if observed.holder_connection.is_some() && observed.holder_connection != holder {
+            return Err(FfiError::Busy);
+        }
+        Ok(observed)
     }
 
     fn service(&self) -> Result<Arc<System>, FfiError> {
@@ -114,6 +138,7 @@ impl Drop for DesktopSystem {
 struct System {
     owner: FfiServiceInfo,
     handle: Arc<SystemServiceHandle>,
+    privacy_holder: Mutex<Option<u64>>,
 }
 
 impl System {
@@ -132,7 +157,11 @@ impl System {
         let owner =
             core.attach_controller_service(connection, generation, FfiServiceKind::System)?;
         match core.open_system_service(owner.id, owner.generation) {
-            Ok(handle) => Ok(Self { owner, handle }),
+            Ok(handle) => Ok(Self {
+                owner,
+                handle,
+                privacy_holder: Mutex::new(None),
+            }),
             Err(error) => {
                 core.retire_controller_service(&owner);
                 Err(error)
@@ -145,9 +174,11 @@ impl System {
             SystemRequest::Privacy(on) => {
                 let block_input = on && self.handle.support()?.support.input_block;
                 let state = self.handle.set_privacy(on, block_input)?;
-                Ok(SystemAnswer::Privacy(
-                    state.display_private || state.input_blocked,
-                ))
+                *self
+                    .privacy_holder
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = state.holder_connection;
+                Ok(SystemAnswer::Privacy(state))
             }
             SystemRequest::Action(action) => {
                 self.handle.execute(action).map(SystemAnswer::Operation)

@@ -60,8 +60,10 @@ impl EntityInputHandler for RemoteTab {
         self.composing.as_ref().map(|_| 0..self.composing_length())
     }
 
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.composing.take() {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.composing.take()
+            && self.takes_keyboard(window, cx)
+        {
             self.commit(&text, cx);
         }
     }
@@ -70,10 +72,12 @@ impl EntityInputHandler for RemoteTab {
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit(text, cx);
+        if self.takes_keyboard(window, cx) {
+            self.commit(text, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -81,10 +85,11 @@ impl EntityInputHandler for RemoteTab {
         _: Option<Range<usize>>,
         text: &str,
         _: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.composing = (!text.is_empty()).then(|| text.to_owned());
+        self.composing =
+            (self.takes_keyboard(window, cx) && !text.is_empty()).then(|| text.to_owned());
         cx.notify();
     }
 

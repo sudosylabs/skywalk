@@ -143,7 +143,6 @@ pub struct RemoteTab {
     /// Whether system shortcuts are taken for the other computer.
     capturing: bool,
     hovered: bool,
-    muted: bool,
     bar: Bar,
     /// Restart or shut down is being asked, in a card with these focus handles.
     confirming: bool,
@@ -238,12 +237,9 @@ impl RemoteTab {
             cx.observe_in(&session, window, |this, _, window, cx| {
                 this.session_changed(window, cx)
             }),
-            cx.on_focus(&focus, window, |this, _, cx| this.capture_keys(true, cx)),
-            cx.on_blur(&focus, window, |this, _, cx| {
-                this.let_go(cx);
-                this.capture_keys(false, cx);
-                vnilink_app::hide_pointer(false);
-            }),
+            cx.on_focus(&focus, window, Self::sync_keyboard),
+            cx.on_blur(&focus, window, Self::sync_keyboard),
+            cx.observe_window_activation(window, Self::sync_keyboard),
         ];
         subscriptions.extend(bar_subscriptions);
         cx.on_release(|this, cx| {
@@ -272,7 +268,6 @@ impl RemoteTab {
             composing: None,
             capturing: false,
             hovered: false,
-            muted: false,
             bar,
             confirming: false,
             confirm: cx.focus_handle(),
@@ -291,6 +286,7 @@ impl RemoteTab {
         let live = self.session.read(cx).desktop().is_some();
         match (live, self.frames.is_some()) {
             (true, false) => {
+                self.painted.set(true);
                 self.bar.reveal(cx);
                 self.frames = Some(cx.spawn_in(window, async move |this, cx| {
                     loop {
@@ -304,17 +300,18 @@ impl RemoteTab {
             }
             (false, true) => {
                 self.frames = None;
+                self.picture = None;
+                self.display = None;
                 self.pressed.clear();
                 self.keys.clear();
                 self.modifiers.release();
                 self.composing = None;
                 self.cursor = Cursor::default();
                 self.confirming = false;
-                self.capturing = false;
             }
             _ => {}
         }
-        self.capture_keys(self.focus.is_focused(window), cx);
+        self.sync_keyboard(window, cx);
         cx.notify();
     }
 
@@ -351,6 +348,11 @@ impl RemoteTab {
             window,
         ) {
             cx.notify();
+        }
+        if self.picture.is_none() {
+            // Texture allocation failed. A later frame may still be drawable.
+            self.painted.set(true);
+            return;
         }
         let (id, revision) = frame.display();
         self.session
@@ -396,34 +398,63 @@ impl RemoteTab {
         Settings::global(cx).read(cx).get().input.typing
     }
 
-    /// Takes system shortcuts for the other computer while the picture has the keyboard and
-    /// this computer controls it, and gives them back otherwise.
-    fn capture_keys(&mut self, focused: bool, cx: &mut Context<Self>) {
-        let Some(desktop) = self.desktop(cx) else {
-            return;
-        };
-        let wanted = self.session.read(cx).controlling() && focused;
+    /// GPUI remembers the focused element when the operating system moves the keyboard to
+    /// another window. A status update must never take shortcuts back from that window.
+    fn takes_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let session = self.session.read(cx);
+        window.is_window_active()
+            && self.focus.is_focused(window)
+            && !self.confirming
+            && session.phase() == &Phase::Live
+            && session.controlling()
+    }
+
+    fn sync_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.takes_keyboard(window, cx);
         if wanted == self.capturing {
             return;
         }
         self.capturing = wanted;
-        if let Err(error) = desktop.service.capture_system_keys(wanted) {
+        if let Some(desktop) = self.desktop(cx)
+            && let Err(error) = desktop.service.capture_system_keys(wanted)
+        {
             // Without Accessibility, system shortcuts stay with this computer.
             tracing::debug!(%error, "system shortcuts stay here");
         }
+        if !wanted {
+            // Stop the hook before flushing input so its last key cannot outlive this focus.
+            self.let_go(cx);
+            vnilink_app::hide_pointer(false);
+        }
     }
 
-    fn point(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let (Some(desktop), Some((display, revision))) = (self.controlled(cx), &self.display)
-        else {
-            return;
+    /// A button has no coordinates of its own. Only send it after the corresponding
+    /// pointer position was accepted, never at the last position after a click in a margin.
+    fn point(&self, position: Point<Pixels>, cx: &App) -> bool {
+        let Some(desktop) = self.controlled(cx) else {
+            return false;
+        };
+        self.position_pointer(position, |x, y, display, revision| {
+            desktop.service.submit_pointer(x, y, display, revision)
+        })
+    }
+
+    fn position_pointer(
+        &self,
+        position: Point<Pixels>,
+        send: impl FnOnce(i32, i32, u64, u64) -> Result<(), vnilink_app::FfiError>,
+    ) -> bool {
+        let Some((display, revision)) = &self.display else {
+            return false;
         };
         let Some((x, y)) = remote_point(position, self.shown.get(), display) else {
-            return;
+            return false;
         };
-        if let Err(error) = desktop.service.submit_pointer(x, y, display.id, *revision) {
+        if let Err(error) = send(x, y, display.id, *revision) {
             tracing::debug!(%error, "the pointer was not sent");
+            return false;
         }
+        true
     }
 
     fn button(&mut self, button: MouseButton, down: bool, cx: &mut Context<Self>) {
@@ -463,8 +494,9 @@ impl RemoteTab {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.point(event.position, cx);
-        self.button(event.button, true, cx);
+        if self.point(event.position, cx) {
+            self.button(event.button, true, cx);
+        }
         cx.stop_propagation();
     }
 
@@ -473,6 +505,9 @@ impl RemoteTab {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.point(event.position, cx) {
+            return;
+        }
         let Some(desktop) = self.controlled(cx) else {
             return;
         };
@@ -517,7 +552,7 @@ impl RemoteTab {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Keys pressed on the session bar come through the picture too; they stay here.
-        if self.composing.is_some() || !self.focus.is_focused(window) {
+        if self.composing.is_some() || !self.takes_keyboard(window, cx) {
             return;
         }
         let text = event
@@ -531,7 +566,7 @@ impl RemoteTab {
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) {
+        if !self.takes_keyboard(window, cx) {
             return;
         }
         let usage = vnilink_app::pressed_key_usage();
@@ -544,7 +579,7 @@ impl RemoteTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.focus.is_focused(window) {
+        if !self.takes_keyboard(window, cx) {
             return;
         }
         let Some(desktop) = self.controlled(cx) else {
@@ -733,7 +768,7 @@ impl Render for RemoteTab {
         let phase = self.session.read(cx).phase().clone();
         let live = phase == Phase::Live;
         let controlling = live && self.session.read(cx).controlling();
-        let focused = self.focus.is_focused(window);
+        let focused = window.is_window_active() && self.focus.is_focused(window);
         let hide = controlling && self.hovered && self.cursor.separate && focused;
         vnilink_app::hide_pointer(hide && !self.confirming);
         let mut stage = div()
@@ -820,6 +855,96 @@ mod tests {
                 .iter()
                 .any(|element| element.label() == Some(label) && element.focused() == Some(true))
         })
+    }
+
+    fn live_tab(cx: &mut TestAppContext) -> (Entity<RemoteTab>, &mut gpui_kit::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            Settings::set_for_test(cx);
+        });
+        let Devices::Ready(devices) = Sample::List.devices() else {
+            unreachable!("the list sample is ready");
+        };
+        cx.add_window_view(|window, cx| {
+            RemoteTab::sample(devices[0].clone(), Phase::Live, window, cx)
+        })
+    }
+
+    #[gpui::test]
+    fn a_status_change_cannot_recapture_shortcuts_in_an_inactive_window(cx: &mut TestAppContext) {
+        let (tab, cx) = live_tab(cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            tab.read(cx).focus.clone().focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            tab.update(cx, |tab, _| {
+                assert!(
+                    tab.capturing,
+                    "the live picture takes shortcuts while active"
+                );
+                tab.keys.push(4);
+                tab.composing = Some("draft".into());
+            });
+        });
+        let other = cx.add_empty_window();
+        other.update(|window, _| window.activate_window());
+        other.run_until_parked();
+        cx.update(|window, cx| {
+            let tab = tab.read(cx);
+            assert!(tab.focus.is_focused(window) && !window.is_window_active());
+            assert!(
+                tab.keys.is_empty() && tab.composing.is_none(),
+                "activation loss releases input"
+            );
+            tab.session.clone().update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(
+                !tab.read(cx).capturing,
+                "a status change leaves shortcuts local"
+            );
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(tab.read(cx).capturing, "activation restores capture"));
+    }
+
+    #[gpui::test]
+    fn a_click_needs_a_position_in_the_picture_and_an_accepted_move(cx: &mut TestAppContext) {
+        use gpui_kit::point;
+
+        let (tab, cx) = live_tab(cx);
+        cx.update(|_, cx| {
+            let tab = tab.read(cx);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
+            tab.shown.set(placement(
+                size(1920, 1080),
+                area,
+                1.,
+                PictureSize::Fit,
+                None,
+            ));
+            let center = area.center();
+            assert!(tab.position_pointer(center, |x, y, display, revision| {
+                assert_eq!((x, y, display, revision), (1280, 720, 1, 1));
+                Ok(())
+            }));
+            assert!(
+                !tab.position_pointer(point(px(400.), px(20.)), |_, _, _, _| {
+                    panic!("a click in the upper margin must not move or press")
+                })
+            );
+            assert!(
+                !tab.position_pointer(center, |_, _, _, _| Err(vnilink_app::FfiError::Busy)),
+                "a refused move cannot click the previous position"
+            );
+        });
     }
 
     #[gpui::test]

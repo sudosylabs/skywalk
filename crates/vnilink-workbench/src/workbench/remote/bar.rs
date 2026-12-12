@@ -34,9 +34,10 @@ use vnilink_app::FfiSystemAction;
 use super::RemoteTab;
 use crate::language::messages;
 use crate::{
-    desktop::SystemRequest,
+    desktop::{Privacy, SystemRequest},
     diagnostics,
     icons::Icon,
+    platform::Platform,
     settings::{
         Settings,
         model::{Choice, PictureSize, Typing},
@@ -256,12 +257,31 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         )
         .into_entry(),
         MenuItem::new(
-            match this.muted {
+            match session.muted() {
                 true => messages(cx).remote_unmute(),
                 false => messages(cx).remote_mute(),
             },
             on_tab(tab, |tab, _, cx| tab.toggle_sound(cx)),
         )
+        .into_entry(),
+        MenuEntry::Separator,
+        MenuItem::new(
+            messages(cx).clipboard_send(),
+            on_tab(tab, |tab, _, cx| {
+                tab.session
+                    .update(cx, |session, cx| session.send_clipboard(cx));
+            }),
+        )
+        .disabled(!session.can_send_clipboard())
+        .into_entry(),
+        MenuItem::new(
+            messages(cx).clipboard_copy_from_host(),
+            on_tab(tab, |tab, _, cx| {
+                tab.session
+                    .update(cx, |session, cx| session.copy_clipboard(cx));
+            }),
+        )
+        .disabled(!session.can_copy_clipboard())
         .into_entry(),
         MenuEntry::Separator,
         MenuEntry::Heading(messages(cx).settings_typing().into()),
@@ -345,16 +365,13 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
 
 impl RemoteTab {
     fn toggle_sound(&mut self, cx: &mut Context<Self>) {
-        self.muted = !self.muted;
-        if let Some(desktop) = self.desktop(cx) {
-            desktop.audio.set_muted(self.muted);
-        }
-        cx.notify();
+        self.session
+            .update(cx, |session, cx| session.toggle_sound(cx));
     }
 
     fn toggle_privacy(&mut self, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| {
-            let on = !session.privacy();
+            let on = session.privacy() == Privacy::Off;
             session.ask(SystemRequest::Privacy(on), cx)
         });
     }
@@ -391,7 +408,6 @@ impl RemoteTab {
         let condition = session
             .picture()
             .and_then(|picture| picture.condition(&name, messages(cx)));
-        let notice = session.notice().cloned();
         let details = session
             .picture()
             .filter(|_| self.bar.details)
@@ -404,6 +420,12 @@ impl RemoteTab {
             || !focused
             || !controlling
             || self.confirming;
+        let notice = session.notice().cloned().or_else(|| {
+            let privacy = session.privacy();
+            let partial = matches!(privacy, Privacy::Screen | Privacy::Input);
+            (privacy == Privacy::Unknown || (partial && shown))
+                .then(|| privacy.message(name.as_ref(), messages(cx)).into())
+        });
         let mut top = div()
             .absolute()
             .top(space::S3)
@@ -493,13 +515,13 @@ impl RemoteTab {
             .child(
                 toggle(
                     "remote-sound",
-                    if self.muted {
+                    if session.muted() {
                         Icon::SoundOff
                     } else {
                         Icon::Audio
                     },
                     messages(cx).remote_sound_label(),
-                    !self.muted,
+                    Some(!session.muted()),
                     false,
                     cx,
                 )
@@ -510,8 +532,12 @@ impl RemoteTab {
                     toggle(
                         "remote-privacy",
                         Icon::Privacy,
-                        messages(cx).settings_privacy_mode(),
-                        privacy,
+                        match privacy {
+                            Privacy::Off => messages(cx).settings_privacy_mode(),
+                            Privacy::Unknown => messages(cx).system_privacy_release(),
+                            _ => privacy.message(name, messages(cx)),
+                        },
+                        (privacy != Privacy::Unknown).then_some(privacy != Privacy::Off),
                         asking,
                         cx,
                     )
@@ -652,13 +678,15 @@ impl RemoteTab {
         let mode = (RemoteTab::typing(cx).label())(catalog);
         let words = match (&self.composing, session.swapped()) {
             (Some(composing), _) => catalog.remote_composing(composing.as_str()),
-            (None, true) if cfg!(target_os = "macos") => catalog.remote_swapped_mac(mode),
+            (None, true) if Platform::CURRENT == Platform::MacOs => {
+                catalog.remote_swapped_mac(mode)
+            }
             (None, true) => catalog.remote_swapped_other(mode),
             (None, false) => mode,
         };
-        let release = match cfg!(target_os = "macos") {
-            true => catalog.remote_release_mac(),
-            false => catalog.remote_release_other(),
+        let release = match Platform::CURRENT {
+            Platform::MacOs => catalog.remote_release_mac(),
+            Platform::Windows | Platform::Linux => catalog.remote_release_other(),
         };
         div()
             .id("remote-hint")
@@ -696,23 +724,25 @@ fn toggle(
     id: impl Into<ElementId>,
     icon: Icon,
     label: String,
-    on: bool,
+    on: Option<bool>,
     disabled: bool,
     cx: &App,
 ) -> Button {
     let theme = Theme::get(cx);
     let colors = &theme.colors;
     let focused = theme.focus_ring(colors.overlay);
-    let (background, foreground) = match (on, disabled) {
+    let (background, foreground) = match (on == Some(true), disabled) {
         (_, true) => (gpui_kit::transparent_black(), colors.disabled),
         (true, false) => (colors.selected, colors.text),
         (false, false) => (gpui_kit::transparent_black(), colors.text_muted),
     };
     Button::new(id)
         .accessibility_label(label)
+        .disabled(disabled)
         .aria_toggled(match on {
-            true => Toggled::True,
-            false => Toggled::False,
+            Some(true) => Toggled::True,
+            Some(false) => Toggled::False,
+            None => Toggled::Mixed,
         })
         .flex()
         .flex_none()

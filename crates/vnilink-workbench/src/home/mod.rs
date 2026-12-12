@@ -19,9 +19,9 @@ pub mod settings;
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable, FontWeight,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
     base::{Tab, Tabs},
     div,
     prelude::FluentBuilder as _,
@@ -31,6 +31,7 @@ use gpui_kit::{
 use self::pages::{Group, PAGES, PageId};
 use crate::{
     computers::Devices,
+    desktop::clipboard::{self, Feedback},
     engine::Engine,
     icons::Icon,
     settings::Settings,
@@ -49,6 +50,8 @@ pub struct Home {
     panel: FocusHandle,
     _settings: Subscription,
     _engine: Subscription,
+    sending_clipboard: Option<Task<()>>,
+    clipboard_reply: Option<(vnilink_app::ClipboardTarget, Feedback)>,
 }
 
 /// Selects the permanent Home tab and shows one of its pages.
@@ -139,6 +142,8 @@ impl Home {
             sidebar: cx.focus_handle(),
             panel: cx.focus_handle(),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+            sending_clipboard: None,
+            clipboard_reply: None,
             _engine: cx.observe(&Engine::global(cx), |_, _, cx| cx.notify()),
         }
     }
@@ -244,6 +249,39 @@ impl Home {
             .children(rows)
     }
 
+    fn send_clipboard(&mut self, target: vnilink_app::ClipboardTarget, cx: &mut Context<Self>) {
+        if self.sending_clipboard.is_some() {
+            return;
+        }
+        let engine = Engine::global(cx).read(cx);
+        if !engine.activity.clipboard_targets.contains(&target) {
+            return;
+        }
+        let Some(core) = engine.core() else { return };
+        let text = match clipboard::read(cx) {
+            Ok(text) => text,
+            Err(error) => {
+                self.clipboard_reply = Some((target, error));
+                cx.notify();
+                return;
+            }
+        };
+        self.clipboard_reply = None;
+        self.sending_clipboard = Some(cx.spawn(async move |home, cx| {
+            let viewer = target.clone();
+            let result = cx
+                .background_spawn(async move { core.send_clipboard_to(&viewer, text) })
+                .await;
+            home.update(cx, |home, cx| {
+                home.sending_clipboard = None;
+                home.clipboard_reply = Some((target, Feedback::sent(result)));
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
     fn this_computer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let colors = theme.colors.clone();
@@ -272,13 +310,35 @@ impl Home {
             .activity
             .peers
             .iter()
-            .map(|(connection, peer)| (Some(*connection), engine.name_of(peer, cx)))
+            .map(|(connection, peer)| {
+                let target = engine
+                    .activity
+                    .clipboard_targets
+                    .iter()
+                    .find(|target| target.connection_id() == *connection)
+                    .cloned();
+                let mut services = engine
+                    .activity
+                    .services
+                    .iter()
+                    .filter(|(id, _)| id == connection)
+                    .map(|(_, kind)| service_name(*kind, cx))
+                    .collect::<Vec<_>>();
+                services.sort();
+                services.dedup();
+                (
+                    Some(*connection),
+                    engine.name_of(peer, cx),
+                    target,
+                    services.join(", "),
+                )
+            })
             .collect::<Vec<_>>();
         if accepting
             && users.is_empty()
             && let Some(sample) = engine.in_use_by()
         {
-            users.push((None, sample.clone()));
+            users.push((None, sample.clone(), None, String::new()));
         }
         let failed = engine.has_failed();
         div()
@@ -337,48 +397,117 @@ impl Home {
                         .child(error.message(crate::language::messages(cx))),
                 )
             })
-            .children(users.into_iter().map(|(connection, name)| {
-                div()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(colors.line)
-                    .pt(space::S2)
-                    .child(
+            .children(
+                users
+                    .into_iter()
+                    .map(|(connection, name, target, services)| {
+                        let reply = self
+                            .clipboard_reply
+                            .as_ref()
+                            .filter(|(sent_to, _)| Some(sent_to) == target.as_ref())
+                            .map(|(_, reply)| reply.message(crate::language::messages(cx)));
                         div()
-                            .flex()
-                            .items_start()
-                            .gap(space::S2)
-                            .text_size(text::SMALL)
-                            .line_height(gpui_kit::relative(1.45))
-                            .text_color(colors.text_secondary)
-                            .child(div().pt(px(5.)).child(presence_dot(Tone::Ok, cx)))
-                            .child(div().flex_1().min_w_0().child(SharedString::from(
-                                crate::language::messages(cx).home_in_use(name.as_ref()),
-                            ))),
-                    )
-                    .when_some(connection, |row, id| {
-                        row.child(
-                            div().flex().flex_wrap().gap(space::S1).pt(space::S1).child(
-                                TextButton::new(
-                                    SharedString::from(format!("disconnect-{id}")),
-                                    crate::language::messages(cx).host_disconnect(),
-                                    ButtonKind::Secondary,
-                                )
-                                .accessibility_label(
-                                    crate::language::messages(cx)
-                                        .host_disconnect_peer(name.as_ref()),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    Engine::global(cx).update(cx, |engine, cx| {
-                                        engine.host_action(cx, move |core| {
-                                            core.stop_hosted_peer(id).is_ok()
+                            .flex_none()
+                            .border_t_1()
+                            .border_color(colors.line)
+                            .pt(space::S2)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(space::S2)
+                                    .text_size(text::SMALL)
+                                    .line_height(gpui_kit::relative(1.45))
+                                    .text_color(colors.text_secondary)
+                                    .child(div().pt(px(5.)).child(presence_dot(Tone::Ok, cx)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(SharedString::from(
+                                                crate::language::messages(cx)
+                                                    .home_in_use(name.as_ref()),
+                                            ))
+                                            .when(!services.is_empty(), |row| {
+                                                row.child(
+                                                    div().text_size(text::SMALL).child(services),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .when_some(connection, |row, id| {
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(space::S1)
+                                        .pt(space::S1)
+                                        .when_some(target, |actions, target| {
+                                            actions.child(
+                                                TextButton::new(
+                                                    SharedString::from(format!("clipboard-{id}")),
+                                                    crate::language::messages(cx).clipboard_send(),
+                                                    ButtonKind::Secondary,
+                                                )
+                                                .accessibility_label(
+                                                    crate::language::messages(cx)
+                                                        .clipboard_send_to(name.as_ref()),
+                                                )
+                                                .disabled(self.sending_clipboard.is_some())
+                                                .on_click(cx.listener(move |home, _, _, cx| {
+                                                    home.send_clipboard(target.clone(), cx);
+                                                })),
+                                            )
                                         })
-                                    })
-                                }),
-                            ),
-                        )
-                    })
-            }))
+                                        .child(
+                                            TextButton::new(
+                                                SharedString::from(format!("disconnect-{id}")),
+                                                crate::language::messages(cx).host_disconnect(),
+                                                ButtonKind::Secondary,
+                                            )
+                                            .accessibility_label(
+                                                crate::language::messages(cx)
+                                                    .host_disconnect_peer(name.as_ref()),
+                                            )
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    Engine::global(cx).update(cx, |engine, cx| {
+                                                        engine.host_action(cx, move |core| {
+                                                            core.stop_hosted_peer(id).is_ok()
+                                                        })
+                                                    })
+                                                },
+                                            ),
+                                        ),
+                                )
+                            })
+                            .when_some(reply, |row, reply| {
+                                row.child(
+                                    div()
+                                        .id("host-clipboard-status")
+                                        .role(gpui_kit::Role::Status)
+                                        .text_size(text::SMALL)
+                                        .text_color(colors.text_secondary)
+                                        .child(reply),
+                                )
+                            })
+                    }),
+            )
+    }
+}
+
+fn service_name(kind: vnilink_app::FfiServiceKind, cx: &App) -> String {
+    use vnilink_app::FfiServiceKind;
+    let words = crate::language::messages(cx);
+    match kind {
+        FfiServiceKind::Desktop => words.settings_page_remote_desktop(),
+        FfiServiceKind::Files => words.settings_files(),
+        FfiServiceKind::Terminal => words.settings_terminal(),
+        FfiServiceKind::Camera => words.settings_camera(),
+        FfiServiceKind::Microphone => words.host_microphone(),
+        FfiServiceKind::SystemAudio => words.host_system_audio(),
+        FfiServiceKind::System => words.host_system_actions(),
+        FfiServiceKind::ScreenSnapshot => words.host_screen_preview(),
     }
 }
 

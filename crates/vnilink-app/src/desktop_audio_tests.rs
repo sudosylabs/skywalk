@@ -132,6 +132,7 @@ impl Fixture {
         DesktopAudio::start_with_playback(
             self.controller.clone(),
             &self.desktop,
+            false,
             Arc::new(move |_, audio| {
                 lock(&opened).push(audio.clone());
                 Ok(Arc::new(Player(audio)))
@@ -146,6 +147,33 @@ impl Drop for Fixture {
         self.host.shutdown();
     }
 }
+#[test]
+fn a_reopened_muted_desktop_is_silent_from_the_first_playback_block() {
+    let f = Fixture::new();
+    let (observed, first) = std::sync::mpsc::sync_channel(1);
+    let companion = DesktopAudio::start_with_playback(
+        f.controller.clone(),
+        &f.desktop,
+        true,
+        Arc::new(move |_, audio| {
+            let block = crate::wait::wait_for("the first playback block", || {
+                audio.poll_internal().unwrap()
+            });
+            observed
+                .send(block.samples.iter().all(|sample| *sample == 0.0))
+                .unwrap();
+            Ok(Arc::new(Player(audio)))
+        }),
+    );
+    assert!(
+        first.recv_timeout(Duration::from_secs(8)).unwrap(),
+        "the initial block is silent before playback returns"
+    );
+    crate::wait::until!(companion.status().phase == DesktopAudioPhase::Muted);
+    companion.set_muted(false);
+    assert_eq!(companion.status().phase, DesktopAudioPhase::Playing);
+}
+
 #[test]
 fn desktop_system_audio_mute_disable_retry_and_revocation_are_independent_of_video() {
     let f = Fixture::new();
@@ -215,6 +243,7 @@ fn desktop_audio_permission_and_output_failures_leave_desktop_running() {
     let companion = DesktopAudio::start_with_playback(
         f.controller.clone(),
         &f.desktop,
+        false,
         Arc::new(move |_, audio| {
             *lock(&output) = Some(audio);
             Err(FfiError::Unsupported {
@@ -242,6 +271,7 @@ fn closing_during_playback_startup_retires_the_late_result() {
         let companion = DesktopAudio::start_with_playback(
             f.controller.clone(),
             &f.desktop,
+            false,
             Arc::new(move |_, audio| {
                 *lock(&output) = Some(audio.clone());
                 ready.send(()).unwrap();

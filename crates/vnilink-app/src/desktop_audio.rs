@@ -64,10 +64,12 @@ pub struct DesktopAudio {
     state: Arc<Mutex<State>>,
 }
 impl DesktopAudio {
-    pub fn start(core: Arc<VnilinkCore>, desktop: &Arc<DesktopService>) -> Arc<Self> {
+    /// Apply the tab's mute choice before the first block can reach the playback worker.
+    pub fn start(core: Arc<VnilinkCore>, desktop: &Arc<DesktopService>, muted: bool) -> Arc<Self> {
         Self::start_with_playback(
             core,
             desktop,
+            muted,
             Arc::new(|core, audio| {
                 core.start_default_native_audio_playback(audio)
                     .map(|playback| playback as Arc<dyn Playback>)
@@ -77,13 +79,14 @@ impl DesktopAudio {
     fn start_with_playback(
         core: Arc<VnilinkCore>,
         desktop: &Arc<DesktopService>,
+        muted: bool,
         start_playback: Arc<StartPlayback>,
     ) -> Arc<Self> {
         let state = Arc::new(Mutex::new(State {
             status: DesktopAudioStatus {
                 phase: DesktopAudioPhase::Starting,
                 enabled: true,
-                muted: false,
+                muted,
                 error: None,
                 playback_failed: false,
             },

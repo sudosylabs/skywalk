@@ -702,7 +702,24 @@ impl SettingsPage {
                 Some(field.clone().into_any_element())
             }
             (RowKind::RecordingFolder, _) => Some(folder(section, settings, disabled, page, cx)),
-            (RowKind::Sharing { get, set }, _) => {
+            // Even if the native adapter failed during this launch, keep an
+            // existing grant revocable.
+            (RowKind::Sharing { get, supported, .. }, _)
+                if !supported(Engine::global(cx).read(cx))
+                    && Engine::global(cx)
+                        .read(cx)
+                        .access()
+                        .is_some_and(|access| !get(&access.sharing)) =>
+            {
+                Some(
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(colors.text_muted)
+                        .child(messages(cx).settings_control_unsupported())
+                        .into_any_element(),
+                )
+            }
+            (RowKind::Sharing { get, set, .. }, _) => {
                 let access = Engine::global(cx).read(cx).access().copied();
                 let set = *set;
                 Some(
@@ -1219,6 +1236,23 @@ mod tests {
             })
         };
         assert_eq!(sharing(cx), (true, true, true, true));
+
+        let clipboard = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                Engine::global(cx)
+                    .read(cx)
+                    .access()
+                    .expect("read")
+                    .sharing
+                    .clipboard
+            })
+        };
+        assert!(!clipboard(cx));
+        share(&page, "Clipboard", true, cx);
+        assert!(clipboard(cx));
+        assert_eq!(sharing(cx), (true, true, true, true));
+        share(&page, "Clipboard", false, cx);
+        assert!(!clipboard(cx));
 
         share(&page, "Files", false, cx);
         assert_eq!(sharing(cx), (true, true, false, true));

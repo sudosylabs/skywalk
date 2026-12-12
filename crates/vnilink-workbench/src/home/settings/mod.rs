@@ -106,6 +106,7 @@ pub enum RowKind {
     Sharing {
         get: fn(&SharingPolicy) -> bool,
         set: fn(bool) -> SharingPolicyUpdate,
+        supported: fn(&crate::engine::Engine) -> bool,
     },
     /// A remote action paired computers may take here, which this computer may not support.
     RemoteAction {
@@ -605,7 +606,17 @@ fn general() -> Page {
 }
 
 fn access() -> Page {
-    let sharing = |title, help, get, set| Row::other(title, help, RowKind::Sharing { get, set });
+    let sharing = |title, help, get, set| {
+        Row::other(
+            title,
+            help,
+            RowKind::Sharing {
+                get,
+                set,
+                supported: |_| true,
+            },
+        )
+    };
     let action = |title, help, get, set, supported| {
         Row::other(
             title,
@@ -671,9 +682,17 @@ fn access() -> Page {
                     ..SharingPolicyUpdate::default()
                 },
             ),
-            Row::unavailable(
+            Row::other(
                 Messages::settings_clipboard,
-                Some(Messages::settings_clipboard_unavailable_help),
+                Some(Messages::settings_clipboard_help),
+                RowKind::Sharing {
+                    get: |policy| policy.clipboard,
+                    set: |on| SharingPolicyUpdate {
+                        clipboard: Some(on),
+                        ..SharingPolicyUpdate::default()
+                    },
+                    supported: |engine| engine.activity.native_clipboard,
+                },
             ),
             sharing(
                 Messages::settings_allow_recording_of_shared_screens_and_cameras,
