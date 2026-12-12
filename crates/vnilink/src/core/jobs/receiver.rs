@@ -9,6 +9,11 @@
 
 use super::*;
 
+enum Failure {
+    Step(String),
+    DestinationChanged,
+}
+
 impl Core {
     pub(super) fn poll_receiver(&self, id: u64) -> Result<JobSnapshot, Error> {
         // Cancellation or connection interruption stops before any fetch.
@@ -94,6 +99,9 @@ impl Core {
                 return self.job_snapshot(id);
             }
             record.skipped_files += 1;
+            if let Some(counts) = &mut record.breakdown {
+                counts.skipped_bytes = counts.skipped_bytes.saturating_add(entry.size);
+            }
             record.in_flight = 0;
             record.file_index += 1;
             drop(jobs);
@@ -265,28 +273,22 @@ impl Core {
                 std::fs::remove_file(&segments)
             );
         }
-        // Skip leaves the destination untouched; anything published lands
-        // under its final name for verification.
+        // The publish succeeded before any later interruption. Advance
+        // its name, file index and byte totals together exactly once.
         {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs.get_mut(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
-            let at = record.file_index;
-            if choice != ConflictChoice::Skip {
-                record.land(at, landed);
-            }
-        }
-        {
-            let mut jobs = lock(&self.shared.jobs);
-            let record = jobs.get_mut(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
-            if matches!(record.state, JobState::Cancelled | JobState::Interrupted) {
-                drop(jobs);
-                save_jobs(&self.shared)?;
-                return self.job_snapshot(id);
-            }
+            record.land(file_index, landed);
             if downloaded < entry.size {
                 record.resumed_files += 1;
+                if let Some(counts) = &mut record.breakdown {
+                    counts.reused_bytes =
+                        counts.reused_bytes.saturating_add(entry.size - downloaded);
+                }
             }
-            Self::retry_settled(record);
+            if !matches!(record.state, JobState::Cancelled | JobState::Interrupted) {
+                Self::retry_settled(record);
+            }
             record.files_done += 1;
             record.done_bytes = record.done_bytes.saturating_add(entry.size);
             record.in_flight = 0;
@@ -805,7 +807,7 @@ impl Core {
                 .receiver_entry(id, local_root, &local_rel, &entry.path, Some(name.as_str()))?
                 .unwrap_or(u64::MAX);
             if size != entry.size {
-                return self.mark_failed(id, VERIFY_FAILED);
+                return self.fail_job(id, Failure::DestinationChanged);
             }
         }
         // Every file was synced as it landed; the job is complete only once
@@ -922,13 +924,42 @@ impl Core {
         id: u64,
         reason: impl Into<String>,
     ) -> Result<JobSnapshot, Error> {
+        self.fail_job(id, Failure::Step(reason.into()))
+    }
+
+    fn fail_job(&self, id: u64, failure: Failure) -> Result<JobSnapshot, Error> {
         {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs.get_mut(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
+            // A receive error can race a stop after the last cancel check.
+            // Keep the reason and the partial for that stopped attempt.
+            // A sender, by contrast, checks sources on an explicit resume.
+            if !record.sender && matches!(record.state, JobState::Cancelled | JobState::Interrupted)
+            {
+                return Ok(record.snapshot());
+            }
             record.enter(JobState::Failed);
-            record.error = Some(reason.into());
+            record.error = Some(match failure {
+                Failure::Step(reason) => {
+                    let failed_size = if record.sender {
+                        None
+                    } else {
+                        record.file(record.file_index).map(|file| file.size)
+                    };
+                    if let Some(counts) = &mut record.breakdown {
+                        counts.failed_size = failed_size;
+                    }
+                    reason
+                }
+                Failure::DestinationChanged => {
+                    // A previously published file disappeared or changed.
+                    // Aggregates cannot tell how much of it was reused.
+                    record.breakdown = None;
+                    VERIFY_FAILED.to_owned()
+                }
+            });
         }
-        // Failed jobs do not resume: their partial only takes disk.
+        // A failed attempt leaves no reusable partial. A retry fetches it anew.
         remove_staging(&self.shared, id);
         save_jobs(&self.shared)?;
         self.job_snapshot(id)

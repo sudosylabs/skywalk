@@ -139,9 +139,13 @@ pub struct JobStateReply {
     pub error: Option<String>,
     pub waiting_file: Option<String>,
     pub conflict: Option<super::ConflictId>,
-    /// Bytes the receiver holds, verified, including the file arriving now.
+    /// Live progress includes bytes still awaiting verification or publication.
     #[serde(default)]
     pub done_bytes: u64,
+    /// Additive in version two. A missing breakdown means unknown, never
+    /// that every byte in the progress estimate has already been published.
+    #[serde(default)]
+    pub accounting: Option<super::JobAccounting>,
     /// Files landed, and files skipped, so far.
     #[serde(default)]
     pub files_done: u64,

@@ -27,7 +27,7 @@ use crate::{
 /// How a transfer is doing, short enough for its row.
 pub fn status(job: &Job, words: &Messages) -> String {
     let done = size(job.done_bytes, words);
-    let total = size(job.total_bytes, words);
+    let total = size(job.transfer_bytes().unwrap_or(job.total_bytes), words);
     let reason = job.error.as_deref();
     match job.state {
         JobState::Preparing => words.files_preparing(),
@@ -42,25 +42,74 @@ pub fn status(job: &Job, words: &Messages) -> String {
             _ => words.files_amount(&done, &total),
         },
         JobState::Deciding => words.files_decide(),
-        JobState::Stopped => match (job.done_bytes > 0, reason) {
-            (true, Some(reason)) => words.files_stopped_at_because(&done, &total, reason),
-            (false, Some(reason)) => words.files_stopped_because(reason),
-            (true, None) => words.files_stopped_at(&done, &total),
-            (false, None) => words.files_stopped(),
-        },
-        JobState::Cancelled => words.files_cancelled(),
-        JobState::Failed => reason.map_or_else(|| words.files_failed(), str::to_owned),
-        JobState::Done if job.skipped_files > 0 || job.skipped_symlinks > 0 => {
-            let count = job.skipped_files.saturating_add(job.skipped_symlinks) as usize;
-            if job.files_done == 0 {
-                words.files_all_skipped(count)
-            } else {
-                words.files_some_skipped(job.files_done as usize, &done, count)
+        JobState::Stopped => {
+            let delivered = job
+                .accounting
+                .map_or(job.done_bytes, |counts| counts.verified().bytes);
+            let amount = size(delivered, words);
+            match (delivered > 0, reason) {
+                (true, Some(reason)) => words.files_stopped_at_because(&amount, &total, reason),
+                (false, Some(reason)) => words.files_stopped_because(reason),
+                (true, None) => words.files_stopped_at(&amount, &total),
+                (false, None) => words.files_stopped(),
             }
         }
-        JobState::Done if job.files_total == 0 => words.files_folders_complete(),
-        JobState::Done => words.files_complete(job.files_done as usize, &done),
+        JobState::Cancelled => words.files_cancelled(),
+        JobState::Failed | JobState::Done => outcome(job, words),
     }
+}
+
+/// Separate newly copied bytes, verified reuse, and items left behind.
+/// For an older journal the file counts survive but the byte split is unknown.
+fn outcome(job: &Job, words: &Messages) -> String {
+    let mut parts = Vec::new();
+    if job.state == JobState::Failed {
+        parts.push(
+            job.error
+                .as_deref()
+                .map_or_else(|| words.files_failed(), str::to_owned),
+        );
+    }
+    if let Some(counts) = job.accounting {
+        let verified = counts.verified();
+        if verified.files > 0 {
+            parts.push(words.files_checked(verified.files as usize, size(verified.bytes, words)));
+            parts.push(words.files_copied_bytes(size(counts.copied.bytes, words)));
+            if counts.reused.files > 0 {
+                parts.push(words.files_reused_bytes(size(counts.reused.bytes, words)));
+            }
+        }
+        if counts.skipped.files > 0 {
+            parts.push(words.files_skipped_amount(
+                counts.skipped.files as usize,
+                size(counts.skipped.bytes, words),
+            ));
+        }
+        if counts.failed.files > 0 {
+            parts.push(words.files_failed_amount(
+                counts.failed.files as usize,
+                size(counts.failed.bytes, words),
+            ));
+        }
+    } else {
+        if job.state == JobState::Done && job.files_done > 0 {
+            parts.push(words.files_earlier_result(job.files_done as usize));
+        }
+        if job.skipped_files > 0 {
+            parts.push(words.files_skipped_count(job.skipped_files as usize));
+        }
+    }
+    if job.skipped_symlinks > 0 {
+        parts.push(words.files_skipped_links(job.skipped_symlinks as usize));
+    }
+    if job.state == JobState::Done && job.files_done == 0 {
+        parts.push(if job.skipped_files > 0 || job.skipped_symlinks > 0 {
+            words.files_none_copied()
+        } else {
+            words.files_folders_complete()
+        });
+    }
+    parts.join(" · ")
 }
 
 /// A transfer in the few words a row it brings has room for: "45%", "2 of 5 files".
@@ -76,14 +125,9 @@ pub fn arrival(job: &Job, words: &Messages) -> String {
 
 /// "36 s left", "2 min left"; nothing without a rate.
 fn left(job: &Job, words: &Messages) -> Option<String> {
-    // The total includes skipped bytes. Without their individual sizes,
-    // a remaining time would count work the user already declined.
-    if job.skipped_files > 0 {
-        return None;
-    }
     let rate = job.rate.filter(|rate| *rate > 0.)?;
     let remaining = job
-        .total_bytes
+        .transfer_bytes()?
         .checked_sub(job.done_bytes)
         .filter(|left| *left > 0)?;
     let seconds = (remaining as f64 / rate).ceil() as usize;
@@ -387,6 +431,7 @@ mod tests {
             state,
             total_bytes: 3_100_000_000,
             done_bytes: 1_400_000_000,
+            accounting: None,
             files_total: 5,
             files_done: 2,
             skipped_files: 0,
@@ -406,18 +451,77 @@ mod tests {
 
     #[test]
     fn skipped_items_are_never_reported_as_checked() {
+        use vnilink_app::{FfiJobAccounting, FfiJobAmount};
         let words = crate::language::english_catalog();
         let mut done = job(JobState::Done);
         done.skipped_files = 3;
         done.skipped_symlinks = 1;
         assert_eq!(
             plain(status(&done, &words)),
-            "2 files copied and checked, 1.4 GB · 4 skipped"
+            "2 files copied · 3 skipped · 1 link skipped",
+            "legacy records do not imply a verified byte breakdown"
+        );
+        done.accounting = Some(FfiJobAccounting {
+            copied: FfiJobAmount {
+                files: 1,
+                bytes: 1_000_000_000,
+            },
+            reused: FfiJobAmount {
+                files: 1,
+                bytes: 400_000_000,
+            },
+            skipped: FfiJobAmount {
+                files: 3,
+                bytes: 1_700_000_000,
+            },
+            failed: FfiJobAmount::default(),
+        });
+        assert_eq!(
+            plain(status(&done, &words)),
+            "2 files checked, 1.4 GB · 1 GB copied · 400 MB reused · 3 skipped (1.7 GB) · 1 link skipped"
         );
         done.skipped_files = 5;
         done.files_done = 0;
         done.done_bytes = 0;
-        assert_eq!(plain(status(&done, &words)), "6 skipped · No files copied");
+        done.accounting = Some(FfiJobAccounting {
+            skipped: FfiJobAmount {
+                files: 5,
+                bytes: done.total_bytes,
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            plain(status(&done, &words)),
+            "5 skipped (3.1 GB) · 1 link skipped · No files copied"
+        );
+    }
+
+    #[test]
+    fn a_failed_file_is_separate_from_staged_bytes_and_unattempted_siblings() {
+        let words = crate::language::english_catalog();
+        let failed = Job {
+            files_done: 0,
+            accounting: Some(vnilink_app::FfiJobAccounting {
+                failed: vnilink_app::FfiJobAmount {
+                    files: 1,
+                    bytes: 2_000_000_000,
+                },
+                ..Default::default()
+            }),
+            ..job(JobState::Failed)
+        };
+        assert_eq!(
+            plain(status(&failed, &words)),
+            "Couldn’t copy · 1 failed (2 GB)"
+        );
+        let invalidated = Job {
+            error: Some("the destination could not be verified".into()),
+            ..job(JobState::Failed)
+        };
+        assert_eq!(
+            plain(status(&invalidated, &words)),
+            "the destination could not be verified"
+        );
     }
 
     #[test]
@@ -449,6 +553,21 @@ mod tests {
         };
         assert_eq!(plain(arrival(&moving, &words)), "3 of 5 files");
         assert!(left(&moving, &words).is_none());
+        let known = Job {
+            accounting: Some(vnilink_app::FfiJobAccounting {
+                skipped: vnilink_app::FfiJobAmount {
+                    files: 1,
+                    bytes: 500_000_000,
+                },
+                ..Default::default()
+            }),
+            ..moving
+        };
+        assert_eq!(plain(left(&known, &words).unwrap()), "25 s left");
+        assert_eq!(
+            plain(status(&known, &words)),
+            "1.4 GB of 2.6 GB · 48 MB/s · 25 s left"
+        );
         let folders = Job {
             files_total: 0,
             files_done: 0,

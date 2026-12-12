@@ -11,7 +11,7 @@ use super::*;
 
 impl Core {
     pub(super) fn poll_sender(&self, id: u64) -> Result<JobSnapshot, Error> {
-        let (peer_key, outgoing, owner, asked) = {
+        let (peer_key, outgoing, owner, asked, attempt) = {
             let jobs = lock(&self.shared.jobs);
             let record = jobs.get(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
             if record.telling_resume {
@@ -22,6 +22,7 @@ impl Core {
                 record.outgoing,
                 record.owner,
                 record.conflict,
+                record.attempt,
             )
         };
         let generation = match self.generation_for(&peer_key, outgoing, owner) {
@@ -60,66 +61,99 @@ impl Core {
             return self.job_snapshot(id);
         }
         let state = job::JobState::from_name(&reply.state).ok_or(Error::Malformed)?;
-        let changed = {
+        let (changed, progress) = {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs.get_mut(&id).ok_or(Error::InvalidSetting(NO_JOB))?;
-            // The decision was acknowledged while this poll was in
-            // flight. Its answer may predate the acknowledgment.
-            if record.conflict != asked {
+            // The reply may predate a decision, a stop or a new attempt.
+            if record.conflict != asked
+                || record.attempt != attempt
+                || record.owner != owner
+                || matches!(record.state, JobState::Cancelled | JobState::Interrupted)
+            {
                 return Ok(record.snapshot());
             }
             let before = record.reported();
+            let shown = record.in_flight;
             Self::retry_settled(record);
-            // Do not overwrite a locally cancelled record with a stale
-            // receiver state: cancellation wins.
-            if record.state != JobState::Cancelled {
-                // The receiver is the one that knows what has arrived.
-                record.done_bytes = reply.done_bytes;
-                record.files_done = reply.files_done;
-                record.skipped_files = reply.skipped_files;
-                match state {
-                    JobState::Complete => {
-                        record.enter(JobState::Complete);
-                        record.error = None;
-                        record.waiting_file = None;
+            // The receiver is the one that knows what has arrived.
+            let delivered = match reply.accounting {
+                Some(counts) => {
+                    let verified = counts.verified();
+                    if verified.files != reply.files_done
+                        || counts.skipped.files != reply.skipped_files
+                        || verified.bytes > reply.done_bytes
+                        || counts.failed.files > 1
+                        || counts.failed.files != 0 && state != JobState::Failed
+                    {
+                        return Err(Error::Malformed);
                     }
-                    JobState::Failed | JobState::Cancelled | JobState::Interrupted => {
-                        record.enter(state);
-                        record.error = reply.error.map(|text| truncate_error(&text));
-                        record.waiting_file = None;
-                    }
-                    JobState::WaitingDecision => {
-                        // Map the receiver's waiting path back to this
-                        // record's file index (manifests correlate by id).
-                        let waiting = reply.waiting_file.as_deref().and_then(|path| {
-                            record
-                                .manifest
-                                .as_ref()?
-                                .entries
-                                .iter()
-                                .filter(|entry| !entry.is_dir)
-                                .position(|entry| entry.path == path)
-                        });
-                        let conflict = reply.conflict.ok_or(Error::Malformed)?;
-                        let file = waiting.ok_or(Error::Malformed)?;
-                        record.enter(JobState::WaitingDecision);
-                        record.error = None;
-                        record.waiting_file = Some(file);
-                        record.conflict = Some(conflict);
-                    }
-                    JobState::Transferring if record.state == JobState::WaitingDecision => {
-                        super::service_jobs::check_owner(&lock(&self.shared.state), record.owner)?;
-                        record.enter(JobState::Serving);
-                        record.waiting_file = None;
-                    }
-                    _ => {}
+                    record.breakdown = Some(Breakdown {
+                        reused_bytes: counts.reused.bytes,
+                        skipped_bytes: counts.skipped.bytes,
+                        failed_size: (counts.failed.files == 1).then_some(counts.failed.bytes),
+                    });
+                    record.resumed_files = counts.reused.files;
+                    verified.bytes
                 }
+                None => {
+                    // A legacy progress reply does not separate staged bytes.
+                    record.breakdown = None;
+                    if state == JobState::Complete {
+                        reply.done_bytes
+                    } else {
+                        0
+                    }
+                }
+            };
+            record.done_bytes = delivered;
+            record.in_flight = reply.done_bytes - delivered;
+            record.files_done = reply.files_done;
+            record.skipped_files = reply.skipped_files;
+            match state {
+                JobState::Complete => {
+                    record.enter(JobState::Complete);
+                    record.error = None;
+                    record.waiting_file = None;
+                }
+                JobState::Failed | JobState::Cancelled | JobState::Interrupted => {
+                    record.enter(state);
+                    record.error = reply.error.map(|text| truncate_error(&text));
+                    record.waiting_file = None;
+                }
+                JobState::WaitingDecision => {
+                    // Map the receiver's waiting path back to this
+                    // record's file index (manifests correlate by id).
+                    let waiting = reply.waiting_file.as_deref().and_then(|path| {
+                        record
+                            .manifest
+                            .as_ref()?
+                            .entries
+                            .iter()
+                            .filter(|entry| !entry.is_dir)
+                            .position(|entry| entry.path == path)
+                    });
+                    let conflict = reply.conflict.ok_or(Error::Malformed)?;
+                    let file = waiting.ok_or(Error::Malformed)?;
+                    record.enter(JobState::WaitingDecision);
+                    record.error = None;
+                    record.waiting_file = Some(file);
+                    record.conflict = Some(conflict);
+                }
+                JobState::Transferring if record.state == JobState::WaitingDecision => {
+                    super::service_jobs::check_owner(&lock(&self.shared.state), record.owner)?;
+                    record.enter(JobState::Serving);
+                    record.waiting_file = None;
+                }
+                _ => {}
             }
-            record.reported() != before
+            (record.reported() != before, record.in_flight != shown)
         };
         // An answer that changes nothing is not saved and wakes no one.
         if changed {
             save_jobs(&self.shared)?;
+        } else if progress {
+            // Bytes in transit update observers without rewriting the journal.
+            jobs_changed(&self.shared);
         }
         self.job_snapshot(id)
     }

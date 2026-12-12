@@ -131,6 +131,28 @@ fn a_partial_resumes_after_its_journaled_segments() {
         receiver.resumed_files, 2,
         "both partials resume from the bytes they hold"
     );
+    let reused = (segment + 4096 + 1024 * 1024) as u64;
+    let size = (journaled.len() + unjournaled.len()) as u64;
+    for done in [&receiver, &sender] {
+        let counts = done.accounting.unwrap();
+        assert_eq!(
+            counts.verified(),
+            crate::JobAmount {
+                files: 2,
+                bytes: size
+            }
+        );
+        assert_eq!(
+            counts.reused,
+            crate::JobAmount {
+                files: 2,
+                bytes: reused
+            }
+        );
+        assert_eq!(counts.copied.bytes, size - reused);
+        assert_eq!(counts.copied.files, 0, "both files reused a prefix");
+        assert_eq!(done.resumed_files, 2);
+    }
     manifest::assert_trees_equal(
         &host_scratch.join("root"),
         &controller_scratch.join("root/got/root"),

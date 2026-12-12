@@ -62,6 +62,7 @@ pub(in crate::core) async fn handle_job_request(
             waiting_file: None,
             conflict: None,
             done_bytes: 0,
+            accounting: None,
             files_done: 0,
             skipped_files: 0,
         };
@@ -289,6 +290,7 @@ pub(super) async fn handle_status_query(
             waiting_file: None,
             conflict: None,
             done_bytes: 0,
+            accounting: None,
             files_done: 0,
             skipped_files: 0,
         };
@@ -322,6 +324,7 @@ pub(super) async fn handle_status_query(
                     waiting_file,
                     conflict: record.conflict,
                     done_bytes: record.done(),
+                    accounting: record.accounting(),
                     files_done: record.files_done,
                     skipped_files: record.skipped_files,
                 }
@@ -335,6 +338,7 @@ pub(super) async fn handle_status_query(
                 waiting_file: None,
                 conflict: None,
                 done_bytes: 0,
+                accounting: None,
                 files_done: 0,
                 skipped_files: 0,
             },
@@ -735,6 +739,7 @@ pub(in crate::core) async fn handle_upload_offer(
                 landed: HashMap::new(),
                 file_index: 0,
                 done_bytes: 0,
+                breakdown: Some(Breakdown::default()),
                 files_done: 0,
                 resumed_files: 0,
                 skipped_files: 0,
@@ -896,6 +901,7 @@ pub(in crate::core) async fn handle_download_request(
                 skipped_symlinks: 0,
                 file_index: 0,
                 done_bytes: 0,
+                breakdown: Some(Breakdown::default()),
                 files_done: 0,
                 resumed_files: 0,
                 skipped_files: 0,

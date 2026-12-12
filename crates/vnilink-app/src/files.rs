@@ -168,7 +168,9 @@ pub struct FfiJobSnapshot {
     pub sender: bool,
     pub state: FfiJobState,
     pub total_bytes: u64,
+    /// Progress including bytes that have not yet landed.
     pub done_bytes: u64,
+    pub accounting: Option<crate::FfiJobAccounting>,
     pub files_total: u64,
     pub files_done: u64,
     pub resumed_files: u64,
@@ -343,6 +345,7 @@ pub(crate) fn job_snapshot(snapshot: vnilink::JobSnapshot) -> FfiJobSnapshot {
         state: job_state(snapshot.state),
         total_bytes: snapshot.total_bytes,
         done_bytes: snapshot.done_bytes,
+        accounting: snapshot.accounting,
         files_total: snapshot.files_total,
         files_done: snapshot.files_done,
         resumed_files: snapshot.resumed_files,

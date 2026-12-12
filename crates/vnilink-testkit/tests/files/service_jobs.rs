@@ -830,12 +830,31 @@ fn a_download_adopted_after_both_computers_restart_keeps_its_verified_files() ->
     let adopted = core.files_service_adopt_job(fresh.id, fresh.generation, job)?;
     assert_eq!(adopted.files_done, 1, "adoption keeps the verified file");
     assert_eq!(
+        adopted.accounting.unwrap().verified(),
+        vnilink::JobAmount {
+            files: 1,
+            bytes: first.len() as u64
+        }
+    );
+    assert_eq!(
         adopted.done_bytes,
         first.len() as u64,
         "adoption keeps the verified bytes"
     );
     core.files_service_job_resume(fresh.id, fresh.generation, job)?;
     let (got, sent) = drive_to_end(core, job, &pair.host.core, peer_job, TRANSFER);
+    for done in [&got, &sent] {
+        let counts = done.accounting.unwrap();
+        assert_eq!(
+            counts.verified(),
+            vnilink::JobAmount {
+                files: 2,
+                bytes: (first.len() + second.len()) as u64
+            }
+        );
+        assert_eq!(counts.copied.files + counts.reused.files, 2);
+        assert!(counts.copied.bytes >= first.len() as u64);
+    }
     assert_eq!(
         both(&sent, &got),
         (JobState::Complete, JobState::Complete),
@@ -1021,6 +1040,16 @@ fn a_file_past_the_receivers_budget_fails_before_any_fetch() -> TestResult {
         "the failure says why"
     );
     assert_eq!(failed.done_bytes, 0, "nothing was fetched");
+    let counts = failed.accounting.unwrap();
+    assert_eq!(
+        counts.failed,
+        vnilink::JobAmount {
+            files: 1,
+            bytes: bytes.len() as u64
+        }
+    );
+    assert_eq!(counts.verified(), vnilink::JobAmount::default());
+    assert_eq!(counts.skipped, vnilink::JobAmount::default());
     assert!(
         !host
             .transfers()
@@ -1042,6 +1071,7 @@ fn a_file_past_the_receivers_budget_fails_before_any_fetch() -> TestResult {
         JobState::Failed,
         "the sender fails with its receiver"
     );
+    assert_eq!(controller.core.job_snapshot(sent)?.accounting, Some(counts));
     vnilink_testkit::assert_story(
         expect![[r#"
         controller:

@@ -181,7 +181,8 @@ pub use input::{
 };
 pub use installation::{InstallationStore, MemoryStore};
 pub use job::{
-    ConflictChoice, ConflictId, JobDestination, JobDirection, JobItem, JobSnapshot, JobState,
+    ConflictChoice, ConflictId, JobAccounting, JobAmount, JobDestination, JobDirection, JobItem,
+    JobSnapshot, JobState,
 };
 pub use keyboard::{KeyboardMode, LocalKey, SystemKeys};
 pub use manifest::{

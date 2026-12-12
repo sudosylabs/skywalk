@@ -189,6 +189,31 @@ fn both_sides_count_links_skipped_during_the_scan() -> TestResult {
     Ok(())
 }
 
+/// A final destination check can invalidate previously published counts.
+#[test]
+fn a_changed_destination_withdraws_verified_totals_on_both_ends() -> TestResult {
+    let _trace = traced();
+    let pair = Pair::for_files();
+    write_files(&pair.controller.folder().join("set"), &[("report", 90)]);
+    let files = pair.open_files();
+    let job = Job::submit(&pair, &files, Way::Upload, "set", "")?;
+    let receiver = &pair.host.core;
+    let landed = receiver.job_poll(job.host)?;
+    assert_eq!(landed.accounting.unwrap().verified().bytes, 90);
+    std::fs::write(pair.host.folder().join("set/report"), b"changed")?;
+    let failed = receiver.job_poll(job.host)?;
+    let mirrored = pair.controller.core.job_poll(job.controller)?;
+    for snapshot in [failed, mirrored] {
+        assert_eq!(snapshot.state, JobState::Failed);
+        assert!(snapshot.accounting.is_none());
+        assert_eq!(
+            snapshot.error.as_deref(),
+            Some("the destination could not be verified")
+        );
+    }
+    Ok(())
+}
+
 /// The receiver answered locally after its peer showed the first prompt.
 /// A late answer from the peer must leave the second question intact.
 #[test]
@@ -223,6 +248,18 @@ fn a_mirrored_replace_cannot_answer_a_later_question() -> TestResult {
     for done in [sent, got] {
         assert_eq!(done.state, JobState::Complete);
         assert_eq!(done.skipped_files, 2);
+        let counts = done.accounting.unwrap();
+        assert_eq!(
+            counts.skipped,
+            vnilink::JobAmount {
+                files: 2,
+                bytes: 18
+            }
+        );
+        assert_eq!(counts.copied, vnilink::JobAmount::default());
+        assert_eq!(counts.verified(), vnilink::JobAmount::default());
+        assert_eq!(counts.reused, vnilink::JobAmount::default());
+        assert_eq!(counts.failed, vnilink::JobAmount::default());
         assert_eq!((done.files_done, done.done_bytes), (0, 0));
     }
     assert_eq!(std::fs::read(dest.join("b"))?, b"keep b");
@@ -296,6 +333,24 @@ fn conflicts_follow_each_choice_and_leave_other_files_alone() -> TestResult {
     for done in [&sent, &got] {
         assert_eq!((done.files_done, done.skipped_files), (2, 1));
         assert_eq!((done.done_bytes, done.total_bytes), (200, 300));
+        let counts = done.accounting.unwrap();
+        assert_eq!(
+            counts.verified(),
+            vnilink::JobAmount {
+                files: 2,
+                bytes: 200
+            }
+        );
+        assert_eq!(counts.copied, counts.verified());
+        assert_eq!(counts.reused, vnilink::JobAmount::default());
+        assert_eq!(
+            counts.skipped,
+            vnilink::JobAmount {
+                files: 1,
+                bytes: 100
+            }
+        );
+        assert_eq!(counts.failed, vnilink::JobAmount::default());
     }
     assert_eq!(
         std::fs::read(destination.join("a.txt"))?,
@@ -775,12 +830,24 @@ fn a_refused_publication_keeps_the_original_and_resumes() -> TestResult {
         ConflictChoice::Replace,
         false,
     )?;
-    let (_, got) = job.drive_to_end(&pair, TRANSFER);
+    let (sent, got) = job.drive_to_end(&pair, TRANSFER);
     assert_eq!(
         got.state,
         JobState::Failed,
         "a refused publication fails the job: {got:?}"
     );
+    for side in [&sent, &got] {
+        assert_eq!(side.done_bytes, 0, "sending the bytes did not publish them");
+        let counts = side.accounting.unwrap();
+        assert_eq!(counts.verified(), vnilink::JobAmount::default());
+        assert_eq!(
+            counts.failed,
+            vnilink::JobAmount {
+                files: 1,
+                bytes: 512
+            }
+        );
+    }
     assert_eq!(
         std::fs::read(destination.join("new.txt"))?,
         b"original",
@@ -795,12 +862,23 @@ fn a_refused_publication_keeps_the_original_and_resumes() -> TestResult {
         std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o755))?;
     }
     pair.controller.core.job_resume(job.controller)?;
-    let (_, got) = job.drive_to_end(&pair, TRANSFER);
+    let (sent, got) = job.drive_to_end(&pair, TRANSFER);
     assert_eq!(
         got.state,
         JobState::Complete,
         "the resumed job completes: {got:?}"
     );
+    for side in [&sent, &got] {
+        let counts = side.accounting.unwrap();
+        assert_eq!(
+            counts.verified(),
+            vnilink::JobAmount {
+                files: 1,
+                bytes: 512
+            }
+        );
+        assert_eq!(counts.failed, vnilink::JobAmount::default());
+    }
     assert_eq!(
         std::fs::read(destination.join("new.txt"))?,
         std::fs::read(source.join("new.txt"))?,
@@ -821,7 +899,7 @@ fn a_refused_publication_keeps_the_original_and_resumes() -> TestResult {
         host:
           files: job state from=preparing job=1 sender=true to=serving
           files: file served ended=sent from=0 sent=512 size=512
-          files: job state done_bytes=512 files_done=0 from=serving job=1 sender=true to=failed
+          files: job state done_bytes=0 files_done=0 from=serving job=1 sender=true to=failed
           files: job state from=failed job=1 sender=true to=serving
           files: file served ended=sent from=0 sent=512 size=512
           files: job state done_bytes=512 files_done=1 from=serving job=1 sender=true to=complete

@@ -169,6 +169,24 @@ const VOLUME_CHANGED: &str = "the destination's disk changed";
 
 pub(super) const APP_CLOSED: &str = "VniLink closed during the transfer";
 
+/// The additional quantities needed to split the durable landed totals.
+/// Absent from older records, which cannot reconstruct the reused bytes.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct Breakdown {
+    reused_bytes: u64,
+    skipped_bytes: u64,
+    failed_size: Option<u64>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Reported {
+    state: JobState,
+    progress: [u64; 3],
+    accounting: Option<job::JobAccounting>,
+    error: Option<String>,
+    conflict: Option<job::ConflictId>,
+}
+
 /// Durable job record. Counters and choices survive restart; a partial
 /// file in the transfer directory keeps the bytes of the file arriving.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,7 +229,10 @@ pub(super) struct JobRecord {
     /// senders); false for host senders polling over the incoming one.
     outgoing: bool,
     file_index: usize,
+    /// Published bytes only. In-flight progress is never journaled.
     done_bytes: u64,
+    #[serde(default)]
+    breakdown: Option<Breakdown>,
     files_done: u64,
     resumed_files: u64,
     skipped_files: u64,
@@ -225,8 +246,8 @@ pub(super) struct JobRecord {
     choices: HashMap<usize, ConflictChoice>,
     apply_remaining: Option<ConflictChoice>,
     pub(super) error: Option<String>,
-    /// Verified bytes of the file arriving now; not saved, since a restart
-    /// resumes that file from the store's own record.
+    /// Live progress may include unverified bytes. On restart only the
+    /// partial and its segment journal can establish what is reusable.
     #[serde(skip)]
     in_flight: u64,
     /// Which run of the job this is. It advances when a stopped job runs
@@ -263,6 +284,13 @@ impl JobRecord {
             self.attempt += 1;
         }
         if self.state != state {
+            if state != JobState::Failed {
+                if let Some(counts) = &mut self.breakdown {
+                    counts.failed_size = None;
+                }
+            } else {
+                self.in_flight = 0;
+            }
             self.conflict =
                 (state == JobState::WaitingDecision && !self.sender).then(job::ConflictId::new);
             let (from, to) = (self.state.name(), state.name());
@@ -324,6 +352,7 @@ impl JobRecord {
             skipped_symlinks: 0,
             file_index: 0,
             done_bytes: 0,
+            breakdown: Some(Breakdown::default()),
             files_done: 0,
             resumed_files: 0,
             skipped_files: 0,
@@ -398,14 +427,37 @@ impl JobRecord {
         self.sender && self.manifest.is_none()
     }
 
+    fn accounting(&self) -> Option<job::JobAccounting> {
+        let counts = self.breakdown?;
+        Some(job::JobAccounting {
+            copied: job::JobAmount {
+                files: self.files_done.checked_sub(self.resumed_files)?,
+                bytes: self.done_bytes.checked_sub(counts.reused_bytes)?,
+            },
+            reused: job::JobAmount {
+                files: self.resumed_files,
+                bytes: counts.reused_bytes,
+            },
+            skipped: job::JobAmount {
+                files: self.skipped_files,
+                bytes: counts.skipped_bytes,
+            },
+            failed: job::JobAmount {
+                files: u64::from(counts.failed_size.is_some()),
+                bytes: counts.failed_size.unwrap_or_default(),
+            },
+        })
+    }
+
     /// What a receiver's answer may change on its sender.
-    fn reported(&self) -> (JobState, [u64; 3], Option<String>, Option<job::ConflictId>) {
-        (
-            self.state,
-            [self.done_bytes, self.files_done, self.skipped_files],
-            self.error.clone(),
-            self.conflict,
-        )
+    fn reported(&self) -> Reported {
+        Reported {
+            state: self.state,
+            progress: [self.done_bytes, self.files_done, self.skipped_files],
+            accounting: self.accounting(),
+            error: self.error.clone(),
+            conflict: self.conflict,
+        }
     }
 
     pub(super) fn has_manifest(&self) -> bool {
@@ -531,6 +583,7 @@ impl JobRecord {
                 .done()
                 .max(self.sent())
                 .min(total_bytes.max(self.done_bytes)),
+            accounting: self.accounting(),
             files_total,
             files_done: self.files_done,
             resumed_files: self.resumed_files,
@@ -1433,6 +1486,7 @@ mod lifecycle_tests {
             outgoing: false,
             file_index: 0,
             done_bytes: 0,
+            breakdown: Some(Breakdown::default()),
             files_done: 0,
             resumed_files: 0,
             skipped_files: 0,
@@ -1682,6 +1736,40 @@ mod crash_staging_tests {
 mod arrival_tests {
     use super::*;
 
+    #[test]
+    fn a_late_file_error_preserves_a_stop_and_its_outcome() {
+        let core = crate::test_support::loopback_core();
+        for state in [JobState::Cancelled, JobState::Interrupted] {
+            let mut record = JobRecord::test_receiver(7, 1000);
+            record.enter(state);
+            record.error = Some("previous stop".into());
+            let expected = record.snapshot();
+            lock(&core.shared.jobs).insert(7, record);
+            let after = core.mark_failed(7, VERIFY_FAILED).unwrap();
+            assert_eq!(after, expected);
+        }
+    }
+
+    #[test]
+    fn only_published_bytes_survive_a_progress_checkpoint_and_old_journals_stay_readable() {
+        let mut record = JobRecord::test_receiver_of(7, 4);
+        record.test_land_next();
+        record.resumed_files = 1;
+        record.breakdown.as_mut().unwrap().reused_bytes = 1;
+        record.in_flight = 1;
+        let progress = record.progress_line();
+        let recovered: JobRecord = serde_json::from_str(&progress).unwrap();
+        assert_eq!(recovered.in_flight, 0);
+        let counts = recovered.accounting().unwrap();
+        assert_eq!(counts.reused, job::JobAmount { files: 1, bytes: 1 });
+        assert_eq!(counts.copied, job::JobAmount::default());
+        let mut old = serde_json::to_value(&record).unwrap();
+        old.as_object_mut().unwrap().remove("breakdown");
+        let legacy: JobRecord = serde_json::from_value(old).unwrap();
+        assert_eq!(legacy.snapshot().files_done, 1);
+        assert!(legacy.snapshot().accounting.is_none());
+    }
+
     /// Bytes arriving mid-file reach the job and tell watchers, without
     /// waiting for the file to finish.
     #[test]
@@ -1706,6 +1794,11 @@ mod arrival_tests {
             assert_ne!(now, seen, "arriving bytes never showed");
             seen = now;
         }
+        assert_eq!(
+            core.job_snapshot(7).unwrap().accounting.unwrap().verified(),
+            job::JobAmount::default(),
+            "a live byte count does not publish an incomplete file"
+        );
         assert!(core.job_revision() > before);
         drop(progress);
         watcher.join().unwrap();

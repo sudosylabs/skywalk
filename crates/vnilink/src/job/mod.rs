@@ -99,6 +99,40 @@ impl ConflictId {
     }
 }
 
+/// A number of manifest files and their bytes. Directories and skipped
+/// symbolic links have no file payload and are reported separately.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobAmount {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Only published files contribute to copied and reused quantities. In a
+/// resumed file each byte belongs to its source. Its file count belongs to
+/// reused, so adding the two counts never counts that file twice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobAccounting {
+    /// Fresh bytes of all published files, and files copied entirely anew.
+    pub copied: JobAmount,
+    /// Rechecked bytes from partials, and files that used any of those bytes.
+    pub reused: JobAmount,
+    pub skipped: JobAmount,
+    /// The file that failed before publication. A job-wide failure, such as
+    /// a failed volume flush, does not make every outstanding file a failure.
+    pub failed: JobAmount,
+}
+
+impl JobAccounting {
+    /// Files published after their segments passed verification. This
+    /// includes both freshly copied and rechecked bytes.
+    pub fn verified(self) -> JobAmount {
+        JobAmount {
+            files: self.copied.files.saturating_add(self.reused.files),
+            bytes: self.copied.bytes.saturating_add(self.reused.bytes),
+        }
+    }
+}
+
 /// The observable picture of one job. Counts are exact; names of waiting
 /// files are exposed so the UI can ask a scoped question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +146,12 @@ pub struct JobSnapshot {
     pub sender: bool,
     pub state: JobState,
     pub total_bytes: u64,
+    /// Live progress, including the current file. Use accounting for delivery.
     pub done_bytes: u64,
+    /// Unknown for earlier peers and journals, or after a final recheck
+    /// invalidated the destination's published totals.
+    #[serde(default)]
+    pub accounting: Option<JobAccounting>,
     pub files_total: u64,
     pub files_done: u64,
     pub resumed_files: u64,

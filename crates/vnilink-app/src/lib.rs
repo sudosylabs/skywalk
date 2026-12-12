@@ -134,7 +134,9 @@ pub use storage::{CredentialStore, FfiRelay, FfiRelayInput};
 #[cfg(windows)]
 pub use windows::WindowsHost;
 
-pub use vnilink::ConflictId as FfiConflictId;
+pub use vnilink::{
+    ConflictId as FfiConflictId, JobAccounting as FfiJobAccounting, JobAmount as FfiJobAmount,
+};
 
 pub use error::FfiError;
 pub use events::{EventPoller, VideoPoller};

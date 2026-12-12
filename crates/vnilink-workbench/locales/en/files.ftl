@@ -97,15 +97,24 @@ files-stopped-at = Stopped at { $done } of { $total }
 files-stopped = Stopped: the connection was lost
 files-cancelled = Cancelled
 files-failed = Couldn’t copy
-files-complete = { $files ->
-    [one] { $size }, checked
-   *[other] { $files } files, { $size }, checked
+files-checked = { $files ->
+    [one] 1 file checked, { $size }
+   *[other] { $files } files checked, { $size }
     }
+files-copied-bytes = { $size } copied
+files-reused-bytes = { $size } reused
+files-skipped-amount = { $count } skipped ({ $size })
+files-skipped-count = { $count } skipped
+files-skipped-links = { $count ->
+    [one] 1 link skipped
+   *[other] { $count } links skipped
+    }
+files-failed-amount = { $count } failed ({ $size })
 files-folders-complete = Folders copied
-files-all-skipped = { $count } skipped · No files copied
-files-some-skipped = { $files ->
-    [one] 1 file copied and checked, { $size } · { $count } skipped
-   *[other] { $files } files copied and checked, { $size } · { $count } skipped
+files-none-copied = No files copied
+files-earlier-result = { $files ->
+    [one] 1 file copied
+   *[other] { $files } files copied
     }
 files-skip = Skip
 files-keep-both = Keep Both

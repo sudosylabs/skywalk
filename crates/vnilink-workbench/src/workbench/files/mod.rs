@@ -812,6 +812,7 @@ mod sample {
             state: JobState::Moving { started: true },
             total_bytes: 3_100_000_000,
             done_bytes: 1_400_000_000,
+            accounting: None,
             files_total: 5,
             files_done: 2,
             skipped_files: 0,

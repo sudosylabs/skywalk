@@ -417,7 +417,9 @@ pub struct Job {
     pub to: Side,
     pub state: JobState,
     pub total_bytes: u64,
+    /// Live progress. Only the accounting totals represent delivery.
     pub done_bytes: u64,
+    pub accounting: Option<vnilink_app::FfiJobAccounting>,
     pub files_total: u64,
     pub files_done: u64,
     pub skipped_files: u64,
@@ -463,6 +465,7 @@ impl Job {
             state,
             total_bytes: job.total_bytes,
             done_bytes: job.done_bytes,
+            accounting: job.accounting,
             files_total: job.files_total,
             files_done: job.files_done,
             skipped_files: job.skipped_files,
@@ -488,9 +491,21 @@ impl Job {
         }
     }
 
+    /// The work this transfer still intends to copy. Old records have
+    /// counts but no skipped sizes, so cannot support an estimate.
+    pub fn transfer_bytes(&self) -> Option<u64> {
+        if self.skipped_files == 0 {
+            return Some(self.total_bytes);
+        }
+        self.total_bytes.checked_sub(self.accounting?.skipped.bytes)
+    }
+
     /// How far it is, from 0 to 1.
     pub fn progress(&self) -> f32 {
-        match (self.state, self.total_bytes) {
+        match (
+            self.state,
+            self.transfer_bytes().unwrap_or(self.total_bytes),
+        ) {
             (JobState::Done, _) => 1.,
             (_, 0) => 0.,
             (_, total) => (self.done_bytes as f64 / total as f64).min(1.) as f32,
@@ -1086,6 +1101,7 @@ mod tests {
             state: FfiJobState::Failed,
             total_bytes: 90,
             done_bytes: 15,
+            accounting: None,
             files_total: 4,
             files_done: 1,
             resumed_files: 0,
