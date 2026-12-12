@@ -78,6 +78,7 @@ pub enum Said {
     PictureSaved,
     PictureNotSaved,
     RecordingSaved,
+    RecordingPartial,
     RecordingNotSaved,
 }
 
@@ -437,19 +438,23 @@ impl CameraSession {
         let path = recorder.path;
         cx.spawn(async move |this, cx| {
             let mut waited = Duration::ZERO;
-            let finished = loop {
-                match handle.status().phase {
-                    FfiRecordingPhase::Finished => break true,
-                    FfiRecordingPhase::Failed => break false,
-                    _ if waited >= FINISH_TIME => break false,
-                    _ => {}
+            let outcome = loop {
+                let status = handle.status();
+                if let Some(outcome) = Said::recording(status.phase, status.segments) {
+                    break outcome;
+                }
+                if waited >= FINISH_TIME {
+                    break Said::RecordingNotSaved;
                 }
                 cx.background_executor().timer(LIVE_CHECK).await;
                 waited += LIVE_CHECK;
             };
-            this.update(cx, |this, cx| match finished {
-                true => this.say(Said::RecordingSaved, Some(path), cx),
-                false => this.say(Said::RecordingNotSaved, None, cx),
+            this.update(cx, |this, cx| {
+                this.say(
+                    outcome,
+                    (outcome != Said::RecordingNotSaved).then_some(path),
+                    cx,
+                );
             })
             .ok();
         })
@@ -616,25 +621,20 @@ impl CameraSession {
             return;
         };
         let status = handle.status();
-        match status.phase {
-            FfiRecordingPhase::Starting | FfiRecordingPhase::Recording => {
-                let recorded = Duration::from_millis(status.duration_ms);
-                if recorded.as_secs() != recorder.recorded.as_secs() {
-                    cx.notify();
-                }
-                recorder.recorded = recorded;
-            }
-            FfiRecordingPhase::Finished => {
-                let path = recorder.path.clone();
-                self.recorder = None;
-                self.say(Said::RecordingSaved, Some(path), cx);
-            }
-            FfiRecordingPhase::Failed => {
+        if let Some(outcome) = Said::recording(status.phase, status.segments) {
+            if status.phase == FfiRecordingPhase::Failed {
                 tracing::warn!(failure = ?status.failure, "the camera's recording failed");
-                self.recorder = None;
-                self.say(Said::RecordingNotSaved, None, cx);
             }
+            let path = (outcome != Said::RecordingNotSaved).then(|| recorder.path.clone());
+            self.recorder = None;
+            self.say(outcome, path, cx);
+            return;
         }
+        let recorded = Duration::from_millis(status.duration_ms);
+        if recorded.as_secs() != recorder.recorded.as_secs() {
+            cx.notify();
+        }
+        recorder.recorded = recorded;
     }
 
     fn end(&mut self, ending: Ending, cx: &mut Context<Self>) {
@@ -750,7 +750,16 @@ async fn open(
 }
 
 impl Said {
-    /// Whether the notice has a file to show.
+    fn recording(phase: FfiRecordingPhase, segments: u32) -> Option<Self> {
+        match phase {
+            FfiRecordingPhase::Starting | FfiRecordingPhase::Recording => None,
+            FfiRecordingPhase::Finished => Some(Self::RecordingSaved),
+            FfiRecordingPhase::Failed if segments > 0 => Some(Self::RecordingPartial),
+            FfiRecordingPhase::Failed => Some(Self::RecordingNotSaved),
+        }
+    }
+
+    /// Whether the picture or recording was saved in full.
     pub fn saved(self) -> bool {
         matches!(self, Self::PictureSaved | Self::RecordingSaved)
     }
@@ -762,6 +771,24 @@ pub fn camera_name(camera: &FfiCameraDevice) -> SharedString {
         "" => camera.id.clone().into(),
         name => name.to_owned().into(),
     }
+}
+
+#[test]
+fn an_interrupted_recording_reports_completed_segments_only() {
+    assert_eq!(
+        Said::recording(FfiRecordingPhase::Failed, 0),
+        Some(Said::RecordingNotSaved)
+    );
+    assert_eq!(
+        Said::recording(FfiRecordingPhase::Failed, 1),
+        Some(Said::RecordingPartial)
+    );
+    assert!(!Said::RecordingPartial.saved());
+    assert_eq!(Said::recording(FfiRecordingPhase::Starting, 1), None);
+    assert_eq!(
+        Said::recording(FfiRecordingPhase::Finished, 2),
+        Some(Said::RecordingSaved)
+    );
 }
 
 #[cfg(all(test, target_os = "macos"))]

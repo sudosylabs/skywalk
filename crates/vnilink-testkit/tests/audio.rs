@@ -39,6 +39,45 @@ fn each_source_arrives_as_sent_and_closes_alone() -> TestResult {
     )
 }
 
+#[test]
+fn replacing_or_withdrawing_one_sound_keeps_the_other_playing() -> TestResult {
+    let _trace = traced();
+    for (changed, kept) in [
+        (AudioKind::Microphone, AudioKind::System),
+        (AudioKind::System, AudioKind::Microphone),
+    ] {
+        let host = AudioHost::start(&[ServiceKind::SystemAudio, ServiceKind::Microphone])?;
+        let first = host.open(changed)?;
+        let other = host.open(kept)?;
+        let source = host.audio.latest(changed);
+        let mut encoding = encoder();
+        host.assert_arrives(kept, &other, &mut encoding)?;
+        let hosting = &host.pair.host.core;
+        let replacement = Arc::new(audio::StandInAudio::default());
+        hosting.set_audio_source_factory(changed, Some(replacement.clone()))?;
+        wait_for("the previous sound to stop", DEFAULT_WAIT, || {
+            (first.is_cancelled() && source.is_cancelled()).then_some(())
+        });
+        host.assert_arrives(kept, &other, &mut encoding)?;
+        let next = host.open(changed)?;
+        let source = replacement.latest(changed);
+        hosting.set_audio_source_factory(changed, None)?;
+        wait_for("the withdrawn sound to stop", DEFAULT_WAIT, || {
+            (next.is_cancelled() && source.is_cancelled()).then_some(())
+        });
+        let support = host
+            .pair
+            .controller
+            .core
+            .remote_service_support(host.connection.id, host.connection.generation)?;
+        assert_eq!(support.system_audio, kept == AudioKind::System);
+        assert_eq!(support.microphone, kept == AudioKind::Microphone);
+        host.assert_arrives(kept, &other, &mut encoding)?;
+        assert!(host.connection_active());
+    }
+    Ok(())
+}
+
 /// The host offers both sounds before it shares either, lists the devices
 /// of a sound only once it shares it, and the microphone needs its own
 /// grant: system sound alone neither lists nor opens it.
@@ -289,5 +328,68 @@ fn packets_a_slow_viewer_misses_are_counted() -> TestResult {
         dropped > 0,
         "200 unread packets were dropped without a count: {ended:?}"
     );
+    Ok(())
+}
+
+/// A list that finishes after the owner changes selections must not
+/// disclose the retired devices. Changing only system sound keeps it valid.
+#[test]
+fn a_pending_microphone_list_belongs_to_its_own_selection() -> TestResult {
+    struct Listing {
+        entered: SyncSender<()>,
+        release: Mutex<Receiver<()>>,
+    }
+    impl HostAudioFactory for Listing {
+        fn supports(&self, _: AudioKind) -> bool {
+            true
+        }
+
+        fn devices(&self) -> Result<Vec<AudioDevice>, Error> {
+            self.entered.send(()).expect("the list is awaited");
+            lock(&self.release)
+                .recv_timeout(DEFAULT_WAIT)
+                .expect("the list is released");
+            audio::StandInAudio::default().devices()
+        }
+
+        fn open(&self, _: AudioConfig, _: BackendStartup) -> Result<AudioBackend, Error> {
+            unreachable!("listing should not open a sound source")
+        }
+    }
+
+    let _trace = traced();
+    let (entered, entering) = sync_channel(1);
+    let (release, released) = sync_channel(1);
+    let (pair, connection) = audio::connect(
+        &[ServiceKind::Microphone],
+        Arc::new(Listing {
+            entered,
+            release: Mutex::new(released),
+        }),
+    )?;
+    for changed in [AudioKind::System, AudioKind::Microphone] {
+        std::thread::scope(|scope| -> TestResult {
+            let listing = scope.spawn(|| {
+                pair.controller.core.remote_audio_devices(
+                    connection.id,
+                    connection.generation,
+                    AudioKind::Microphone,
+                )
+            });
+            entering.recv_timeout(DEFAULT_WAIT)?;
+            pair.host.core.set_audio_source_factory(changed, None)?;
+            release.send(())?;
+            let result = listing.join().map_err(|_| "the list panicked")?;
+            if changed == AudioKind::Microphone {
+                assert!(
+                    result.is_err(),
+                    "the old microphone list is no longer shared"
+                );
+            } else {
+                assert_eq!(result?.len(), 1);
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }

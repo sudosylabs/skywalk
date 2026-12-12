@@ -306,7 +306,10 @@ impl VideoInbox {
             tap.closed.store(true, Ordering::Release);
         }
     }
-    pub(crate) fn recording_tap(&self) -> Result<RecordingVideoTap, crate::Error> {
+    pub(crate) fn recording_tap(
+        &self,
+        request: impl Fn() + Send + Sync + 'static,
+    ) -> Result<RecordingVideoTap, crate::Error> {
         let mut taps = self.taps.lock().unwrap_or_else(|e| e.into_inner());
         taps.retain(|tap| tap.strong_count() > 0);
         if self.closed.load(Ordering::Acquire) {
@@ -322,7 +325,13 @@ impl VideoInbox {
             failed: AtomicBool::new(false),
         });
         taps.push(Arc::downgrade(&inbox));
-        Ok(RecordingVideoTap { inbox })
+        drop(taps);
+        let tap = RecordingVideoTap {
+            inbox,
+            request: Box::new(request),
+        };
+        tap.request_keyframe();
+        Ok(tap)
     }
 
     pub(crate) fn try_pop(&self) -> Option<EncodedFrame> {
@@ -412,6 +421,7 @@ impl Drop for VideoSubscription {
 /// steals decoder frames, requests keyframes repeatedly or queues disk work.
 pub struct RecordingVideoTap {
     inbox: Arc<RecordingInbox>,
+    request: Box<dyn Fn() + Send + Sync>,
 }
 struct RecordingInbox {
     queue: Mutex<VecDeque<Arc<EncodedFrame>>>,
@@ -441,6 +451,14 @@ impl RecordingInbox {
     }
 }
 impl RecordingVideoTap {
+    /// Ask the producer for the picture that opens the next segment. This
+    /// leaves the decoder's queue and the recording's consent gate in place.
+    pub fn request_keyframe(&self) {
+        if !self.is_closed() {
+            (self.request)();
+        }
+    }
+
     pub fn try_recv(&self) -> Option<Arc<EncodedFrame>> {
         self.inbox
             .queue
@@ -560,7 +578,7 @@ mod recording_tests {
     #[test]
     fn recording_pressure_never_consumes_or_poison_viewer_frames() {
         let inbox = VideoInbox::new();
-        let tap = inbox.recording_tap().unwrap();
+        let tap = inbox.recording_tap(|| {}).unwrap();
         inbox.push(frame(false, 0));
         assert!(tap.try_recv().is_none());
         assert!(inbox.try_pop().is_some());
@@ -578,10 +596,15 @@ mod recording_tests {
     #[test]
     fn recorder_limit_and_owner_close_release_independent_feeds() {
         let inbox = VideoInbox::new();
-        let mut taps: Vec<_> = (0..4).map(|_| inbox.recording_tap().unwrap()).collect();
-        assert!(matches!(inbox.recording_tap(), Err(crate::Error::Busy)));
+        let mut taps: Vec<_> = (0..4)
+            .map(|_| inbox.recording_tap(|| {}).unwrap())
+            .collect();
+        assert!(matches!(
+            inbox.recording_tap(|| {}),
+            Err(crate::Error::Busy)
+        ));
         taps.pop();
-        taps.push(inbox.recording_tap().unwrap());
+        taps.push(inbox.recording_tap(|| {}).unwrap());
         inbox.push(frame(true, 1));
         for tap in &taps {
             assert_eq!(tap.try_recv().unwrap().timestamp_us, 1);
@@ -590,7 +613,7 @@ mod recording_tests {
         inbox.close();
         assert!(taps.iter().all(RecordingVideoTap::is_closed));
         assert!(matches!(
-            inbox.recording_tap(),
+            inbox.recording_tap(|| {}),
             Err(crate::Error::NoSession)
         ));
     }
@@ -639,7 +662,7 @@ mod tests {
     #[test]
     fn a_still_is_shown_but_never_recorded() {
         let inbox = VideoInbox::new();
-        let tap = inbox.recording_tap().unwrap();
+        let tap = inbox.recording_tap(|| {}).unwrap();
         inbox.push(EncodedFrame::h264(true, 1, vec![1]).unwrap());
         inbox.push(EncodedFrame::still(2, vec![2]).unwrap());
         assert_eq!(inbox.try_pop().unwrap().timestamp_us, 1);

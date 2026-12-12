@@ -147,12 +147,9 @@ pub(super) fn evaluate_capability(
         Capability::Terminal => lock(&shared.terminal_factory).is_some(),
         Capability::Camera => lock(&shared.camera_factory).is_some() || camera_turned_off,
         Capability::SystemAudio | Capability::Microphone => {
-            let factory = lock(&shared.audio_factory);
-            factory.as_ref().is_some_and(|factory| {
-                factory.supports(match capability {
-                    Capability::SystemAudio => crate::audio::AudioKind::System,
-                    _ => crate::audio::AudioKind::Microphone,
-                })
+            lock(&shared.audio_factories).supports(match capability {
+                Capability::SystemAudio => crate::audio::AudioKind::System,
+                _ => crate::audio::AudioKind::Microphone,
             })
         }
         Capability::SystemLock

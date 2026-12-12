@@ -21,6 +21,8 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingFailure {
     Startup,
+    /// The producer did not supply a new IDR. Finished segments remain usable.
+    MissingKeyframe,
     Media,
     Storage,
     Limit,

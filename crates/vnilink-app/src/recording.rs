@@ -29,6 +29,7 @@ pub enum FfiRecordingPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FfiRecordingFailure {
     Startup,
+    MissingKeyframe,
     Media,
     Storage,
     Limit,
@@ -82,6 +83,7 @@ impl RecordingHandle {
             },
             failure: status.failure.map(|f| match f {
                 F::Startup => FfiRecordingFailure::Startup,
+                F::MissingKeyframe => FfiRecordingFailure::MissingKeyframe,
                 F::Media => FfiRecordingFailure::Media,
                 F::Storage => FfiRecordingFailure::Storage,
                 F::Limit => FfiRecordingFailure::Limit,

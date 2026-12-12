@@ -1094,10 +1094,12 @@ impl RemoteDesktopService {
         if !desktop.recording_allowed.borrow().0 {
             return Err(Error::Unauthorized);
         }
-        let tap = desktop.inbox.recording_tap()?;
-
-        desktop.keyframe.request();
-        Ok(tap)
+        let producer = Arc::downgrade(desktop);
+        desktop.inbox.recording_tap(move || {
+            if let Some(desktop) = producer.upgrade() {
+                desktop.keyframe.request();
+            }
+        })
     }
     pub fn subscribe_video(&self) -> Result<VideoSubscription, Error> {
         let desktop = self.active_desktop()?;
@@ -1782,14 +1784,14 @@ mod tests {
         host.set_recording_allowed(true);
         let (allowed, epoch) = *host.recording_allowed.borrow();
         client.receive_recording_state(allowed, epoch).unwrap();
-        let old = client.inbox.recording_tap().unwrap();
+        let old = client.inbox.recording_tap(|| {}).unwrap();
         host.set_recording_allowed(false);
         host.set_recording_allowed(true);
         let (allowed, epoch) = *host.recording_allowed.borrow();
         client.receive_recording_state(allowed, epoch).unwrap();
         assert!(old.is_closed());
         assert!(client.recording_allowed.borrow().0);
-        assert!(client.inbox.recording_tap().is_ok());
+        assert!(client.inbox.recording_tap(|| {}).is_ok());
         assert!(matches!(
             client.receive_recording_state(true, epoch - 1),
             Err(Error::StaleSession)

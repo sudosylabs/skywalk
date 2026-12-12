@@ -142,3 +142,36 @@ fn ffi_audio_callback_format_mute_owner_and_capability_contract() {
     host.shutdown();
     controller.shutdown();
 }
+
+/// The native selectors register defaults lazily. Neither this test nor the
+/// duplicate-selection failure needs to open or enumerate a physical device.
+#[test]
+fn a_rejected_native_selection_withdraws_only_the_source_it_replaced() {
+    use vnilink::Capability;
+    let host = core();
+    let available = |kind| {
+        host.inner
+            .capability_availability(None, kind)
+            .unwrap()
+            .available
+    };
+    host.set_native_audio_source(FfiAudioKind::Microphone, vec![DEFAULT_MICROPHONE.into()])
+        .unwrap();
+    host.set_native_audio_source(FfiAudioKind::System, vec![DEFAULT_SYSTEM.into()])
+        .unwrap();
+    assert!(available(Capability::Microphone));
+    assert!(available(Capability::SystemAudio));
+    assert!(host
+        .set_native_audio_source(FfiAudioKind::Microphone, vec![DEFAULT_MICROPHONE.into(); 2])
+        .is_err());
+    assert!(!available(Capability::Microphone));
+    assert!(available(Capability::SystemAudio));
+
+    host.enable_native_camera(vec![ALL_CAMERAS.into()]).unwrap();
+    assert!(available(Capability::Camera));
+    assert!(host
+        .enable_native_camera(vec![ALL_CAMERAS.into(), "second".into()])
+        .is_err());
+    assert!(!available(Capability::Camera));
+    assert!(available(Capability::SystemAudio));
+}

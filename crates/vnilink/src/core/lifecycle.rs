@@ -336,7 +336,7 @@ impl Core {
             snapshot_factory: Mutex::new(None),
             snapshot_tap: Mutex::new(None),
             camera_open: Mutex::new(std::collections::HashSet::new()),
-            audio_factory: Mutex::new(None),
+            audio_factories: Mutex::default(),
             terminal_factory: Mutex::new(None),
             system_actions: Mutex::new(None),
             privacy_serial: Mutex::new(()),

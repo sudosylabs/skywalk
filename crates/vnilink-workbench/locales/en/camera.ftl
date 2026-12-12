@@ -17,6 +17,7 @@ camera-fill = Fill the Tab
 camera-picture-saved = Picture saved to the recordings folder.
 camera-picture-not-saved = The picture couldn’t be saved. Check the folder in Settings › Recording.
 camera-recording-saved = Recording saved to the recordings folder.
+camera-recording-partial = Recording stopped early. Completed segments are in the recordings folder.
 camera-recording-not-saved = The recording couldn’t be saved. Check the folder in Settings › Recording.
 camera-show = Show
 camera-close-tab = Close Tab

@@ -113,6 +113,33 @@ fn open(
     }
 }
 
+#[test]
+fn a_camera_requires_an_h264_decoder_even_when_desktop_video_decodes() -> TestResult {
+    let _trace = traced();
+    let (pair, connection) = camera::connect(true, Arc::new(TwoCameras))?;
+    let controller = &pair.controller;
+    let caps = vnilink::VideoCodecCaps {
+        additional: vec![vnilink::CodecSupport {
+            codec: vnilink::VideoCodec::Av1,
+            decode: true,
+            encode: false,
+            hardware: false,
+        }],
+        ..Default::default()
+    };
+    assert!(caps.can_decode());
+    controller.core.set_video_codecs(caps)?;
+    assert!(matches!(
+        open(controller, &connection, "one"),
+        Err(Error::Unsupported("camera H.264 decoder"))
+    ));
+    controller
+        .core
+        .set_video_codecs(vnilink::VideoCodecCaps::decode_only("test"))?;
+    open(controller, &connection, "one")?.close();
+    Ok(())
+}
+
 /// A camera opens for one viewer at a time: another viewer's open of it is
 /// refused as busy while a different camera opens for it, and once closed
 /// the camera opens for the other viewer.
@@ -322,6 +349,19 @@ fn recording_a_camera_follows_the_hosts_consent() -> TestResult {
         camera.recv_timeout(Duration::from_secs(5)).is_some(),
         "the viewer keeps its pictures"
     );
+    tap.request_keyframe();
+    wait_for(
+        "the recorder to request the next segment's keyframe",
+        DEFAULT_WAIT,
+        || source.take_keyframe_request().then_some(()),
+    );
+    let predicted = vnilink_testkit::desktop::delta(3, vec![7; 64]);
+    source.publish(predicted.clone())?;
+    assert_eq!(
+        camera.recv_timeout(DEFAULT_WAIT),
+        Some(predicted),
+        "a recorder waiting for an IDR leaves the viewer's prediction chain intact"
+    );
     hosting.set_recording_sharing(false)?;
     wait_for("the recording to end", DEFAULT_WAIT, || {
         tap.is_closed().then_some(())
@@ -342,4 +382,68 @@ fn recording_a_camera_follows_the_hosts_consent() -> TestResult {
         || trace.story(&["camera", "recording"]),
     );
     Ok(())
+}
+
+/// A late list belongs to the old factory. It can neither publish its
+/// device names nor change the replacement's reported health.
+#[test]
+fn a_late_camera_list_cannot_replace_the_new_selection() -> TestResult {
+    use std::sync::{
+        mpsc::{sync_channel, Receiver, SyncSender},
+        Mutex,
+    };
+
+    struct Listing {
+        entered: SyncSender<()>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl HostCameraFactory for Listing {
+        fn devices(&self) -> Result<Vec<CameraDevice>, Error> {
+            self.entered.send(()).expect("the list is awaited");
+            vnilink_testkit::lock(&self.release)
+                .recv_timeout(DEFAULT_WAIT)
+                .expect("the list is released");
+            StandInCameras::default().devices()
+        }
+
+        fn open(&self, _: CameraConfig, _: BackendStartup) -> Result<CameraBackend, Error> {
+            unreachable!("listing should not open a camera")
+        }
+    }
+
+    let _trace = traced();
+    let (entered, entering) = sync_channel(1);
+    let (release, released) = sync_channel(1);
+    let (pair, connection) = camera::connect(
+        true,
+        Arc::new(Listing {
+            entered,
+            release: Mutex::new(released),
+        }),
+    )?;
+    let host = &pair.host.core;
+    std::thread::scope(|scope| -> TestResult {
+        let listing = scope.spawn(|| {
+            pair.controller
+                .core
+                .remote_camera_devices(connection.id, connection.generation)
+        });
+        entering.recv_timeout(DEFAULT_WAIT)?;
+        host.set_camera_factory(Some(Arc::new(StandInCameras::default())))?;
+        host.report_backend_failure(Capability::Camera, Some("replacement failed".into()))?;
+        release.send(())?;
+        assert!(listing.join().map_err(|_| "the list panicked")?.is_err());
+        assert!(
+            !host
+                .capability_availability(None, Capability::Camera)?
+                .available
+        );
+        host.set_camera_factory(Some(Arc::new(StandInCameras::default())))?;
+        assert!(
+            host.capability_availability(None, Capability::Camera)?
+                .available
+        );
+        Ok(())
+    })
 }

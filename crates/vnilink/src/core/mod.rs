@@ -582,7 +582,7 @@ struct Shared {
     /// Camera device ids with a live host serve. One opener per device;
     /// a second concurrent open is refused with structured Busy.
     camera_open: Mutex<HashSet<String>>,
-    audio_factory: Mutex<Option<Arc<dyn crate::audio::HostAudioFactory>>>,
+    audio_factories: Mutex<audio_stream::AudioFactories>,
     terminal_factory: Mutex<Option<Arc<dyn crate::terminal::HostTerminalFactory>>>,
     system_actions: Mutex<Option<Arc<dyn crate::system::HostSystemActions>>>,
     /// Serializes native privacy/input transitions so a revoke restore can

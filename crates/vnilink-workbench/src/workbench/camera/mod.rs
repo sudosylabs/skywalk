@@ -493,9 +493,10 @@ impl CameraTab {
                     Said::PictureSaved => words.camera_picture_saved(),
                     Said::PictureNotSaved => words.camera_picture_not_saved(),
                     Said::RecordingSaved => words.camera_recording_saved(),
+                    Said::RecordingPartial => words.camera_recording_partial(),
                     Said::RecordingNotSaved => words.camera_recording_not_saved(),
                 },
-                notice.path.clone().filter(|_| notice.said.saved()),
+                notice.path.clone(),
             ),
             _ => return None,
         };

@@ -267,6 +267,22 @@ impl VnilinkCore {
     /// remote ID. `vnilink:all-cameras` offers every camera, including one
     /// connected later. macOS OS consent must already have been granted.
     pub fn enable_native_camera(&self, approved_device_ids: Vec<String>) -> Result<(), FfiError> {
+        match Self::native_camera_factory(approved_device_ids) {
+            Ok(factory) => self
+                .inner
+                .set_camera_factory(Some(factory))
+                .map_err(map_error),
+            Err(error) => {
+                // A failed change must not leave the previous camera exposed.
+                self.disable_camera()?;
+                Err(error)
+            }
+        }
+    }
+
+    fn native_camera_factory(
+        approved_device_ids: Vec<String>,
+    ) -> Result<Arc<dyn vnilink::camera::HostCameraFactory>, FfiError> {
         let all = approved_device_ids.iter().any(|id| id == ALL_CAMERAS);
         if all && approved_device_ids.len() != 1 {
             return Err(map_error(vnilink::Error::InvalidSetting(
@@ -289,9 +305,7 @@ impl VnilinkCore {
             vnilink_windows::WindowsCameraFactory::new(approved_device_ids).map_err(map_error)?;
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
-            self.inner
-                .set_camera_factory(Some(Arc::new(factory)))
-                .map_err(map_error)
+            Ok(Arc::new(factory))
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {

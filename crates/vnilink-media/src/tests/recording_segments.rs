@@ -576,17 +576,34 @@ fn retention_preserves_replacement_of_an_owned_segment() {
 
 #[test]
 fn finished_recorder_status_counts_finalized_segment() {
-    recording_totals(1, false);
+    recording_totals(1, Roll::OnKeyframe);
 }
 #[test]
 fn finished_recorder_status_counts_multiple_segments() {
-    recording_totals(3, false);
+    recording_totals(3, Roll::OnKeyframe);
 }
 #[test]
 fn wall_roll_refreshes_status_before_stop_without_more_frames() {
-    recording_totals(1, true);
+    recording_totals(1, Roll::Wall);
 }
-fn recording_totals(frame_count: u64, wall: bool) {
+#[test]
+fn each_mid_gop_roll_asks_for_an_idr_and_resumes_after_it() {
+    recording_totals(3, Roll::BetweenKeyframes);
+}
+#[test]
+fn an_unanswered_idr_request_reports_partial_recording() {
+    recording_totals(1, Roll::Unanswered);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Roll {
+    OnKeyframe,
+    Wall,
+    BetweenKeyframes,
+    Unanswered,
+}
+
+fn recording_totals(frame_count: u64, roll: Roll) {
     use std::time::Duration;
     use vnilink::{
         Core, CoreConfig, CustomRelay, Grants, Listen, RelaySettings, ServiceKind, VideoCodecCaps,
@@ -634,24 +651,52 @@ fn recording_totals(frame_count: u64, wall: bool) {
         .unwrap();
     let dir = scratch("review-v11-final-status");
     let mut budget = limits();
-    if wall {
+    if roll == Roll::Wall {
         budget.max_duration_ms = 1000;
     }
     let recorder = crate::Recorder::start(&desktop, &dir.join("talk.mkv"), budget).unwrap();
     let target = host.video_targets().unwrap()[0];
+    let requested = || {
+        host.take_desktop_keyframe_request(target.id, target.generation)
+            .unwrap()
+    };
+    wait_until("the first IDR request", requested);
     for index in 0..frame_count {
+        if index > 0 && roll == Roll::BetweenKeyframes {
+            let time = index * 11_000_000;
+            host.publish_desktop_video(target.id, target.generation, p64(time - 500_000))
+                .unwrap();
+            wait_until("the next IDR request", requested);
+            for offset in 1..=4 {
+                host.publish_desktop_video(
+                    target.id,
+                    target.generation,
+                    p64(time - 500_000 + offset * 40_000),
+                )
+                .unwrap();
+            }
+        }
         host.publish_desktop_video(target.id, target.generation, idr64(index * 11_000_000))
             .unwrap();
         wait_until("the recorder to take the published frame", || {
             recorder.status().frames == index + 1
         });
     }
-    if wall {
+    if roll == Roll::Unanswered {
+        host.publish_desktop_video(target.id, target.generation, p64(11_000_000))
+            .unwrap();
+        wait_until("the unanswered IDR request", requested);
+        wait_until("a partial recording after the IDR deadline", || {
+            recorder.status().phase == crate::RecordingPhase::Failed
+        });
+    }
+    if roll == Roll::Wall {
         wait_until("the recorder to report the wall-clock roll", || {
             recorder.status().segments == 1
         });
         let state = recorder.status();
-        assert_eq!(state.phase, crate::RecordingPhase::Recording);
+        assert_eq!(state.phase, crate::RecordingPhase::Starting);
+        wait_until("the wall roll's IDR request", requested);
         assert_eq!(
             state.bytes,
             std::fs::metadata(finished(&dir)[0].clone()).unwrap().len()
@@ -675,7 +720,12 @@ fn recording_totals(frame_count: u64, wall: bool) {
     peer.shutdown();
     drop(recorder);
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(status.phase, crate::RecordingPhase::Finished);
+    if roll == Roll::Unanswered {
+        assert_eq!(status.phase, crate::RecordingPhase::Failed);
+        assert_eq!(status.failure, Some(RecordingFailure::MissingKeyframe));
+    } else {
+        assert_eq!(status.phase, crate::RecordingPhase::Finished);
+    }
     assert_eq!(status.frames, frame_count);
     assert_eq!(status.duration_ms, 0);
     assert_eq!(files.len() as u64, frame_count);

@@ -103,7 +103,13 @@ fn microphone_permission() -> bool {
     } // Native WASAPI/PulseAudio still enforce OS/server device access.
 }
 /// Native sources are classified by the platform, never by a display name.
-fn physical_sources() -> Result<Vec<AudioDevice>, vnilink::Error> {
+fn physical_sources(only: Option<AudioKind>) -> Result<Vec<AudioDevice>, vnilink::Error> {
+    // On macOS, microphones come from the audio stack while system audio
+    // uses ScreenCaptureKit. A selection must not depend on the other API.
+    #[cfg(target_os = "macos")]
+    if only == Some(AudioKind::System) {
+        return vnilink_macos::system_audio_devices();
+    }
     let available = vnilink_audio::audio_devices()
         .map_err(|_| vnilink::Error::Unsupported("native audio enumeration"))?;
     let mut sources: Vec<_> = available
@@ -114,6 +120,9 @@ fn physical_sources() -> Result<Vec<AudioDevice>, vnilink::Error> {
                 vnilink_audio::DeviceDirection::Loopback => AudioKind::System,
                 _ => return None,
             };
+            if only.is_some_and(|selected| selected != kind) {
+                return None;
+            }
             Some(AudioDevice {
                 id: d.id,
                 name: d.name,
@@ -122,7 +131,9 @@ fn physical_sources() -> Result<Vec<AudioDevice>, vnilink::Error> {
         })
         .collect();
     #[cfg(target_os = "macos")]
-    sources.extend(vnilink_macos::system_audio_devices()?);
+    if only.is_none() {
+        sources.extend(vnilink_macos::system_audio_devices()?);
+    }
     // The mutable binding supports the Mac extension without cfg-specific API.
     sources.shrink_to_fit();
     Ok(sources)
@@ -153,12 +164,15 @@ fn default_source(
         .cloned())
 }
 
-fn available_sources() -> Result<Vec<AudioDevice>, vnilink::Error> {
-    let mut sources = physical_sources()?;
+fn available_sources(only: Option<AudioKind>) -> Result<Vec<AudioDevice>, vnilink::Error> {
+    let mut sources = physical_sources(only)?;
     for (kind, alias) in [
         (AudioKind::Microphone, DEFAULT_MICROPHONE),
         (AudioKind::System, DEFAULT_SYSTEM),
     ] {
+        if only.is_some_and(|selected| selected != kind) {
+            continue;
+        }
         // One kind's unresolvable default leaves that kind without its alias;
         // the other kind and every physical source are still listed.
         let device = match default_source(kind, &sources) {
@@ -194,7 +208,7 @@ fn resolve_source(config: &AudioConfig) -> Result<AudioConfig, vnilink::Error> {
         if config.device_id != expected {
             return Err(vnilink::Error::Unauthorized);
         }
-        let device = default_source(config.kind, &physical_sources()?)?
+        let device = default_source(config.kind, &physical_sources(Some(config.kind))?)?
             .ok_or(vnilink::Error::Unsupported("default audio endpoint"))?;
         let mut resolved = config.clone();
         resolved.device_id = device.id;
@@ -251,7 +265,12 @@ impl HostAudioFactory for NativeFactory {
         self.approved.iter().any(|d| d.kind == kind)
     }
     fn devices(&self) -> Result<Vec<AudioDevice>, vnilink::Error> {
-        let available = available_sources()?;
+        let only = self
+            .approved
+            .first()
+            .map(|device| device.kind)
+            .filter(|kind| self.approved.iter().all(|device| device.kind == *kind));
+        let available = available_sources(only)?;
         Ok(self
             .approved
             .iter()
@@ -463,6 +482,39 @@ impl VnilinkCore {
         microphone_ids: Vec<String>,
         system_source_ids: Vec<String>,
     ) -> Result<(), FfiError> {
+        let factory = self.native_audio_factory(microphone_ids, system_source_ids)?;
+        self.inner.set_audio_factory(factory).map_err(map_error)
+    }
+
+    /// An unplugged selection withdraws this source while the other keeps playing.
+    pub fn set_native_audio_source(
+        &self,
+        kind: crate::FfiAudioKind,
+        ids: Vec<String>,
+    ) -> Result<(), FfiError> {
+        let selection = match kind {
+            crate::FfiAudioKind::Microphone => self.native_audio_factory(ids, Vec::new()),
+            crate::FfiAudioKind::System => self.native_audio_factory(Vec::new(), ids),
+        };
+        match selection {
+            Ok(factory) => self
+                .inner
+                .set_audio_source_factory(kind.into(), factory)
+                .map_err(map_error),
+            Err(error) => {
+                self.inner
+                    .set_audio_source_factory(kind.into(), None)
+                    .map_err(map_error)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn native_audio_factory(
+        &self,
+        microphone_ids: Vec<String>,
+        system_source_ids: Vec<String>,
+    ) -> Result<Option<Arc<dyn HostAudioFactory>>, FfiError> {
         if microphone_ids.len() + system_source_ids.len() > 32 {
             return Err(map_error(vnilink::Error::InvalidSetting(
                 "too many approved audio sources",
@@ -471,7 +523,12 @@ impl VnilinkCore {
         let explicit = microphone_ids.iter().any(|id| id != DEFAULT_MICROPHONE)
             || system_source_ids.iter().any(|id| id != DEFAULT_SYSTEM);
         let available = if explicit {
-            available_sources().map_err(map_error)?
+            let only = match (microphone_ids.is_empty(), system_source_ids.is_empty()) {
+                (true, false) => Some(AudioKind::System),
+                (false, true) => Some(AudioKind::Microphone),
+                _ => None,
+            };
+            available_sources(only).map_err(map_error)?
         } else {
             Vec::new()
         };
@@ -518,10 +575,10 @@ impl VnilinkCore {
                 coordinator: self.audio_coordinator.clone(),
             }) as Arc<dyn HostAudioFactory>)
         };
-        self.inner.set_audio_factory(factory).map_err(map_error)
+        Ok(factory)
     }
     pub fn native_audio_devices(&self) -> Result<Vec<FfiAudioDevice>, FfiError> {
-        Ok(available_sources()
+        Ok(available_sources(None)
             .map_err(map_error)?
             .into_iter()
             .map(|d| FfiAudioDevice {

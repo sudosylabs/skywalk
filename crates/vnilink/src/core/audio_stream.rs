@@ -58,19 +58,66 @@ impl Drop for RemoteAudioService {
     }
 }
 
+#[derive(Default)]
+pub(super) struct AudioFactories {
+    system: Option<Arc<dyn HostAudioFactory>>,
+    microphone: Option<Arc<dyn HostAudioFactory>>,
+}
+
+impl AudioFactories {
+    fn get(&self, kind: AudioKind) -> Option<&Arc<dyn HostAudioFactory>> {
+        match kind {
+            AudioKind::System => self.system.as_ref(),
+            AudioKind::Microphone => self.microphone.as_ref(),
+        }
+        .filter(|factory| factory.supports(kind))
+    }
+
+    pub(super) fn supports(&self, kind: AudioKind) -> bool {
+        self.get(kind).is_some()
+    }
+}
+
 impl Core {
     pub fn set_audio_factory(
         &self,
         factory: Option<Arc<dyn HostAudioFactory>>,
     ) -> Result<(), Error> {
         let _engine = self.engine();
+        self.replace_audio_factory(None, factory)
+    }
+
+    /// Replacing one approved source ends only streams that use it.
+    pub fn set_audio_source_factory(
+        &self,
+        kind: AudioKind,
+        factory: Option<Arc<dyn HostAudioFactory>>,
+    ) -> Result<(), Error> {
+        let _engine = self.engine();
+        self.replace_audio_factory(Some(kind), factory)
+    }
+
+    fn replace_audio_factory(
+        &self,
+        kind: Option<AudioKind>,
+        factory: Option<Arc<dyn HostAudioFactory>>,
+    ) -> Result<(), Error> {
         let mut state = self.alive_state()?;
-        *lock(&self.shared.audio_factory) = factory;
+        let mut factories = lock(&self.shared.audio_factories);
+        match kind {
+            Some(AudioKind::System) => factories.system = factory,
+            Some(AudioKind::Microphone) => factories.microphone = factory,
+            None => {
+                factories.system = factory.clone();
+                factories.microphone = factory;
+            }
+        }
+        drop(factories);
         for record in state.hosted_services.values_mut().filter(|r| {
             matches!(
                 r.info.kind,
                 ServiceKind::SystemAudio | ServiceKind::Microphone
-            )
+            ) && kind.is_none_or(|source| source.service() == r.info.kind)
         }) {
             if record.change(
                 record.info.generation,
@@ -305,13 +352,14 @@ pub(super) async fn list(
         response(&mut send, 6).await?;
         return Ok(());
     }
-    let factory = lock(&shared.audio_factory).clone();
-    let Some(factory) = factory.filter(|f| f.supports(kind)) else {
+    let factory = lock(&shared.audio_factories).get(kind).cloned();
+    let Some(factory) = factory else {
         response(&mut send, 1).await?;
         return Ok(());
     };
     let run = async {
-        let devices = tokio::task::spawn_blocking(move || factory.devices())
+        let listing = Arc::clone(&factory);
+        let devices = tokio::task::spawn_blocking(move || listing.devices())
             .await
             .map_err(|_| Error::Unsupported("audio enumeration"))??;
         validate_devices(&devices)?;
@@ -321,6 +369,15 @@ pub(super) async fn list(
             .service_granted(&peer, kind.service())
         {
             response(&mut send, 6).await?;
+            return Ok(());
+        }
+        // A change to this source can finish while its old device list
+        // is being read. The other kind has an independent selection.
+        if !lock(&shared.audio_factories)
+            .get(kind)
+            .is_some_and(|current| Arc::ptr_eq(current, &factory))
+        {
+            response(&mut send, 1).await?;
             return Ok(());
         }
         response(&mut send, 0).await?;
@@ -365,9 +422,9 @@ pub(super) async fn serve(
     mut parent: tokio::sync::watch::Receiver<bool>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), Error> {
-    let factory = lock(&shared.audio_factory)
-        .clone()
-        .filter(|f| f.supports(kind))
+    let factory = lock(&shared.audio_factories)
+        .get(kind)
+        .cloned()
         .ok_or(Error::Unsupported("audio backend"))?;
     let startup_parent = parent.clone();
     let startup_stop = stop.clone();

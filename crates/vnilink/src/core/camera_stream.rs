@@ -63,10 +63,8 @@ impl RemoteCameraService {
         if !*allowed {
             return Err(Error::Unauthorized);
         }
-        let tap = self.inbox.recording_tap()?;
-        drop(allowed);
-        self.keyframe.notify_one();
-        Ok(tap)
+        let keyframe = self.keyframe.clone();
+        self.inbox.recording_tap(move || keyframe.notify_one())
     }
     /// Why the stream ended, after the frames sent before the end. Reported
     /// once; `None` while it runs. When reported, this service has finished
@@ -122,7 +120,10 @@ impl Core {
         turned_off: bool,
     ) -> Result<(), Error> {
         let mut state = self.alive_state()?;
-        *lock(&self.shared.camera_factory) = factory;
+        let mut current = lock(&self.shared.camera_factory);
+        let previous = std::mem::replace(&mut *current, factory);
+        super::availability::note_backend_recovered(&self.shared, Capability::Camera);
+        drop(current);
         self.shared
             .camera_turned_off
             .store(turned_off, std::sync::atomic::Ordering::Release);
@@ -140,6 +141,8 @@ impl Core {
                 });
             }
         }
+        drop(state);
+        drop(previous);
         Ok(())
     }
     /// Lists only the host-approved devices, after checking the Camera grant.
@@ -185,7 +188,7 @@ impl Core {
     ) -> Result<RemoteCameraService, Error> {
         let _engine = self.engine();
         config.validate()?;
-        if !lock(&self.shared.video_caps).can_decode() {
+        if !lock(&self.shared.video_caps).supports_decode(crate::VideoCodec::H264) {
             return Err(Error::Unsupported("camera H.264 decoder"));
         }
         let mut lease = self.service_lease(id, generation)?;
@@ -434,24 +437,15 @@ pub(super) async fn list(
         return Ok(());
     };
     let run = async {
-        let enumerate_shared = Arc::clone(&shared);
-        let devices = tokio::task::spawn_blocking(move || {
-            let devices = factory.devices();
-            match &devices {
-                Ok(_) => super::availability::note_backend_recovered(
-                    &enumerate_shared,
-                    Capability::Camera,
-                ),
-                Err(error) => super::availability::note_backend_failure(
-                    &enumerate_shared,
-                    Capability::Camera,
-                    error.to_string(),
-                ),
-            }
-            devices
-        })
-        .await
-        .map_err(|_| Error::Unsupported("camera enumeration"))??;
+        let listing = Arc::clone(&factory);
+        let devices = tokio::task::spawn_blocking(move || listing.devices())
+            .await
+            .map_err(|_| Error::Unsupported("camera enumeration"))?;
+        if !record_camera_result(&shared, &factory, &devices) {
+            write_status_only(&mut send, 1).await?;
+            return Ok(());
+        }
+        let devices = devices?;
         validate_devices(&devices)?;
         // Recheck the grant after enumeration, before releasing device metadata.
         if !lock(&shared.state)
@@ -479,6 +473,31 @@ pub(super) async fn list(
     }
     tokio::select! { biased; _ = parent.changed() => Err(Error::NoSession), result = tokio::time::timeout(TIMEOUT, run) => result.map_err(|_| Error::Timeout)? }
 }
+
+/// Keep late opens and device lists from changing the status of a replacement
+/// camera or publishing the previous owner's selection.
+fn record_camera_result<T>(
+    shared: &Shared,
+    factory: &Arc<dyn HostCameraFactory>,
+    result: &Result<T, Error>,
+) -> bool {
+    let current = lock(&shared.camera_factory);
+    if !current
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, factory))
+    {
+        return false;
+    }
+    match result {
+        Ok(_) => super::availability::note_backend_recovered(shared, Capability::Camera),
+        Err(Error::NoSession | Error::Malformed) => {}
+        Err(error) => {
+            super::availability::note_backend_failure(shared, Capability::Camera, error.to_string())
+        }
+    }
+    true
+}
+
 async fn write_status_only(send: &mut SendStream, code: u8) -> Result<(), Error> {
     write(send, vec![1, code, 8]).await
 }
@@ -592,19 +611,8 @@ pub(super) async fn serve(
                 })();
                 // Factory-stage failures blame the backend. Cancellation and
                 // controller-caused protocol errors never publish.
-                match &outcome {
-                    Ok(_) => {
-                        super::availability::note_backend_recovered(
-                            &open_shared,
-                            Capability::Camera,
-                        );
-                    }
-                    Err(Error::NoSession | Error::Malformed) => {}
-                    Err(error) => super::availability::note_backend_failure(
-                        &open_shared,
-                        Capability::Camera,
-                        error.to_string(),
-                    ),
+                if !record_camera_result(&open_shared, &factory, &outcome) {
+                    return Err(Error::NoSession);
                 }
                 outcome
             });

@@ -108,8 +108,8 @@ impl Recorder {
             .name("vnilink-recording".into())
             .spawn(move || {
                 let mut run = || -> Result<crate::RecordingSnapshot, RecordingFailure> {
-                    let began = Instant::now();
-                    let mut segment_began = Instant::now();
+                    let mut began = Instant::now();
+                    let mut missed = false;
                     loop {
                         if tap.has_failed() {
                             return Err(RecordingFailure::SlowStorage);
@@ -117,37 +117,52 @@ impl Recorder {
                         if worker_stop.load(Ordering::Acquire) {
                             break;
                         }
+                        let previous = segments.snapshot().segments;
+                        let writing = segments.primed();
+                        if !writing && began.elapsed() >= Duration::from_secs(5) {
+                            return Err(if previous == 0 {
+                                RecordingFailure::Startup
+                            } else {
+                                RecordingFailure::MissingKeyframe
+                            });
+                        }
                         if let Some(frame) = tap.try_recv() {
                             segments.push(&frame)?;
-                            publish_snapshot(
-                                &worker_status,
-                                RecordingPhase::Recording,
-                                segments.snapshot(),
-                            );
+                            missed = !segments.primed();
+                            // A size, duration or format roll can also start
+                            // the new segment immediately on the same IDR.
+                            if segments.snapshot().segments != previous || (!writing && !missed) {
+                                began = Instant::now();
+                            }
                         } else if tap.is_closed() {
                             break;
-                        } else {
-                            let snapshot = segments.snapshot();
-                            if !segments.primed()
-                                && snapshot.segments == 0
-                                && began.elapsed() > Duration::from_secs(5)
-                            {
-                                return Err(RecordingFailure::Startup);
-                            }
-                            std::thread::sleep(Duration::from_millis(2));
-                        }
-                        if segment_began.elapsed().as_millis() >= u128::from(limits.max_duration_ms)
+                        } else if !writing
+                            || began.elapsed() < Duration::from_millis(limits.max_duration_ms)
                         {
-                            if segments.primed() {
-                                segments.roll_wall()?;
-                                publish_snapshot(
-                                    &worker_status,
-                                    RecordingPhase::Recording,
-                                    segments.snapshot(),
-                                );
-                            }
-                            segment_began = Instant::now();
+                            std::thread::sleep(Duration::from_millis(2));
+                            continue;
                         }
+                        if segments.primed()
+                            && began.elapsed() >= Duration::from_millis(limits.max_duration_ms)
+                        {
+                            segments.roll_wall()?;
+                            began = Instant::now();
+                        }
+                        if writing && !segments.primed() {
+                            tap.request_keyframe();
+                        }
+                        publish_snapshot(
+                            &worker_status,
+                            if segments.primed() {
+                                RecordingPhase::Recording
+                            } else {
+                                RecordingPhase::Starting
+                            },
+                            segments.snapshot(),
+                        );
+                    }
+                    if missed {
+                        return Err(RecordingFailure::MissingKeyframe);
                     }
                     segments.finalize()
                 };

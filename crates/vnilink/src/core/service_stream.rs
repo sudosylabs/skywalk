@@ -1145,12 +1145,10 @@ pub(super) async fn serve(
         } else if kind != 2
             && !(kind == 4 && lock(&shared.camera_factory).is_some())
             && !(matches!(kind, 5 | 6)
-                && lock(&shared.audio_factory).as_ref().is_some_and(|f| {
-                    f.supports(if kind == 5 {
-                        crate::audio::AudioKind::System
-                    } else {
-                        crate::audio::AudioKind::Microphone
-                    })
+                && lock(&shared.audio_factories).supports(if kind == 5 {
+                    crate::audio::AudioKind::System
+                } else {
+                    crate::audio::AudioKind::Microphone
                 }))
             && !(kind == 3 && lock(&shared.terminal_factory).is_some())
             && kind != 7
@@ -1218,16 +1216,13 @@ pub(super) async fn serve(
                 hosted && lock(&shared.video_caps).can_encode() && monitor_size(&shared) != (0, 0);
             let terminal = hosted && lock(&shared.terminal_factory).is_some();
             let camera = hosted && lock(&shared.camera_factory).is_some();
-            let audio = hosted;
-            let factory = lock(&shared.audio_factory).clone();
-            let system_audio = audio
-                && factory
-                    .as_ref()
-                    .is_some_and(|f| f.supports(crate::audio::AudioKind::System));
-            let microphone = audio
-                && factory
-                    .as_ref()
-                    .is_some_and(|f| f.supports(crate::audio::AudioKind::Microphone));
+            let (system_audio, microphone) = {
+                let audio = lock(&shared.audio_factories);
+                (
+                    hosted && audio.supports(crate::audio::AudioKind::System),
+                    hosted && audio.supports(crate::audio::AudioKind::Microphone),
+                )
+            };
             let system_actions = hosted && lock(&shared.system_actions).is_some();
             write(
                 &mut send,

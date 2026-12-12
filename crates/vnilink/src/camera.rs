@@ -140,6 +140,7 @@ impl CameraSource {
             self.needs_keyframe.store(false, Ordering::Release);
         }
         if matches!(self.frames.push(frame), VideoPush::KeyframeNeeded) {
+            self.needs_keyframe.store(true, Ordering::Release);
             self.request_keyframe();
         }
         Ok(())
@@ -148,7 +149,8 @@ impl CameraSource {
         self.keyframe.swap(false, Ordering::AcqRel)
     }
     pub(crate) fn request_keyframe(&self) {
-        self.needs_keyframe.store(true, Ordering::Release);
+        // A recorder changing segments still has a viewer with an intact
+        // prediction chain. Only local queue loss blocks that viewer's deltas.
         self.keyframe.store(true, Ordering::Release);
     }
     pub fn is_cancelled(&self) -> bool {
