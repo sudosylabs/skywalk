@@ -54,39 +54,13 @@ impl VnilinkCore {
         {
             self.prepare_mac_video()
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
+            #[cfg(target_os = "linux")]
             let mut caps = vnilink_linux::video_codec_caps();
-            // Codecs the GPU encodes keep the software decoder's answer.
-            let hardware = std::mem::take(&mut caps.additional);
-            caps.additional = vnilink_media::probe_software_codecs();
-            for native in hardware {
-                match caps.additional.iter_mut().find(|c| c.codec == native.codec) {
-                    Some(software) => {
-                        software.encode = true;
-                        software.hardware = true;
-                    }
-                    None => caps.additional.push(native),
-                }
-            }
-            if caps.can_encode() && (caps.max_width == 0 || caps.max_height == 0) {
-                caps.max_width = caps.max_width.max(4096);
-                caps.max_height = caps.max_height.max(4096);
-            }
-            let supported = caps.can_encode() || caps.can_decode();
-            self.inner.set_video_codecs(caps).map_err(map_error)?;
-            if supported {
-                Ok(())
-            } else {
-                Err(map_error(vnilink::Error::Unsupported(
-                    "no native video codec is available",
-                )))
-            }
-        }
-        #[cfg(windows)]
-        {
+            #[cfg(windows)]
             let mut caps = vnilink_windows::probe_video_codecs();
-            caps.additional = vnilink_media::probe_software_codecs();
+            merge_codecs(&mut caps, vnilink_media::probe_software_codecs());
             if caps.can_encode() && (caps.max_width == 0 || caps.max_height == 0) {
                 caps.max_width = caps.max_width.max(4096);
                 caps.max_height = caps.max_height.max(4096);
@@ -139,5 +113,73 @@ impl VnilinkCore {
         self.inner
             .enable_os_input_without_prompt()
             .map_err(map_error)
+    }
+}
+
+/// A hardware encoder and its software decoder are two halves of one offer.
+#[cfg(any(test, target_os = "linux", windows))]
+fn merge_codecs(caps: &mut vnilink::VideoCodecCaps, software: Vec<vnilink::CodecSupport>) {
+    for native in std::mem::replace(&mut caps.additional, software) {
+        if let Some(entry) = caps.additional.iter_mut().find(|c| c.codec == native.codec) {
+            entry.encode |= native.encode;
+            entry.decode |= native.decode;
+            entry.hardware |= native.hardware;
+        } else {
+            caps.additional.push(native);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vnilink::{CodecSupport, VideoCodec, VideoCodecCaps};
+
+    #[test]
+    fn native_and_software_probes_share_one_offer_per_codec() {
+        let hevc = CodecSupport {
+            codec: VideoCodec::H265,
+            encode: true,
+            decode: false,
+            hardware: true,
+        };
+        let av1 = CodecSupport {
+            codec: VideoCodec::Av1,
+            ..hevc
+        };
+        let vp9 = CodecSupport {
+            codec: VideoCodec::Vp9,
+            encode: false,
+            decode: true,
+            hardware: false,
+        };
+        let mut caps = VideoCodecCaps {
+            additional: vec![hevc.clone(), av1.clone()],
+            ..VideoCodecCaps::h264_full(1920, 1080, "test")
+        };
+        merge_codecs(
+            &mut caps,
+            vec![
+                CodecSupport {
+                    codec: VideoCodec::H265,
+                    ..vp9
+                },
+                vp9.clone(),
+            ],
+        );
+        caps.validate().unwrap();
+        assert_eq!(
+            caps.additional,
+            [
+                CodecSupport {
+                    decode: true,
+                    ..hevc
+                },
+                vp9,
+                av1
+            ]
+        );
+        assert!(caps.supports_decode(VideoCodec::H264));
+        assert_eq!((caps.max_width, caps.max_height), (1920, 1080));
     }
 }

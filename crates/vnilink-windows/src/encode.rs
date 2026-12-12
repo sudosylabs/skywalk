@@ -63,8 +63,6 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
 };
 #[cfg(windows)]
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-#[cfg(windows)]
 use windows::Win32::System::Variant::{VARIANT, VT_UI4};
 
 #[cfg(windows)]
@@ -151,9 +149,8 @@ enum GpuConversion {
 }
 
 #[cfg(windows)]
-// SAFETY: the transform is a COM pointer used through `&mut self` only, from the
-// thread that opened it after `CoInitializeEx(COINIT_MULTITHREADED)`. Moving
-// it between threads is safe; sharing it is refused by the borrow checker.
+// SAFETY: the transform is confined to one worker at a time through `&mut self`.
+// Its Media Foundation owner keeps the MTA alive across worker transfers.
 unsafe impl Send for WindowsEncoder {}
 
 impl WindowsEncoder {
@@ -215,11 +212,6 @@ impl WindowsEncoder {
         candidates: impl FnOnce() -> I,
         settings: &Settings,
     ) -> windows::core::Result<Self> {
-        ignored_hr!(
-            vnilink::trace::ENCODE,
-            "a thread with COM already set up keeps it",
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()
-        );
         let foundation = crate::foundation::MediaFoundation::start()?;
         let mut failure = windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
         for candidate in candidates() {
@@ -266,11 +258,6 @@ impl WindowsEncoder {
         // SAFETY: COM and Media Foundation are started here on this thread, and `foundation` is
         // stored in the encoder so the transform is dropped before Media Foundation shuts down.
         unsafe {
-            ignored_hr!(
-                vnilink::trace::ENCODE,
-                "a thread with COM already set up keeps it",
-                CoInitializeEx(None, COINIT_MULTITHREADED).ok()
-            );
             let foundation = crate::foundation::MediaFoundation::start()?;
             Self::create_transform(
                 candidate,
@@ -1094,12 +1081,6 @@ impl WindowsEncoder {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(Error::InvalidFrame("NV12 width and height must be even"));
         }
-        ignored_hr!(
-            vnilink::trace::ENCODE,
-            "a thread with COM already set up keeps it",
-            // SAFETY: `CoInitializeEx` takes only a null reserved pointer and a flag.
-            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }
-        );
         let foundation = crate::foundation::MediaFoundation::start()
             .map_err(|_| Error::Unsupported("Media Foundation"))?;
         // SAFETY: COM and Media Foundation are started on this thread; the
@@ -1215,11 +1196,6 @@ impl WindowsEncoder {
         matrix: YuvMatrix,
         device: &crate::gpu::GpuDevice,
     ) -> Option<Self> {
-        ignored_hr!(
-            vnilink::trace::ENCODE,
-            "a thread with COM already set up keeps it",
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()
-        );
         let step = |step: &'static str| {
             move |error: windows::core::Error| {
                 tracing::info!(

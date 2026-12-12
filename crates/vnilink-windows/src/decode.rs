@@ -43,9 +43,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY, MF_MT_SUBTYPE,
 };
 #[cfg(windows)]
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 #[cfg(windows)]
 use windows::Win32::System::Variant::{VARIANT, VT_UI4};
 
@@ -176,11 +174,6 @@ fn open_transform(
     // SAFETY: COM and Media Foundation are started for this thread before the transform is
     // created. `on` is a local `VARIANT` whose `VT_UI4` arm is the one written and then read.
     unsafe {
-        ignored_hr!(
-            vnilink::trace::DECODE,
-            "a thread with COM already set up keeps it",
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()
-        );
         let foundation = crate::foundation::MediaFoundation::start()?;
         let transform: IMFTransform =
             CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;

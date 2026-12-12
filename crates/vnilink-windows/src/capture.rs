@@ -37,7 +37,6 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
 use crate::plan::frame_size;
@@ -60,6 +59,8 @@ pub struct WindowsCapture {
     attested: Mutex<Option<std::time::Instant>>,
     /// What [`WindowsCapture::wait_frame`] acquired for the next poll.
     waited: Mutex<Waited>,
+    // The device and its textures must be released first.
+    _apartment: crate::foundation::Apartment,
 }
 
 /// An acquire made by a wait, handed to the poll that follows it.
@@ -85,7 +86,8 @@ impl WindowsCapture {
     /// Opens the primary display's output, on the adapter it is attached to.
     pub fn open(startup: &vnilink::BackendStartup) -> Result<Self, Error> {
         check_startup(startup)?;
-        // SAFETY: COM is started inside `open_desktop`, which runs on this thread only.
+        let apartment = crate::foundation::Apartment::acquire().map_err(map_error)?;
+        // SAFETY: the apartment lives through open and the capture it returns.
         let desktop = unsafe { Self::open_desktop(startup) }?;
         check_startup(startup)?;
         if desktop.format != DXGI_FORMAT_B8G8R8A8_UNORM {
@@ -105,6 +107,7 @@ impl WindowsCapture {
             embeds_cursor: AtomicBool::new(true),
             attested: Mutex::new(None),
             waited: Mutex::new(Waited::Nothing),
+            _apartment: apartment,
         })
     }
 
@@ -241,11 +244,6 @@ impl WindowsCapture {
     }
 
     unsafe fn open_desktop(startup: &vnilink::BackendStartup) -> Result<UnvalidatedDesktop, Error> {
-        ignored_hr!(
-            vnilink::trace::CAPTURE,
-            "a thread with COM already set up keeps it",
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()
-        );
         check_startup(startup)?;
         let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(map_error)?;
         check_startup(startup)?;
