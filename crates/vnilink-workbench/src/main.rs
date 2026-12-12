@@ -314,6 +314,9 @@ fn main() {
         if options.sample.is_none() {
             vnilink_workbench::hosting::Hosting::start(cx);
         }
+        if options.sample.is_none() {
+            vnilink_workbench::screenshots::Screenshots::start(cx);
+        }
         let pairing = cx.new(Pairing::new);
         if let Some(sample) = options.pairing {
             pairing.update(cx, |pairing, cx| pairing.show_sample(sample, cx));

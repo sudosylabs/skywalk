@@ -15,15 +15,16 @@ use std::{cell::RefCell, collections::HashMap, f32::consts::PI, rc::Rc, time::Du
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Entity,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Svg, WeakEntity, Window, actions,
+    ObjectFit, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage as _, Subscription, Svg, WeakEntity, Window, actions,
     base::{Button, LayoutDirection},
-    canvas, div, linear_color_stop, linear_gradient,
+    canvas, div, img, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _,
     px, relative, rgb,
 };
 
 use super::PanelHeader;
+use crate::screenshots::Screenshots;
 use crate::{
     computers::{Device, Devices, Presence, Screen, System, Unavailable},
     engine::Engine,
@@ -69,6 +70,7 @@ pub struct DevicesPage {
     /// Each card's focus, kept from frame to frame while its computer is paired.
     card_focus: HashMap<SharedString, FocusHandle>,
     _engine: Subscription,
+    _screenshots: Option<Subscription>,
 }
 
 impl DevicesPage {
@@ -104,6 +106,8 @@ impl DevicesPage {
             card_bounds: Rc::default(),
             card_focus: HashMap::new(),
             _engine: subscription,
+            _screenshots: Screenshots::global(cx)
+                .map(|screenshots| cx.observe(&screenshots, |_, _, cx| cx.notify())),
         }
     }
 
@@ -634,6 +638,14 @@ fn screen(device: &Device, theme: &Theme, cx: &App) -> impl IntoElement {
         device.presence,
         Presence::Connecting | Presence::Reconnecting
     ) || device.screen == Screen::Loading;
+    let shot = (device.presence == Presence::Connected)
+        .then(|| Screenshots::global(cx).and_then(|shots| shots.read(cx).shot(&device.id)))
+        .flatten();
+    if let Some(shot) = shot {
+        return frame
+            .bg(colors.hover)
+            .child(img(shot).size_full().object_fit(ObjectFit::Cover));
+    }
     let frame = match (&device.screen, device.presence) {
         (
             Screen::Picture {

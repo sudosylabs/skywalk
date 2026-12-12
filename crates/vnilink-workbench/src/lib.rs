@@ -53,6 +53,7 @@ pub mod language;
 pub mod pairing;
 pub mod permissions;
 pub mod platform;
+pub mod screenshots;
 pub mod settings;
 pub mod sign_in;
 pub mod telemetry;
