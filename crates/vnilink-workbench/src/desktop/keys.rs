@@ -13,7 +13,7 @@
 //! turns each change of that state into the keys that went down or up.
 
 use gpui_kit::Modifiers;
-use vnilink::usage;
+use vnilink_app::domain::usage;
 
 /// The usage of the key GPUI calls `key`, on a US layout.
 pub fn usage_for_key_name(key: &str) -> Option<u16> {

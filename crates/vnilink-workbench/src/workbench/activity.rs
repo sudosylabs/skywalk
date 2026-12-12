@@ -58,20 +58,20 @@ pub(super) fn notices(focus: &FocusHandle, cx: &App) -> Option<AnyElement> {
         let name = engine.name_of(&notice.endpoint_id, cx);
         let seconds = notice.remaining_ms.div_ceil(1000).to_string();
         let label = match notice.action {
-            vnilink::SystemAction::Restart => {
+            vnilink_app::domain::SystemAction::Restart => {
                 words.host_restart(name.as_ref(), &seconds)
             }
-            vnilink::SystemAction::Shutdown => {
+            vnilink_app::domain::SystemAction::Shutdown => {
                 words.host_shutdown(name.as_ref(), &seconds)
             }
-            vnilink::SystemAction::Lock => words.host_lock(name.as_ref()),
+            vnilink_app::domain::SystemAction::Lock => words.host_lock(name.as_ref()),
         };
         let cancel = match notice.action {
-            vnilink::SystemAction::Restart => words.host_cancel_restart(name.as_ref()),
-            vnilink::SystemAction::Shutdown => {
+            vnilink_app::domain::SystemAction::Restart => words.host_cancel_restart(name.as_ref()),
+            vnilink_app::domain::SystemAction::Shutdown => {
                 words.host_cancel_shutdown(name.as_ref())
             }
-            vnilink::SystemAction::Lock => words.host_cancel_lock(name.as_ref()),
+            vnilink_app::domain::SystemAction::Lock => words.host_cancel_lock(name.as_ref()),
         };
         rows.push(
             row(("host-notice", id), label)

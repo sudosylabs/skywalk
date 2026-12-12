@@ -29,12 +29,19 @@ const CHECK_EVERY: Duration = Duration::from_secs(2);
 
 type Statuses = Vec<(OsPermission, OsPermissionStatus)>;
 
+enum Registration {
+    Retry,
+    Reported,
+    InputEnabled,
+}
+
 pub struct Permissions {
     statuses: Statuses,
     /// Whether the engine has been told the statuses shown.
     reported: bool,
-    /// Whether the engine was asked to take remote input.
+    /// Whether the engine installed the input adapter.
     input_enabled: bool,
+    reporting: Option<Task<()>>,
     _watch: Option<Task<()>>,
     _engine: Option<Subscription>,
 }
@@ -66,6 +73,7 @@ impl Permissions {
             statuses: read(),
             reported: false,
             input_enabled: false,
+            reporting: None,
             _watch: Some(watch),
             _engine: Some(engine),
         }
@@ -77,6 +85,7 @@ impl Permissions {
             statuses,
             reported: true,
             input_enabled: false,
+            reporting: None,
             _watch: None,
             _engine: None,
         }
@@ -154,36 +163,61 @@ impl Permissions {
     }
 
     fn show(&mut self, statuses: Statuses, cx: &mut Context<Self>) {
-        if statuses == self.statuses {
-            return;
+        if statuses != self.statuses {
+            self.statuses = statuses;
+            self.reported = false;
+            cx.notify();
         }
-        self.statuses = statuses;
-        self.reported = false;
+        // A busy adapter can become available without any OS status change.
         self.report(cx);
-        cx.notify();
     }
 
-    /// Tells the open engine the statuses, once each changes.
+    /// Keep a single update in flight so an earlier answer cannot overwrite a
+    /// later permission change. A failed operation waits for the next check.
     fn report(&mut self, cx: &mut Context<Self>) {
-        if self.reported {
+        if self.reported || self.reporting.is_some() {
             return;
         }
         let Some(core) = Engine::global(cx).read(cx).core() else {
             return;
         };
-        self.reported = true;
-        let enable_input = !self.input_enabled && self.allows(OsPermission::Accessibility);
-        self.input_enabled |= enable_input;
+        // On Linux the screen host alone installs the input adapter from the
+        // portal grant. Registering X11 here would bypass that choice.
+        let enable_input = !cfg!(target_os = "linux")
+            && !self.input_enabled
+            && self.allows(OsPermission::Accessibility);
         let statuses = self.statuses.clone();
-        cx.background_spawn(async move {
-            if let Err(error) = core.report_os_permissions(&statuses) {
-                tracing::warn!(target: "vnilink::workbench", %error, "the engine was not told this computer's permissions");
-            }
-            if enable_input && let Err(error) = core.enable_native_input_without_prompt() {
-                tracing::warn!(target: "vnilink::workbench", %error, "remote input could not be started");
-            }
-        })
-        .detach();
+        self.reporting = Some(cx.spawn(async move |this, cx| {
+            let (statuses, registration) = cx.background_spawn(async move {
+                let registration = if let Err(error) = core.report_os_permissions(&statuses) {
+                    tracing::warn!(target: "vnilink::workbench", %error, "the engine was not told this computer's permissions");
+                    Registration::Retry
+                } else if !enable_input {
+                    Registration::Reported
+                } else if let Err(error) = core.enable_native_input_without_prompt() {
+                    tracing::warn!(target: "vnilink::workbench", %error, "remote input could not be started");
+                    Registration::Retry
+                } else {
+                    Registration::InputEnabled
+                };
+                (statuses, registration)
+            }).await;
+            this.update(cx, |permissions, cx| {
+                permissions.reporting = None;
+                if permissions.registered(&statuses, registration) {
+                    permissions.report(cx);
+                }
+            }).ok();
+        }));
+    }
+
+    /// A newer decision needs immediate reporting. A failed operation
+    /// on the current statuses waits for the next permission check.
+    fn registered(&mut self, statuses: &Statuses, registration: Registration) -> bool {
+        let changed = self.statuses != *statuses;
+        self.input_enabled |= matches!(registration, Registration::InputEnabled);
+        self.reported = !changed && !matches!(registration, Registration::Retry);
+        changed
     }
 }
 
@@ -218,7 +252,7 @@ fn settings_url(permission: OsPermission) -> Option<&'static str> {
 
 /// What the system must allow for sharing turned on by `update`: the screen to be seen,
 /// Accessibility to be controlled, the camera to be shown.
-pub fn needed_for(update: &vnilink::SharingPolicyUpdate) -> Vec<OsPermission> {
+pub fn needed_for(update: &vnilink_app::domain::SharingPolicyUpdate) -> Vec<OsPermission> {
     [
         (update.view, OsPermission::ScreenRecording),
         (update.control, OsPermission::Accessibility),
@@ -235,7 +269,7 @@ mod tests {
 
     #[test]
     fn turning_sharing_on_asks_for_what_it_needs_and_off_asks_nothing() {
-        let update = |view, control, camera| vnilink::SharingPolicyUpdate {
+        let update = |view, control, camera| vnilink_app::domain::SharingPolicyUpdate {
             view,
             control,
             camera,
@@ -250,6 +284,25 @@ mod tests {
             [OsPermission::Camera]
         );
         assert!(needed_for(&update(Some(false), Some(false), Some(false))).is_empty());
+    }
+
+    #[test]
+    fn a_busy_input_adapter_is_retried_without_a_permission_change() {
+        let allowed = vec![(OsPermission::Accessibility, OsPermissionStatus::Allowed)];
+        let mut permissions = Permissions::fixed(allowed.clone());
+        assert!(!permissions.registered(&allowed, Registration::Retry));
+        assert!(!permissions.input_enabled);
+        assert!(!permissions.reported);
+        assert!(!permissions.registered(&allowed, Registration::InputEnabled));
+        assert!(permissions.input_enabled);
+        assert!(permissions.reported);
+
+        permissions.statuses[0].1 = OsPermissionStatus::NotAllowed;
+        assert!(permissions.registered(&allowed, Registration::InputEnabled));
+        assert!(
+            !permissions.reported,
+            "a late success must not hide a revocation"
+        );
     }
 
     #[test]

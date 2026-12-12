@@ -249,6 +249,7 @@ pub struct FfiPairingPreview {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FfiControlRequest {
     pub endpoint_id: String,
+    pub tries_left: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -750,6 +751,7 @@ pub(crate) fn pairing_preview(id: u64, preview: &vnilink::PairingPreview) -> Ffi
 pub(crate) fn control_request(request: vnilink::ControlRequest) -> FfiControlRequest {
     FfiControlRequest {
         endpoint_id: request.endpoint_id,
+        tries_left: request.tries_left,
     }
 }
 

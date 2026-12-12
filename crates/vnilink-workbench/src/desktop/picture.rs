@@ -13,8 +13,8 @@
 //! came from, in the desktop coordinates the other computer gave for it.
 
 use gpui_kit::{Bounds, Pixels, Point, ScrollDelta, Size, point, px, size};
-use vnilink::{MAX_PRECISE_WHEEL, WHEEL_DETENT};
 use vnilink_app::FfiDisplay;
+use vnilink_app::domain::{MAX_PRECISE_WHEEL, WHEEL_DETENT};
 
 use crate::settings::model::PictureSize;
 

@@ -10853,7 +10853,6 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "tracing",
- "vnilink",
  "vnilink-app",
  "vnilink-log",
  "windows-registry 0.6.1",

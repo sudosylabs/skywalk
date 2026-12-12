@@ -87,6 +87,13 @@ fn pairing_handles_and_errors() {
         reader.confirm_pairing(preview.id, wrong_check.to_string()),
         Err(FfiError::PairingCheckMismatch)
     ));
+    reader
+        .confirm_pairing(preview.id, file.check.clone())
+        .unwrap();
+    assert!(matches!(
+        reader.confirm_pairing(preview.id, file.check),
+        Err(FfiError::InvalidPairingFile)
+    ));
     assert!(reader.open_pairing_file(vec![0, 1, 2]).is_err());
     assert!(matches!(
         reader.confirm_pairing(999_999, "042042".to_string()),

@@ -375,8 +375,12 @@ pub(super) fn routes(cx: &App) -> AnyElement {
         .flex_col()
         .children(connected.into_iter().enumerate().map(|(index, device)| {
             let (tone, route) = match device.route {
-                Some(vnilink::Route::Direct) => (Tone::Ok, words.settings_route_direct()),
-                Some(vnilink::Route::Relay) => (Tone::Idle, words.settings_route_relay()),
+                Some(vnilink_app::domain::Route::Direct) => {
+                    (Tone::Ok, words.settings_route_direct())
+                }
+                Some(vnilink_app::domain::Route::Relay) => {
+                    (Tone::Idle, words.settings_route_relay())
+                }
                 None => (Tone::Ok, words.settings_route_unknown()),
             };
             div()

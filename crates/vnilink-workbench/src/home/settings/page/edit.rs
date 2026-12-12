@@ -180,14 +180,16 @@ impl SettingsPage {
 
 /// Why the engine did not keep a change, as the settings page says it.
 pub(super) fn kept_refusal(
-    error: vnilink::Error,
+    error: vnilink_app::domain::Error,
     words: &crate::language::Messages,
 ) -> SharedString {
     match error {
-        vnilink::Error::Busy => words.settings_error_terminal_busy().into(),
+        vnilink_app::domain::Error::Busy => words.settings_error_terminal_busy().into(),
         // The page checks a relay's address before it is added, so the engine refuses only one
         // that is listed already under another spelling.
-        vnilink::Error::InvalidRelayUrl { .. } => words.settings_error_relay_exists().into(),
+        vnilink_app::domain::Error::InvalidRelayUrl { .. } => {
+            words.settings_error_relay_exists().into()
+        }
         _ => words.settings_error_engine_save().into(),
     }
 }

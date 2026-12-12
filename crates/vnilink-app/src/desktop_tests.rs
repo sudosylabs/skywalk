@@ -865,7 +865,7 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
     let board = Arc::new(Mutex::new(None));
     host.install_clipboard(Box::new(Pasteboard(board.clone())))
         .unwrap();
-    pair(&host, &controller, true, false);
+    pair(&host, &controller, false, false);
     let pending = controller
         .begin_connect_services(host.endpoint_id())
         .unwrap();
@@ -877,6 +877,23 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
     let desktop = controller
         .open_desktop_service(owner.id, owner.generation)
         .unwrap();
+    assert!(matches!(
+        desktop.submit_clipboard("screen only".into()),
+        Err(FfiError::ClipboardDenied)
+    ));
+    assert!(board.lock().unwrap().is_none());
+    assert!(host
+        .reading()
+        .unwrap()
+        .activity
+        .clipboard_targets
+        .is_empty());
+    host.inner
+        .change_sharing_policy(vnilink::SharingPolicyUpdate {
+            clipboard: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
     desktop.submit_clipboard("from controller".into()).unwrap();
     assert_eq!(board.lock().unwrap().as_deref(), Some("from controller"));
     let events = controller.subscribe_events().unwrap();
@@ -886,8 +903,43 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
         .into_iter()
         .find(|s| s.kind == FfiServiceKind::Desktop)
         .unwrap();
-    host.publish_desktop_clipboard(remote.id, remote.generation, "from host".into())
-        .unwrap();
+    let targets = host.reading().unwrap().activity.clipboard_targets;
+    assert_eq!(targets.len(), 1);
+    let target = &targets[0];
+    assert_eq!(target.connection_id(), remote.connection_id);
+    let services = host.inner.hosted_services().unwrap();
+    assert!(crate::ClipboardTarget::for_connection(
+        &services,
+        remote.connection_id,
+        &host.endpoint_id()
+    )
+    .is_none());
+    let mut stale_services = services.clone();
+    stale_services
+        .iter_mut()
+        .find(|s| s.id == remote.id)
+        .unwrap()
+        .generation += 1;
+    let stale = crate::ClipboardTarget::for_connection(
+        &stale_services,
+        remote.connection_id,
+        &controller.endpoint_id(),
+    )
+    .unwrap();
+    assert!(matches!(
+        host.send_clipboard_to(&stale, "stale".into()),
+        Err(FfiError::StaleSession)
+    ));
+    let mut ambiguous = services.clone();
+    ambiguous.extend(services);
+    assert!(crate::ClipboardTarget::for_connection(
+        &ambiguous,
+        remote.connection_id,
+        &controller.endpoint_id()
+    )
+    .is_none());
+    host.send_clipboard_to(target, "from host".into()).unwrap();
+    assert!(desktop.inner.has_clipboard_text());
     assert_eq!(
         desktop.clipboard_text().unwrap().as_deref(),
         Some("from host")
@@ -896,6 +948,10 @@ fn desktop_clipboard_ack_and_owner_event_cross_ffi() {
         |event| matches!(event, FfiEvent::DesktopClipboardReceived { service } if service == owner)
     ));
     host.set_desktop_sharing(true, true, false, false).unwrap();
+    assert!(matches!(
+        host.send_clipboard_to(target, "denied".into()),
+        Err(FfiError::ClipboardDenied)
+    ));
     assert!(matches!(
         desktop.submit_clipboard("denied".into()),
         Err(FfiError::ClipboardDenied)

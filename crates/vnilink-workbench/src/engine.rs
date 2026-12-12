@@ -36,17 +36,17 @@
 //! [`Engine::sample`] stands in with the design canvas's computers and never opens an
 //! installation, for reviewing the window.
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use futures::{
     SinkExt as _, StreamExt as _,
     channel::{mpsc, oneshot},
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
-use vnilink::{
-    CoreEvent, CustomRelay, DevicePresence, Quality, RelaySettings, ServicePhase, SessionPhase,
-    SessionRole, SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec,
-    power::PowerPolicy, terminal::TerminalPolicy,
+use vnilink_app::domain::{
+    CoreEvent, DevicePresence, Quality, SessionPhase, SessionRole, SharingPolicy,
+    SharingPolicyUpdate, SystemPolicy, SystemSupport, VideoCodec, power::PowerPolicy,
+    terminal::TerminalPolicy,
 };
 use vnilink_app::{
     ALL_CAMERAS, Channel, DEFAULT_MICROPHONE, DEFAULT_SYSTEM, FfiAudioKind, FfiError, VnilinkCore,
@@ -86,15 +86,8 @@ pub enum EngineEvent {
     FolderChanged { watch: u64 },
 }
 
-/// What paired computers may use here, as the engine keeps it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Access {
-    pub sharing: SharingPolicy,
-    /// The remote actions this computer allows.
-    pub remote_actions: SystemPolicy,
-    /// The remote actions this computer can carry out.
-    pub supported: SystemSupport,
-}
+pub use vnilink_app::workbench::{Access, Kept, Relay, RelayToken, Secret};
+use vnilink_app::workbench::{Activity, Reading};
 
 #[derive(Default)]
 enum AccessWrite {
@@ -109,144 +102,45 @@ enum AccessWrite {
     CleanupFailed,
 }
 
-impl Access {
-    /// The design canvas's sharing: the screen, files and the terminal, asking each time.
-    fn sample() -> Self {
-        Self {
-            sharing: SharingPolicy {
-                view: true,
-                control: true,
-                files: true,
-                terminal: true,
-                system_audio: true,
-                system_actions: true,
-                ..SharingPolicy::default()
-            },
-            remote_actions: SystemPolicy::default(),
-            supported: SystemSupport {
-                lock: true,
-                restart: true,
-                shutdown: true,
-                privacy: true,
-                input_block: false,
-            },
-        }
+/// The design canvas's sharing: the screen, files and the terminal, asking each time.
+fn sample_access() -> Access {
+    Access {
+        sharing: SharingPolicy {
+            view: true,
+            control: true,
+            files: true,
+            terminal: true,
+            system_audio: true,
+            system_actions: true,
+            ..SharingPolicy::default()
+        },
+        remote_actions: SystemPolicy::default(),
+        supported: SystemSupport {
+            lock: true,
+            restart: true,
+            shutdown: true,
+            privacy: true,
+            input_block: false,
+        },
     }
 }
 
-/// What the engine keeps of this computer's own settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Kept {
-    /// The name chosen for this computer; `None` uses the system's.
-    pub name: Option<String>,
-    /// The system's name for this computer, which paired computers are told when none was
-    /// chosen.
-    pub system_name: Option<String>,
-    pub power: PowerPolicy,
-    pub terminal: TerminalPolicy,
-    /// The relays saved for the next start; empty uses VniLink's public relays.
-    pub relays: Vec<Relay>,
-    /// Whether the relays in use differ from the saved ones until VniLink restarts.
-    pub relays_wait_for_restart: bool,
-}
-
-/// A relay saved for this computer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Relay {
-    pub url: String,
-    pub token: RelayToken,
-}
-
-/// The token a relay is reached with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RelayToken {
-    None,
-    /// The engine keeps one, and never shows it.
-    Kept,
-    /// Typed for a relay being added; given to the engine once, with it.
-    New(Secret),
-}
-
-/// A secret typed into the window, never written to the log.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    pub fn new(text: impl Into<String>) -> Self {
-        Self(text.into())
-    }
-}
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Secret(…)")
-    }
-}
-
-impl Kept {
-    fn sample(this_computer: &str) -> Self {
-        Self {
-            name: None,
-            system_name: Some(this_computer.to_owned()),
-            power: PowerPolicy {
-                incoming_system: true,
-                incoming_display: true,
-                outgoing_system: true,
-                ..PowerPolicy::default()
-            },
-            terminal: TerminalPolicy::default(),
-            relays: vec![Relay {
-                url: "https://relay.example.net".to_owned(),
-                token: RelayToken::Kept,
-            }],
-            relays_wait_for_restart: false,
-        }
-    }
-
-    /// Writes what differs from `before`. Blocks: run it off the foreground.
-    fn write(&self, core: &vnilink::Core, before: &Self) -> Result<(), vnilink::Error> {
-        if self.name != before.name {
-            core.set_computer_name(self.name.as_deref())?;
-        }
-        if self.power != before.power {
-            core.set_power_policy(self.power)?;
-        }
-        if self.terminal != before.terminal {
-            core.set_terminal_policy(self.terminal)?;
-        }
-        if self.relays != before.relays {
-            core.set_relay(self.relay_settings(core)?)?;
-        }
-        Ok(())
-    }
-
-    /// The relays to save: each saved one with the token the engine keeps, and each new one
-    /// with the token typed for it, if any.
-    fn relay_settings(&self, core: &vnilink::Core) -> Result<RelaySettings, vnilink::Error> {
-        if self.relays.is_empty() {
-            return Ok(RelaySettings::public_n0());
-        }
-        let saved = match core.relay_configuration()? {
-            RelaySettings::Custom(saved) => saved,
-            RelaySettings::Public => Vec::new(),
-        };
-        let relays = self
-            .relays
-            .iter()
-            .map(|relay| {
-                match (
-                    &relay.token,
-                    saved.iter().find(|saved| saved.url() == relay.url),
-                ) {
-                    (RelayToken::New(Secret(token)), _) => {
-                        CustomRelay::new(relay.url.clone())?.with_auth_token(token.clone())
-                    }
-                    (_, Some(saved)) => Ok(saved.clone()),
-                    (_, None) => CustomRelay::new(relay.url.clone()),
-                }
-            })
-            .collect::<Result<_, _>>()?;
-        RelaySettings::custom(relays)
+fn sample_settings(this_computer: &str) -> Kept {
+    Kept {
+        name: None,
+        system_name: Some(this_computer.to_owned()),
+        power: PowerPolicy {
+            incoming_system: true,
+            incoming_display: true,
+            outgoing_system: true,
+            ..PowerPolicy::default()
+        },
+        terminal: TerminalPolicy::default(),
+        relays: vec![Relay {
+            url: "https://relay.example.net".to_owned(),
+            token: RelayToken::Kept,
+        }],
+        relays_wait_for_restart: false,
     }
 }
 
@@ -380,22 +274,6 @@ enum Status {
     Sample,
 }
 
-/// Active host connections, admission questions and cancellable local notices.
-#[derive(Default)]
-pub(crate) struct Activity {
-    pub requests: Vec<vnilink::AdmissionRequest>,
-    pub notices: Vec<vnilink::ScheduledSystemAction>,
-    pub peers: Vec<(u64, String)>,
-    control: Option<String>,
-    waiting: HashSet<String>,
-}
-
-impl Activity {
-    fn pending(&self) -> bool {
-        self.control.is_some() || !self.notices.is_empty() || !self.requests.is_empty()
-    }
-}
-
 pub struct Engine {
     pub(crate) activity: Activity,
     pub(crate) action_failed: bool,
@@ -436,6 +314,7 @@ pub struct Engine {
     /// Changes not yet written. A reading taken meanwhile does not show what the engine keeps,
     /// which would undo a change on screen until it is written.
     writes: usize,
+    write_epoch: u64,
     _settings: Option<gpui_kit::Subscription>,
     _quit: Option<gpui_kit::Subscription>,
 }
@@ -445,19 +324,6 @@ struct GlobalEngine(Entity<Engine>);
 impl Global for GlobalEngine {}
 
 impl EventEmitter<EngineEvent> for Engine {}
-
-/// What a refresh reads from the engine.
-struct Reading {
-    devices: Vec<vnilink::DeviceInfo>,
-    hosting: bool,
-    this_computer: Option<String>,
-    /// The paired computers using a service here now.
-    activity: Activity,
-    access: Access,
-    kept: Kept,
-    /// Whether a terminal is open here, kept while its computer is away included.
-    terminal_open: bool,
-}
 
 impl Engine {
     /// Opens this computer's installation in `channel` and follows it.
@@ -509,6 +375,7 @@ impl Engine {
             settings_change: None,
             write: None,
             writes: 0,
+            write_epoch: 0,
             _settings: Some(settings),
             _quit: Some(quit),
         }
@@ -523,8 +390,8 @@ impl Engine {
             hosting: true,
             hosting_failed: false,
             in_use_by: sample.in_use_by(),
-            access: Some(Access::sample()),
-            kept: Some(Kept::sample(&sample.this_computer())),
+            access: Some(sample_access()),
+            kept: Some(sample_settings(&sample.this_computer())),
             shells: Some(Shells::sample()),
             media: Some(MediaDevices::sample()),
             listing_media: None,
@@ -542,6 +409,7 @@ impl Engine {
             settings_change: None,
             write: None,
             writes: 0,
+            write_epoch: 0,
             _settings: None,
             _quit: None,
         }
@@ -640,9 +508,7 @@ impl Engine {
             return;
         };
         update.apply(&mut requested.sharing);
-        self.save_access(requested, cx, move |core| {
-            core.change_sharing_policy(update)
-        });
+        self.save_access(requested, cx, move |core| core.change_access(update));
     }
 
     pub fn set_remote_action(
@@ -656,9 +522,7 @@ impl Engine {
         };
         set(&mut requested.remote_actions, on);
         self.save_access(requested, cx, move |core| {
-            let mut latest = core.system_policy()?;
-            set(&mut latest, on);
-            core.set_system_policy(latest)
+            core.change_remote_action(set, on)
         });
     }
 
@@ -666,7 +530,7 @@ impl Engine {
         &mut self,
         requested: Access,
         cx: &mut Context<Self>,
-        save: impl FnOnce(&vnilink::Core) -> Result<(), vnilink::Error> + Send + 'static,
+        save: impl FnOnce(&VnilinkCore) -> Result<(), vnilink_app::domain::Error> + Send + 'static,
     ) {
         if self.access_pending() || self.access == Some(requested) {
             return;
@@ -730,7 +594,7 @@ impl Engine {
         &mut self,
         change: impl FnOnce(&mut Kept),
         cx: &mut Context<Self>,
-    ) -> Task<Result<(), vnilink::Error>> {
+    ) -> Task<Result<(), vnilink_app::domain::Error>> {
         let Some(kept) = &mut self.kept else {
             return Task::ready(Ok(()));
         };
@@ -740,7 +604,7 @@ impl Engine {
             return Task::ready(Ok(()));
         }
         let after = kept.clone();
-        let written = self.write(cx, move |core| after.write(core, &before));
+        let written = self.write(cx, move |core| after.save_changes(core, &before));
         cx.background_spawn(async move { written.await.unwrap_or(Ok(())) })
     }
 
@@ -749,8 +613,8 @@ impl Engine {
     fn write(
         &mut self,
         cx: &mut Context<Self>,
-        write: impl FnOnce(&vnilink::Core) -> Result<(), vnilink::Error> + Send + 'static,
-    ) -> oneshot::Receiver<Result<(), vnilink::Error>> {
+        write: impl FnOnce(&VnilinkCore) -> Result<(), vnilink_app::domain::Error> + Send + 'static,
+    ) -> oneshot::Receiver<Result<(), vnilink_app::domain::Error>> {
         cx.notify();
         let (done, written) = oneshot::channel();
         let Status::Open(core) = &self.status else {
@@ -764,13 +628,14 @@ impl Engine {
                 before.await;
             }
             let result = cx
-                .background_spawn(async move { write(core.core()) })
+                .background_spawn(async move { write(&core) })
                 .await;
             if let Err(error) = &result {
                 tracing::warn!(target: "vnilink::workbench", %error, "a setting the engine keeps could not be changed");
             }
             this.update(cx, |engine, cx| {
                 engine.writes -= 1;
+                engine.write_epoch = engine.write_epoch.wrapping_add(1);
                 engine.refresh(cx);
             })
             .ok();
@@ -807,14 +672,14 @@ impl Engine {
             return;
         }
         self.host_action(cx, move |core| {
-            core.core().answer_admission_request(id, allow).is_ok()
+            core.answer_admission_request(id, allow).is_ok()
         });
     }
 
     pub fn show_notice(&self, id: u64, cx: &App) {
         if let Some(core) = self.core() {
             cx.background_spawn(async move {
-                core.core().system_notice_presented(id);
+                core.notice_presented(id);
             })
             .detach();
         }
@@ -849,7 +714,7 @@ impl Engine {
         }
         self.screen_grant = Some(opened.screen_grant);
         let core = Arc::new(opened.core);
-        match core.core().subscribe() {
+        match core.workbench_events() {
             Ok(subscription) => self._events = Some(self.follow(subscription, cx)),
             Err(error) => {
                 tracing::warn!(target: "vnilink::workbench", %error, "the engine's events could not be followed");
@@ -898,7 +763,11 @@ impl Engine {
 
     /// Hands each of the engine's events to [`Engine::handle`] on the foreground, until the
     /// returned task is dropped.
-    fn follow(&self, subscription: vnilink::EventSubscription, cx: &mut Context<Self>) -> Task<()> {
+    fn follow(
+        &self,
+        subscription: vnilink_app::domain::EventSubscription,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let (mut sender, mut receiver) = mpsc::channel(64);
         let thread = std::thread::Builder::new()
             .name("vnilink-workbench-events".into())
@@ -1012,19 +881,19 @@ impl Engine {
             self.read_again = true;
             return;
         }
+        let epoch = self.write_epoch;
         self.refresh = Some(cx.spawn(async move |this, cx| {
             let reading = cx
-                .background_spawn(async move { read(core.core()) })
+                .background_spawn(async move { core.reading() })
                 .await;
             this.update(cx, |engine, cx| {
                 engine.refresh.take();
                 // Do not publish a pre-write snapshot as a readback.
                 if std::mem::take(&mut engine.read_again) {
                     engine.refresh(cx);
-                    if engine.access_pending() { return; }
                 }
                 match reading {
-                Ok(reading) => engine.publish(reading, cx),
+                Ok(reading) => engine.publish_at(reading, epoch, cx),
                 Err(error) => {
                     tracing::warn!(target: "vnilink::workbench", %error, "the engine could not be read");
                     engine.activity = Activity::default();
@@ -1032,7 +901,7 @@ impl Engine {
                     engine.kept = None;
                     engine.access_write = AccessWrite::Rejected;
                     engine.devices = Devices::Unavailable(Unavailable::Failed);
-                    if matches!(error, vnilink::Error::ShutDown | vnilink::Error::StoreRecoveryRequired) {
+                    if matches!(error, vnilink_app::domain::Error::ShutDown | vnilink_app::domain::Error::StoreRecoveryRequired) {
                         engine.status = Status::Failed;
                         engine.hosting = false;
                     }
@@ -1044,7 +913,12 @@ impl Engine {
         }));
     }
 
+    #[cfg(test)]
     fn publish(&mut self, reading: Reading, cx: &mut Context<Self>) {
+        self.publish_at(reading, self.write_epoch, cx);
+    }
+
+    fn publish_at(&mut self, reading: Reading, epoch: u64, cx: &mut Context<Self>) {
         let devices: Vec<Device> = reading
             .devices
             .into_iter()
@@ -1086,7 +960,7 @@ impl Engine {
         });
         self.devices = Devices::Ready(devices);
         self.hosting = reading.hosting;
-        if self.writes == 0 {
+        if self.writes == 0 && epoch == self.write_epoch {
             if let AccessWrite::Checking { requested, failed } = self.access_write {
                 self.access_write = if requested.sharing != reading.access.sharing
                     || requested.remote_actions != reading.access.remote_actions
@@ -1209,13 +1083,13 @@ impl Asked {
             applied.hosting_failed = true;
         }
         if changed(&|before| before.codec != self.codec)
-            && let Err(error) = core.core().set_desktop_codec_default(self.codec)
+            && let Err(error) = core.prefer_codec(self.codec)
         {
             tracing::warn!(target: "vnilink::workbench", %error, "the video codec could not be set");
         }
         if let Some(quality) = self.quality
             && changed(&|before| before.quality != self.quality)
-            && let Err(error) = core.core().set_desktop_quality_defaults(quality)
+            && let Err(error) = core.prefer_quality(quality)
         {
             tracing::warn!(target: "vnilink::workbench", %error, "the stream limits could not be set");
         }
@@ -1284,62 +1158,6 @@ struct Applied {
     shell_waits: bool,
 }
 
-/// What the window shows of the engine now. Blocks: run it off the foreground.
-fn read(core: &vnilink::Core) -> Result<Reading, vnilink::Error> {
-    let snapshot = core.snapshot()?;
-    let name = core.computer_name()?;
-    let kept = Kept {
-        name: name.chosen.clone(),
-        system_name: name.system.clone(),
-        power: core.power_policy()?,
-        terminal: core.terminal_policy()?,
-        relays: match core.relay_configuration()? {
-            RelaySettings::Public => Vec::new(),
-            RelaySettings::Custom(relays) => relays
-                .iter()
-                .map(|relay| Relay {
-                    url: relay.url().to_owned(),
-                    token: if relay.has_auth_token() {
-                        RelayToken::Kept
-                    } else {
-                        RelayToken::None
-                    },
-                })
-                .collect(),
-        },
-        relays_wait_for_restart: core.relay_restart_required()?,
-    };
-    let access = Access {
-        sharing: core.sharing_policy()?,
-        remote_actions: core.system_policy()?,
-        supported: core.system_support()?.0,
-    };
-    let mut peers: Vec<_> = core
-        .hosted_services()?
-        .into_iter()
-        .filter(|service| service.phase == ServicePhase::Active)
-        .map(|service| (service.connection_id, service.peer_id))
-        .collect();
-    peers.sort();
-    peers.dedup();
-    let activity = Activity {
-        requests: core.admission_requests()?,
-        notices: core.scheduled_system_actions()?,
-        peers,
-        waiting: core.awaiting_approval()?.into_iter().collect(),
-        control: core.control_request()?.map(|request| request.endpoint_id),
-    };
-    Ok(Reading {
-        devices: snapshot.devices,
-        hosting: snapshot.hosting,
-        this_computer: name.chosen.or(name.system),
-        activity,
-        access,
-        kept,
-        terminal_open: !core.hosted_terminal_sessions()?.is_empty(),
-    })
-}
-
 /// The name of a computer that has not said its own: the start of its id.
 fn unnamed(endpoint_id: &str, cx: &App) -> SharedString {
     let short: String = endpoint_id.chars().take(8).collect();
@@ -1349,7 +1167,7 @@ fn unnamed(endpoint_id: &str, cx: &App) -> SharedString {
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
-    use vnilink::{DeviceInfo, DevicePresence, Grants, OperatingSystem};
+    use vnilink_app::domain::{DeviceInfo, DevicePresence, Grants, OperatingSystem};
 
     use super::*;
 
@@ -1411,8 +1229,8 @@ mod tests {
             hosting: true,
             this_computer: None,
             activity: Activity::default(),
-            access: Access::sample(),
-            kept: Kept::sample("Studio Mac"),
+            access: sample_access(),
+            kept: sample_settings("Studio Mac"),
             terminal_open: false,
         };
         let files = |engine: &Entity<Engine>, cx: &mut TestAppContext| {
@@ -1435,6 +1253,12 @@ mod tests {
         );
         engine.update(cx, |engine, cx| {
             engine.writes = 0;
+            engine.write_epoch = 1;
+            engine.publish_at(reading(), 0, cx);
+            assert!(
+                engine.access_pending(),
+                "a pre-write read cannot settle the change"
+            );
             engine.publish(reading(), cx);
             assert!(matches!(engine.access_write, AccessWrite::Rejected));
             engine.access_write = AccessWrite::Checking {
@@ -1464,12 +1288,12 @@ mod tests {
                     hosting: true,
                     this_computer: Some("Atelier".into()),
                     activity: Activity {
-                        waiting: HashSet::from(["c0ffee00aa".into()]),
+                        waiting: std::collections::HashSet::from(["c0ffee00aa".into()]),
                         peers: vec![(1, "d00dd00d42".into())],
                         ..Activity::default()
                     },
-                    access: Access::sample(),
-                    kept: Kept::sample("Studio Mac"),
+                    access: sample_access(),
+                    kept: sample_settings("Studio Mac"),
                     terminal_open: false,
                 },
                 cx,

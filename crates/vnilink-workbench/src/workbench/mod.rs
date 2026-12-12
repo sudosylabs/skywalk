@@ -348,16 +348,16 @@ mod tests {
                 engine
                     .activity
                     .notices
-                    .push(vnilink::ScheduledSystemAction {
+                    .push(vnilink_app::domain::ScheduledSystemAction {
                         operation_id: 1,
-                        action: vnilink::SystemAction::Restart,
+                        action: vnilink_app::domain::SystemAction::Restart,
                         endpoint_id: devices[0].id.to_string(),
                         remaining_ms: 20_000,
                     });
                 engine
                     .activity
                     .requests
-                    .push(vnilink::AdmissionRequest {
+                    .push(vnilink_app::domain::AdmissionRequest {
                         id: 2,
                         endpoint_id: devices[1].id.to_string(),
                         remaining: std::time::Duration::from_secs(30),
@@ -809,7 +809,7 @@ mod tests {
         });
         engine.update(cx, |engine, _| {
             engine.activity.requests = (1..=3)
-                .map(|id| vnilink::AdmissionRequest {
+                .map(|id| vnilink_app::domain::AdmissionRequest {
                     id,
                     endpoint_id: "studio".into(),
                     remaining: std::time::Duration::from_secs(30),

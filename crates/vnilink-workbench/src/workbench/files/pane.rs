@@ -1089,8 +1089,8 @@ impl FilesTab {
                     (Side::There, Some(route)) => words.files_items_route(
                         &status,
                         &match route {
-                            vnilink::Route::Direct => words.files_connected_directly(),
-                            vnilink::Route::Relay => words.files_through_relay(),
+                            vnilink_app::domain::Route::Direct => words.files_connected_directly(),
+                            vnilink_app::domain::Route::Relay => words.files_through_relay(),
                         },
                     ),
                     _ => status,

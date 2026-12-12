@@ -8,7 +8,7 @@
 //! How the picture is doing, in words: what is wrong with it now, and its details. The
 //! wording is the one the desktop's picture details have always used.
 
-use vnilink::VideoCodec;
+use vnilink_app::domain::VideoCodec;
 use vnilink_app::{FfiAdaptationReason, FfiCondition, FfiDesktopMediaStatus, FfiRateLimit};
 
 use crate::language::Messages;

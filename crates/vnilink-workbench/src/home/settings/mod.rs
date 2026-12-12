@@ -21,11 +21,11 @@ mod page;
 use std::{fmt::Display, rc::Rc};
 
 use gpui_kit::{App, Window};
-use vnilink::{
+use vnilink_app::OsPermission;
+use vnilink_app::domain::{
     CustomRelay, SharingPolicy, SharingPolicyUpdate, SystemPolicy, SystemSupport,
     power::PowerPolicy, terminal::MAX_TERMINAL_SESSIONS,
 };
-use vnilink_app::OsPermission;
 
 pub use self::{
     media::MediaKind,

@@ -105,6 +105,24 @@ pub use terminal::{
 };
 pub mod installation;
 mod storage;
+pub mod workbench;
+
+/// Value types used across the native application boundary.
+pub mod domain {
+    pub use vnilink::{
+        usage, AdmissionRequest, CoreEvent, CustomRelay, DeviceInfo, DevicePresence, Error,
+        EventSubscription, Grants, OperatingSystem, PairingPreview, Quality, Route,
+        ScheduledSystemAction, SessionPhase, SessionRole, SharingPolicy, SharingPolicyUpdate,
+        SystemAction, SystemPolicy, SystemSupport, VideoCodec, MAX_CLIPBOARD_TEXT,
+        MAX_PRECISE_WHEEL, PAIRING_FILE_EXTENSION, WHEEL_DETENT,
+    };
+    pub mod power {
+        pub use vnilink::power::PowerPolicy;
+    }
+    pub mod terminal {
+        pub use vnilink::terminal::{TerminalPolicy, MAX_TERMINAL_SESSIONS};
+    }
+}
 mod types;
 pub use installation::Channel;
 #[cfg(target_os = "linux")]
@@ -296,12 +314,6 @@ impl VnilinkCore {
             .map_err(map_error)?;
         self.start_file_job_driver();
         Ok(())
-    }
-
-    /// The core itself, for callers in Rust: its typed API, events and
-    /// snapshot. Its blocking methods run on background threads.
-    pub fn core(&self) -> &Arc<Core> {
-        &self.inner
     }
 
     /// Loopback core on an injected store. Relays stay disabled. Tests use this
@@ -500,12 +512,21 @@ impl VnilinkCore {
     /// The handle, not the token, crosses the FFI.
     pub fn open_pairing_file(&self, bytes: Vec<u8>) -> Result<FfiPairingPreview, FfiError> {
         let preview = self.inner.open_pairing_file(&bytes).map_err(map_error)?;
-        let id = self.next_preview.fetch_add(1, Ordering::Relaxed);
+        let id = self
+            .next_preview
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| FfiError::Busy)?;
         let record = types::pairing_preview(id, &preview);
-        self.previews
+        let mut previews = self
+            .previews
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(id, preview);
+            .unwrap_or_else(|poison| poison.into_inner());
+        if previews.len() >= 32 {
+            if let Some(oldest) = previews.keys().copied().min() {
+                previews.remove(&oldest);
+            }
+        }
+        previews.insert(id, preview);
         Ok(record)
     }
 
@@ -514,16 +535,22 @@ impl VnilinkCore {
         preview_id: u64,
         digits: String,
     ) -> Result<FfiDeviceInfo, FfiError> {
-        let preview = self
+        let mut previews = self
             .previews
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(&preview_id)
+            .unwrap_or_else(|poison| poison.into_inner());
+        let preview = previews
+            .get(&preview_id)
             .ok_or(FfiError::InvalidPairingFile)?;
-        self.inner
-            .confirm_pairing(&preview, &digits)
+        let result = self
+            .inner
+            .confirm_pairing(preview, &digits)
             .map(types::device_info)
-            .map_err(map_error)
+            .map_err(map_error);
+        if !matches!(result, Err(FfiError::PairingCheckMismatch)) {
+            previews.remove(&preview_id);
+        }
+        result
     }
 
     pub fn set_desktop_sharing(

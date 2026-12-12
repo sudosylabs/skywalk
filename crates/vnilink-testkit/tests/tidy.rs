@@ -682,3 +682,127 @@ fn every_source_file_carries_the_project_notice() -> TestResult {
     );
     Ok(())
 }
+
+/// Keep the facade boundary enforceable when adding a dependency or a view.
+/// Domain values come from the application. Views receive a platform value
+/// rather than compiling a different interaction on each target.
+fn workbench_boundaries(file: &syn::File, view: bool) -> Vec<&'static str> {
+    struct Boundaries {
+        view: bool,
+        found: Vec<&'static str>,
+    }
+    impl<'ast> Visit<'ast> for Boundaries {
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            if !test_only(&module.attrs) {
+                visit::visit_item_mod(self, module);
+            }
+        }
+
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            if matches!(&item.tree, syn::UseTree::Path(path) if path.ident == "vnilink") {
+                self.found.push("import through vnilink_app");
+            }
+            visit::visit_item_use(self, item);
+        }
+
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            if path.segments.first().is_some_and(|s| s.ident == "vnilink") {
+                self.found.push("call the application facade");
+            }
+            visit::visit_path(self, path);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if self.view && mac.path.is_ident("cfg") {
+                self.found.push("select behavior through Platform");
+            }
+            visit::visit_macro(self, mac);
+        }
+
+        fn visit_attribute(&mut self, attr: &'ast Attribute) {
+            if self.view && attr.path().is_ident("cfg") && !test_only(std::slice::from_ref(attr)) {
+                self.found
+                    .push("keep native target selection outside views");
+            }
+        }
+
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            let ignored = match stmt {
+                Stmt::Local(local) if matches!(local.pat, Pat::Wild(_)) => {
+                    local.init.as_ref().map(|init| init.expr.as_ref())
+                }
+                Stmt::Expr(expr, Some(_)) => Some(expr),
+                _ => None,
+            };
+            if let Some(expr) = ignored {
+                let operation = match expr {
+                    Expr::MethodCall(call) if call.method == "ok" => call.receiver.as_ref(),
+                    Expr::Call(call) if called(&call.func) == "drop" => {
+                        call.args.first().unwrap_or(expr)
+                    }
+                    _ => expr,
+                };
+                if matches!(
+                    called(operation).as_str(),
+                    "report_os_permissions"
+                        | "enable_native_input_without_prompt"
+                        | "change_access"
+                        | "change_remote_action"
+                ) {
+                    self.found.push("handle the effective permission result");
+                }
+            }
+            visit::visit_stmt(self, stmt);
+        }
+    }
+    let mut check = Boundaries {
+        view,
+        found: Vec::new(),
+    };
+    check.visit_file(file);
+    check.found
+}
+
+#[test]
+fn the_workbench_calls_the_application_and_views_receive_their_platform() -> TestResult {
+    let source = workspace().join("crates/vnilink-workbench/src");
+    let mut errors = Vec::new();
+    for path in rust_files(&source)? {
+        let local = path.strip_prefix(&source)?;
+        let view = ["home", "workbench", "pairing"]
+            .iter()
+            .any(|area| local.starts_with(area));
+        let file = syn::parse_file(&fs::read_to_string(&path)?)?;
+        for problem in workbench_boundaries(&file, view) {
+            errors.push(format!("{}: {problem}", relative(&path)));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn the_boundary_distinguishes_views_from_platform_adapters_and_tests() {
+    let view = parse(
+        r#"
+        use vnilink::Core;
+        fn view(core: &vnilink::Core) {
+            let _ = core.report_os_permissions(&[]);
+            if cfg!(windows) { draw(); }
+        }
+        #[cfg(test)]
+        mod tests { fn check() { if cfg!(windows) { run(); } } }
+    "#,
+    );
+    assert_eq!(workbench_boundaries(&view, true).len(), 4);
+    assert_eq!(workbench_boundaries(&view, false).len(), 3);
+    let allowed = parse(
+        r#"
+        use vnilink_app::domain::Error;
+        fn apply() {
+            if let Err(error) = app.change_access(update) { report(error); }
+        }
+    "#,
+    );
+    assert!(workbench_boundaries(&allowed, true).is_empty());
+}

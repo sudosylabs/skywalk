@@ -31,8 +31,8 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Global, PathPromptOptions, SharedString, Subscription,
     Task,
 };
-use vnilink::{Error, PairingPreview};
 use vnilink_app::VnilinkCore;
+use vnilink_app::domain::{Error, PairingPreview};
 
 use crate::engine::{Engine, EngineEvent};
 
@@ -342,8 +342,7 @@ impl Pairing {
         self.work = Some(cx.spawn(async move |this, cx| {
             let made = cx
                 .background_spawn(async move {
-                    core.core()
-                        .export_pairing_file(INVITATION_LIFETIME, true)
+                    core.invite_for_control(INVITATION_LIFETIME)
                 })
                 .await;
             this.update(cx, |pairing, cx| {
@@ -512,9 +511,7 @@ impl Pairing {
                 self.problem = None;
                 self.work = Some(cx.spawn(async move |this, cx| {
                     let approved = cx
-                        .background_spawn(
-                            async move { core.core().confirm_control_request(&digits) },
-                        )
+                        .background_spawn(async move { core.approve_control(&digits) })
                         .await;
                     this.update(cx, |pairing, cx| {
                         if pairing.flow == flow {
@@ -534,11 +531,7 @@ impl Pairing {
                     let paired = cx
                         .background_spawn({
                             let core = core.clone();
-                            async move {
-                                let device = core.core().confirm_pairing(&preview, &digits)?;
-                                core.core().begin_connect_services(&device.endpoint_id)?;
-                                Ok::<_, Error>(device.endpoint_id)
-                            }
+                            async move { core.accept_preview(&preview, &digits) }
                         })
                         .await;
                     this.update(cx, |pairing, cx| {
@@ -557,7 +550,7 @@ impl Pairing {
     fn approved(
         &mut self,
         asker: String,
-        approved: Result<vnilink::DeviceInfo, Error>,
+        approved: Result<vnilink_app::domain::DeviceInfo, Error>,
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
@@ -618,7 +611,7 @@ impl Pairing {
         }
         if let Some(core) = Engine::global(cx).read(cx).core() {
             cx.background_spawn(async move {
-                if let Err(error) = core.core().reject_control_request() {
+                if let Err(error) = core.reject_control_request() {
                     tracing::info!(target: "vnilink::workbench", %error, "a rejection was not taken");
                 }
             })
@@ -644,7 +637,7 @@ impl Pairing {
             check: None,
         };
         cx.background_spawn(async move {
-            if let Err(error) = core.core().begin_connect_services(&with) {
+            if let Err(error) = core.reach_paired_device(&with) {
                 tracing::info!(target: "vnilink::workbench", %error, "connecting again failed");
             }
         })
@@ -704,7 +697,7 @@ impl Pairing {
         };
         cx.spawn(async move |this, cx| {
             let request = cx
-                .background_spawn(async move { core.core().control_request() })
+                .background_spawn(async move { core.control_request() })
                 .await;
             let Ok(Some(request)) = request else {
                 return;
@@ -783,7 +776,7 @@ fn file_name(this_computer: &str, fallback: &str) -> String {
         })
         .collect();
     let name = name.trim();
-    format!("{name}.{}", vnilink::PAIRING_FILE_EXTENSION)
+    format!("{name}.{}", vnilink_app::domain::PAIRING_FILE_EXTENSION)
 }
 
 /// Reads and checks the invitation at `path`. Blocks: run it off the foreground.
@@ -795,7 +788,7 @@ fn read_invitation(core: &VnilinkCore, path: &Path) -> Result<PairingPreview, Pr
         return Err(Problem::FileTooLarge);
     }
     let bytes = std::fs::read(path).map_err(|_| Problem::NotAnInvitation)?;
-    core.core().open_pairing_file(&bytes).map_err(|error| match error {
+    core.preview_invitation(&bytes).map_err(|error| match error {
         Error::InvitationExpired => Problem::FileExpired,
         Error::InvitationReplayed => Problem::AlreadyUsed,
         Error::OwnInvitation => Problem::OwnInvitation,

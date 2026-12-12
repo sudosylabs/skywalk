@@ -10,7 +10,7 @@
 //! the engine's snapshot; [`Sample`] makes the design canvas's, for reviewing each state.
 
 use gpui_kit::SharedString;
-use vnilink::{DevicePresence, OperatingSystem, Route};
+use vnilink_app::domain::{DevicePresence, OperatingSystem, Route};
 
 use crate::{icons::Icon, ui::Tone};
 
