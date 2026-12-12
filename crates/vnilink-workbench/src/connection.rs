@@ -142,6 +142,8 @@ pub enum Ending {
     Lost,
     /// Its version of VniLink doesn't offer the service.
     Unsupported,
+    /// Its system didn't let VniLink start the service, such as a camera nobody allowed.
+    SystemRefused,
     /// The two computers are no longer paired.
     NotPaired,
     /// This computer's connection engine isn't open.
@@ -166,6 +168,7 @@ impl Ending {
             FfiError::NotPaired | FfiError::Unauthorized => Self::NotPaired,
             FfiError::Timeout | FfiError::Network { .. } | FfiError::NoSession => Self::Lost,
             FfiError::Unsupported { .. } | FfiError::IncompatibleVersion => Self::Unsupported,
+            FfiError::SystemRefused { .. } => Self::SystemRefused,
             FfiError::ShutDown => Self::EngineClosed,
             _ => Self::Failed,
         }
@@ -179,6 +182,7 @@ impl Ending {
             "unanswered" => Self::Unanswered,
             "lost" => Self::Lost,
             "unsupported" => Self::Unsupported,
+            "system-refused" => Self::SystemRefused,
             "not-paired" => Self::NotPaired,
             "failed" => Self::Failed,
             _ => return None,
@@ -248,6 +252,16 @@ impl Ending {
                 words.camera_unsupported_help(),
                 false,
             ),
+            (Self::SystemRefused, Service::Camera) => (
+                words.camera_system_refused_title(name),
+                words.camera_system_refused_help(name),
+                true,
+            ),
+            (Self::SystemRefused, _) => (
+                words.desktop_system_refused_title(name),
+                words.desktop_system_refused_help(name),
+                true,
+            ),
             (Self::NotPaired, _) => (
                 words.desktop_not_paired_title(name),
                 words.desktop_not_paired_help(),
@@ -308,6 +322,12 @@ mod tests {
                 title(Ending::NotShared, Service::Terminal),
                 title(Ending::Unsupported, Service::Terminal),
                 title(Ending::NotShared, Service::Camera),
+                title(
+                    Ending::from_error(&FfiError::SystemRefused {
+                        message: "the camera".into()
+                    }),
+                    Service::Camera
+                ),
             ],
             [
                 "Build box declined the Terminal request.",
@@ -315,6 +335,7 @@ mod tests {
                 "Build box doesn’t share its terminal.",
                 "Build box can’t open a terminal.",
                 "Build box doesn’t share its camera.",
+                "Build box doesn’t let VniLink use its camera.",
             ]
         );
         assert!(

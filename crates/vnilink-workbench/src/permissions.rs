@@ -124,6 +124,13 @@ impl Permissions {
             .is_none_or(|status| status == OsPermissionStatus::Allowed)
     }
 
+    /// Asks the system for `permission` if it has never been asked; otherwise does nothing.
+    pub fn ask_if_unasked(&self, permission: OsPermission) {
+        if self.status(permission) == Some(OsPermissionStatus::NotRequested) {
+            request_os_permission(permission);
+        }
+    }
+
     /// The person chose to allow `permission`: asks the system where it still asks, and
     /// otherwise opens its settings at the permission.
     pub fn ask(&mut self, permission: OsPermission, cx: &mut Context<Self>) {
@@ -209,9 +216,41 @@ fn settings_url(permission: OsPermission) -> Option<&'static str> {
     })
 }
 
+/// What the system must allow for sharing turned on by `update`: the screen to be seen,
+/// Accessibility to be controlled, the camera to be shown.
+pub fn needed_for(update: &vnilink::SharingPolicyUpdate) -> Vec<OsPermission> {
+    [
+        (update.view, OsPermission::ScreenRecording),
+        (update.control, OsPermission::Accessibility),
+        (update.camera, OsPermission::Camera),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on == Some(true))
+    .map(|(_, permission)| permission)
+    .collect()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_sharing_on_asks_for_what_it_needs_and_off_asks_nothing() {
+        let update = |view, control, camera| vnilink::SharingPolicyUpdate {
+            view,
+            control,
+            camera,
+            ..Default::default()
+        };
+        assert_eq!(
+            needed_for(&update(Some(true), Some(true), None)),
+            [OsPermission::ScreenRecording, OsPermission::Accessibility]
+        );
+        assert_eq!(
+            needed_for(&update(None, None, Some(true))),
+            [OsPermission::Camera]
+        );
+        assert!(needed_for(&update(Some(false), Some(false), Some(false))).is_empty());
+    }
 
     #[test]
     fn a_permission_the_system_does_not_ask_for_is_allowed() {

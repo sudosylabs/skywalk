@@ -768,8 +768,16 @@ impl SettingsPage {
                     )
                     .disabled(access.is_none())
                     .on_change(move |on, _, cx| {
+                        let update = set(on);
+                        // A paired computer never makes this computer's system ask; turning
+                        // the sharing on here is when it does.
+                        Permissions::global(cx).update(cx, |permissions, _| {
+                            for permission in crate::permissions::needed_for(&update) {
+                                permissions.ask_if_unasked(permission);
+                            }
+                        });
                         Engine::global(cx)
-                            .update(cx, |engine, cx| engine.change_sharing(set(on), cx));
+                            .update(cx, |engine, cx| engine.change_sharing(update, cx));
                     })
                     .into_any_element(),
                 )
