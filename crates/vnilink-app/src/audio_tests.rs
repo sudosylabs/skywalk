@@ -74,8 +74,11 @@ impl AudioProvider for Provider {
 }
 #[test]
 fn ffi_audio_callback_format_mute_owner_and_capability_contract() {
-    let host = core();
-    let controller = core();
+    use crate::composition::fixture::Installation;
+    let hosting = Installation::new(Channel::Stable);
+    let controlling = Installation::new(Channel::Dev);
+    let host = hosting.open_without_devices();
+    let controller = controlling.open_without_devices();
     host.accept_invitation(controller.create_invitation(60).unwrap())
         .unwrap();
     controller
@@ -93,6 +96,7 @@ fn ffi_audio_callback_format_mute_owner_and_capability_contract() {
         encoder: encoder.clone(),
     })))
     .unwrap();
+    crate::wait::presence_link(&controller, &host);
     let parent = controller
         .begin_connect_services(host.endpoint_id())
         .unwrap();

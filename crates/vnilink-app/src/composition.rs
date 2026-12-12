@@ -105,6 +105,21 @@ pub(super) mod fixture {
             EncryptedInstallationStore::prepare_channel_fixture(&self.root, self.channel)
         }
 
+        /// Open the real installation, leaving device registration to the
+        /// service fixture. Tests can install their own media and input
+        /// providers without prompting the person using this computer.
+        pub(crate) fn open_without_devices(&self) -> VnilinkCore {
+            let opened = self
+                .open(|_, _| {
+                    Err(FfiError::Unsupported {
+                        message: "no adapter in this fixture".into(),
+                    })
+                })
+                .unwrap();
+            crate::unattended(&opened.core);
+            opened.core
+        }
+
         pub(crate) fn open(
             &self,
             install: impl FnMut(&VnilinkCore, Adapter) -> Result<(), FfiError>,

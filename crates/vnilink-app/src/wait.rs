@@ -121,3 +121,13 @@ pub(crate) fn event<T>(
         }
     }
 }
+
+/// The production composition automatically opens a peer link. Service
+/// fixtures attach to that link once its initial connection is complete.
+pub(crate) fn presence_link(controller: &VnilinkCore, host: &VnilinkCore) {
+    wait_until("the installation's presence link to reach the host", || {
+        controller.snapshot().unwrap().devices.iter().any(|device| {
+            device.endpoint_id == host.endpoint_id() && device.presence == "connected"
+        })
+    });
+}

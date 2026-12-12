@@ -308,11 +308,7 @@ fn native_desktop_contract_covers_shortcuts_clipboard_and_bidirectional_files() 
     let host_files = FilesystemLocation::on(&host.inner, &host_dir);
     let controller_files = FilesystemLocation::on(&controller.inner, &controller_dir);
     pair_registered(&host, &controller, true, true);
-    crate::wait::wait_until("the installation's presence link to reach the host", || {
-        controller.snapshot().unwrap().devices.iter().any(|device| {
-            device.endpoint_id == host.endpoint_id() && device.presence == "connected"
-        })
-    });
+    crate::wait::presence_link(&controller, &host);
     controller
         .set_desktop_sharing(false, false, false, true)
         .unwrap();
@@ -1205,13 +1201,17 @@ fn terminal_ffi_round_trip_resize_exit_and_close() {
         ),
         "$s = $Host.UI.RawUI.WindowSize; \"$($s.Height) $($s.Width)\"; exit 9\r\n",
     );
-    let host = core();
-    let controller = core();
+    use crate::composition::fixture::Installation;
+    let hosting = Installation::new(Channel::Stable);
+    let controlling = Installation::new(Channel::Dev);
+    let host = hosting.open_without_devices();
+    let controller = controlling.open_without_devices();
     pair(&host, &controller, false, false);
     host.enable_native_terminal(shell, std::env::temp_dir().to_string_lossy().into_owned())
         .unwrap();
     host.set_service_sharing(FfiServiceKind::Terminal, true)
         .unwrap();
+    crate::wait::presence_link(&controller, &host);
     let pending = controller
         .begin_connect_services(host.endpoint_id())
         .unwrap();
@@ -1282,14 +1282,18 @@ fn native_camera_callback_and_frame_queue_cross_ffi() {
             Ok(source)
         }
     }
-    let host = core();
-    let controller = core();
+    use crate::composition::fixture::Installation;
+    let hosting = Installation::new(Channel::Stable);
+    let controlling = Installation::new(Channel::Dev);
+    let host = hosting.open_without_devices();
+    let controller = controlling.open_without_devices();
     pair(&host, &controller, false, true);
     let produced = Arc::new(Mutex::new(None));
     host.install_camera_provider(Box::new(Provider(produced.clone())))
         .unwrap();
     host.set_service_sharing(FfiServiceKind::Camera, true)
         .unwrap();
+    crate::wait::presence_link(&controller, &host);
     let connection = controller
         .begin_connect_services(host.endpoint_id())
         .unwrap();
@@ -1738,14 +1742,18 @@ fn measured_media_status_crosses_ffi_without_losing_counters_or_reason() {
 
 #[test]
 fn system_actions_cross_ffi_with_policy_refusal_and_no_side_effects() {
-    let host = core();
-    let controller = core();
+    use crate::composition::fixture::Installation;
+    let hosting = Installation::new(Channel::Stable);
+    let controlling = Installation::new(Channel::Dev);
+    let host = hosting.open_without_devices();
+    let controller = controlling.open_without_devices();
     pair(&host, &controller, false, false);
     host.set_desktop_sharing(false, false, false, false)
         .unwrap();
     host.set_service_sharing(FfiServiceKind::System, true)
         .unwrap();
     // Default policy refuses shutdown without touching any native backend.
+    crate::wait::presence_link(&controller, &host);
     let pending = controller
         .begin_connect_services(host.endpoint_id())
         .unwrap();
