@@ -65,6 +65,7 @@ pub struct RemoteDesktop {
 pub struct Input {
     pub typing: Typing,
     pub swap_modifiers: SwapModifiers,
+    /// Retained for older settings files. The desktop uses absolute display coordinates.
     pub pointer_speed: PointerSpeed,
     pub reverse_scrolling: bool,
     pub swap_mouse_buttons: bool,
@@ -331,6 +332,7 @@ choices! {
         System => settings_system;
         Light => settings_light;
         Dark => settings_dark;
+        HighContrast => settings_high_contrast;
     }
 }
 

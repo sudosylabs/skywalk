@@ -22,11 +22,8 @@ pub use self::relays::{Dismiss as DismissRelaySheet, KEY_CONTEXT as RELAY_SHEET_
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    base::slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack},
-    div,
-    prelude::FluentBuilder as _,
-    px, relative,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use vnilink_app::{OsPermission, OsPermissionStatus};
@@ -38,7 +35,7 @@ use crate::{
     home::PanelHeader,
     language::messages,
     permissions::Permissions,
-    settings::{Settings, UserSettings, model::PointerSpeed},
+    settings::{Settings, UserSettings},
     sign_in::{self, SignIn},
     theme::{Theme, inset_ring, space, text},
     ui::{
@@ -61,10 +58,6 @@ enum Control {
     None,
     List(Entity<Dropdown>),
     Field(FieldEdit),
-    Slider {
-        state: Entity<SliderState>,
-        focus: FocusHandle,
-    },
 }
 
 pub struct SettingsPage {
@@ -241,35 +234,6 @@ impl SettingsPage {
                 window,
                 cx,
             ),
-            RowKind::PointerSpeed => {
-                let slider = cx.new(|_| {
-                    SliderState::new()
-                        .min(PointerSpeed::MIN as f32)
-                        .max(PointerSpeed::MAX as f32)
-                        .step(5.)
-                });
-                let subscription =
-                    cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
-                        if let SliderEvent::Release(value) = event {
-                            let Ok(speed) = PointerSpeed::try_from(value.end().round() as u32)
-                            else {
-                                return;
-                            };
-                            this.save(
-                                section,
-                                move |settings| settings.input.pointer_speed = speed,
-                                cx,
-                            );
-                        }
-                    });
-                (
-                    Control::Slider {
-                        state: slider,
-                        focus: cx.focus_handle(),
-                    },
-                    vec![subscription],
-                )
-            }
             _ => (Control::None, Vec::new()),
         }
     }
@@ -365,12 +329,6 @@ impl SettingsPage {
                             field.set_placeholder(placeholder, window, cx);
                             field.set_disabled(kept.is_none(), cx);
                         });
-                    }
-                    (Control::Slider { state: slider, .. }, RowKind::PointerSpeed) => {
-                        let speed = settings.input.pointer_speed.get() as f32;
-                        if slider.read(cx).value().end() != speed {
-                            slider.update(cx, |slider, cx| slider.set_value(speed, window, cx));
-                        }
                     }
                     _ => {}
                 }
@@ -499,7 +457,7 @@ fn is_enabled(row: &Row, settings: &UserSettings) -> bool {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let colors = theme.colors.clone();
         let radius = theme.radius.lg;
@@ -511,9 +469,7 @@ impl Render for SettingsPage {
         let settings = store.read(cx).get().clone();
         let page = cx.entity().downgrade();
         let sections: Vec<AnyElement> = (0..self.page.sections.len())
-            .map(|section| {
-                self.render_section(section, &settings, unreadable.is_some(), &page, window, cx)
-            })
+            .map(|section| self.render_section(section, &settings, unreadable.is_some(), &page, cx))
             .collect();
         let sheet = self.relay_sheet.clone();
         let content = div()
@@ -584,7 +540,6 @@ impl SettingsPage {
         settings: &UserSettings,
         locked: bool,
         page: &WeakEntity<Self>,
-        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let colors = &Theme::get(cx).colors;
@@ -612,8 +567,7 @@ impl SettingsPage {
                     row,
                 };
                 let apart = !matches!(definition.kind, RowKind::Relays);
-                let element =
-                    self.render_row(position, definition, settings, disabled, page, window, cx);
+                let element = self.render_row(position, definition, settings, disabled, page, cx);
                 (apart, element)
             })
             .collect();
@@ -657,7 +611,6 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
         position: RowId,
@@ -665,7 +618,6 @@ impl SettingsPage {
         settings: &UserSettings,
         disabled: bool,
         page: &WeakEntity<Self>,
-        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let colors = &Theme::get(cx).colors;
@@ -749,13 +701,6 @@ impl SettingsPage {
             (RowKind::Number { .. }, Control::Field(FieldEdit { field, .. })) => {
                 Some(field.clone().into_any_element())
             }
-            (RowKind::PointerSpeed, Control::Slider { state, focus }) => Some(pointer_speed(
-                state,
-                focus,
-                focus.is_focused(window),
-                settings,
-                cx,
-            )),
             (RowKind::RecordingFolder, _) => Some(folder(section, settings, disabled, page, cx)),
             (RowKind::Sharing { get, set }, _) => {
                 let access = Engine::global(cx).read(cx).access().copied();
@@ -1051,77 +996,6 @@ fn permission_status(id: &str, permission: OsPermission, cx: &App) -> Option<Any
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pointer_speed(
-    slider: &Entity<SliderState>,
-    focus: &FocusHandle,
-    focused: bool,
-    settings: &UserSettings,
-    cx: &App,
-) -> AnyElement {
-    let theme = Theme::get(cx);
-    let colors = &theme.colors;
-    let state = slider.read(cx);
-    let (min, max) = (state.min_value(), state.max_value());
-    let shown = state.value().end();
-    let fraction = ((shown - min) / (max - min)).clamp(0., 1.);
-    let thumb = px(14.);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::S3)
-        .child(
-            Slider::new(slider)
-                .track_focus(focus)
-                .accessibility_label(messages(cx).settings_pointer_speed())
-                .flex()
-                .items_center()
-                .w(px(200.))
-                .h(px(20.))
-                .rounded(theme.radius.sm)
-                .when(focused, |slider| {
-                    slider.shadow(theme.focus_ring(colors.panel))
-                })
-                .child(
-                    SliderTrack::new(slider)
-                        .relative()
-                        .w_full()
-                        .h(px(4.))
-                        .rounded(theme.radius.sm)
-                        .bg(colors.line_strong)
-                        .child(
-                            SliderIndicator::new(slider).absolute().size_full().child(
-                                div()
-                                    .h_full()
-                                    .w(relative(fraction))
-                                    .rounded(theme.radius.sm)
-                                    .bg(colors.ink),
-                            ),
-                        )
-                        .child(
-                            SliderThumb::new(slider)
-                                .absolute()
-                                .top(px(-5.))
-                                .left(relative(fraction))
-                                .ml(-thumb / 2.)
-                                .size(thumb)
-                                .rounded_full()
-                                .bg(colors.ink)
-                                .shadow(vec![inset_ring(colors.panel, px(2.))]),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .w(px(40.))
-                .text_size(text::SMALL)
-                .text_color(colors.text_muted)
-                .child(messages(cx).settings_percent(settings.input.pointer_speed.to_string())),
-        )
-        .into_any_element()
-}
-
 fn folder(
     section: usize,
     settings: &UserSettings,
@@ -1245,6 +1119,82 @@ mod tests {
                     .expect("a sharing row with that title")
             });
             Engine::global(cx).update(cx, |engine, cx| engine.change_sharing(set(on), cx));
+        });
+    }
+
+    #[gpui::test]
+    fn mouse_settings_only_offer_changes_that_reach_the_remote_desktop(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            Settings::set_for_test(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let definition = settings::page(PageId::Keyboard).expect("a settings page");
+            SettingsPage::new(definition, "Keyboard & Mouse".into(), window, cx)
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let controls = gpui_kit::base::test_support::snapshots(window);
+            assert!(
+                !controls
+                    .iter()
+                    .any(|control| control.label() == Some("Pointer speed"))
+            );
+            assert!(controls.iter().any(|control| control.label()
+                == Some(messages(cx).settings_reverse_scrolling().as_str())));
+        });
+    }
+
+    #[gpui::test]
+    fn choosing_high_contrast_saves_it_from_appearance(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            Settings::set_for_test(cx);
+        });
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let definition = settings::page(PageId::General).expect("a settings page");
+            let appearance = definition
+                .sections
+                .into_iter()
+                .find(|section| {
+                    section
+                        .rows
+                        .iter()
+                        .any(|row| (row.title)(messages(cx)) == "Theme")
+                })
+                .expect("General includes the appearance section");
+            SettingsPage::new(
+                Page {
+                    description: None,
+                    sections: vec![appearance],
+                },
+                "Appearance".into(),
+                window,
+                cx,
+            )
+        });
+        cx.update(|_, cx| {
+            page.update(cx, |page, cx| {
+                let RowId { section, row } = field_position(page, "Theme", cx);
+                let RowKind::Choice { options, .. } = &page.page.sections[section].rows[row].kind
+                else {
+                    panic!("theme choices");
+                };
+                let choice = options
+                    .iter()
+                    .position(|(label, _)| label(messages(cx)) == "High contrast")
+                    .expect("visible high contrast option");
+                page.choose(section, row, choice, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                Settings::global(cx).read(cx).get().appearance.theme,
+                crate::settings::model::Theme::HighContrast
+            );
         });
     }
 

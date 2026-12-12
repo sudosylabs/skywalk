@@ -26,6 +26,7 @@
 
 mod grid;
 mod ime;
+mod transcript;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -63,6 +64,9 @@ actions!(
         /// Opens Find, or puts the keyboard back in it.
         Find,
         CloseFind,
+        /// Reads recent terminal output locally without sending keys to the shell.
+        ReadOutput,
+        CloseOutput,
         /// Goes up to the older match. Find starts at the newest, so it is what Enter does.
         FindPrevious,
         /// Goes down to the newer match.
@@ -89,18 +93,21 @@ pub fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseFind, Some(FIND_KEY_CONTEXT)),
         KeyBinding::new("enter", FindPrevious, Some(FIND_KEY_CONTEXT)),
         KeyBinding::new("shift-enter", FindNext, Some(FIND_KEY_CONTEXT)),
+        KeyBinding::new("escape", CloseOutput, Some(transcript::KEY_CONTEXT)),
     ];
     match platform {
         Platform::MacOs => bindings.extend([
             KeyBinding::new("cmd-c", Copy, context),
             KeyBinding::new("cmd-v", Paste, context),
             KeyBinding::new("cmd-f", Find, context),
+            KeyBinding::new("cmd-shift-r", ReadOutput, context),
         ]),
         Platform::Windows | Platform::Linux => bindings.extend([
             KeyBinding::new("ctrl-shift-c", Copy, context),
             KeyBinding::new("ctrl-shift-v", Paste, context),
             KeyBinding::new("shift-insert", Paste, context),
             KeyBinding::new("ctrl-shift-f", Find, context),
+            KeyBinding::new("ctrl-shift-r", ReadOutput, context),
             KeyBinding::new("ctrl-shift-w", CloseTab, context),
             KeyBinding::new("ctrl-w", NoAction, context),
             KeyBinding::new("ctrl-q", NoAction, context),
@@ -171,6 +178,7 @@ pub struct TerminalTab {
     session: Entity<TerminalSession>,
     focus: FocusHandle,
     find: Option<Entity<TextField>>,
+    transcript: Option<transcript::Transcript>,
     /// Where the grid was laid out, for the pointer.
     layout: Rc<Cell<Option<Layout>>>,
     /// Whether the pointer is selecting.
@@ -240,6 +248,7 @@ impl TerminalTab {
             session,
             focus: cx.focus_handle(),
             find: None,
+            transcript: None,
             layout: Rc::new(Cell::new(None)),
             selecting: false,
             wheel: 0.,
@@ -255,7 +264,7 @@ impl TerminalTab {
 
     /// Sends text or keys to the shell.
     fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        if self.sample {
+        if self.sample || self.transcript.is_some() {
             return;
         }
         self.session.update(cx, |session, cx| {
@@ -411,7 +420,8 @@ impl TerminalTab {
         cx.notify();
     }
 
-    /// The line above the screen: the computer, the shell and the size, and Find.
+    /// The shell takes ordinary Tab presses, so the reading shortcut must be
+    /// discoverable without first moving the keyboard out of the terminal.
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx);
         let colors = &theme.colors;
@@ -440,6 +450,19 @@ impl TerminalTab {
             .when_some(skipped, |header, skipped| {
                 header.child(div().text_color(colors.waiting).child(skipped))
             })
+            .child(
+                TextButton::new(
+                    "terminal-read",
+                    words.terminal_read_output(match theme.platform {
+                        Platform::MacOs => "⌘⇧R",
+                        Platform::Windows | Platform::Linux => "Ctrl+Shift+R",
+                    }),
+                    ButtonKind::Ghost,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.read_output(&ReadOutput, window, cx)),
+                ),
+            )
             .child(
                 IconButton::new("terminal-find", Icon::Search, words.terminal_find())
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(&Find, window, cx))),
@@ -649,6 +672,9 @@ impl TabItem for TerminalTab {
 
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(transcript) = &self.transcript {
+            return transcript.view(self, cx);
+        }
         let header = self.header(cx);
         let find_bar = self.find.clone().map(|find| self.find_bar(&find, cx));
         let status = self.status(cx);
@@ -681,6 +707,7 @@ impl Render for TerminalTab {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::read_output))
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.page(true, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.page(false, cx)))
             .on_key_down(cx.listener(Self::key_down))
@@ -713,6 +740,7 @@ impl Render for TerminalTab {
                     .children(ending),
             )
             .children(status)
+            .into_any_element()
     }
 }
 
@@ -814,6 +842,55 @@ mod tests {
             focused,
             (true, true),
             "Find closed, and the screen has the keyboard"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn read_output_keeps_a_stable_accessible_selection_until_escape(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(Sample::Exited, cx);
+        let chord = match Platform::CURRENT {
+            Platform::MacOs => "cmd-shift-r",
+            Platform::Windows | Platform::Linux => "ctrl-shift-r",
+        };
+        cx.simulate_keystrokes(chord);
+        let selected = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|item| item.selected() == Some(true))
+                    .and_then(|item| item.label().map(str::to_owned))
+                    .expect("one readable line is selected")
+            })
+        };
+        let last = selected(cx);
+        cx.simulate_keystrokes("home");
+        let first = selected(cx);
+        assert_ne!(first, last);
+        cx.simulate_keystrokes("down");
+        let second = selected(cx);
+        assert_ne!(first, second);
+        tab.update(cx, |tab, cx| {
+            tab.session.update(cx, |session, cx| {
+                session.screen_mut().feed(b"\r\nnew output");
+                cx.notify();
+            });
+        });
+        assert_eq!(
+            selected(cx),
+            second,
+            "output does not steal the reading position"
+        );
+        cx.simulate_keystrokes("end");
+        assert_eq!(selected(cx), last);
+        cx.simulate_keystrokes("escape");
+        assert!(tab.update_in(cx, |tab, window, _| tab.transcript.is_none()
+            && tab.focus.is_focused(window)));
+        cx.simulate_keystrokes(chord);
+        assert_eq!(
+            selected(cx),
+            "new output",
+            "the next snapshot includes new output"
         );
     }
 

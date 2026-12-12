@@ -2,6 +2,12 @@
 
 terminal-open = Open Terminal
 terminal-region = Terminal on { $name }
+terminal-read-output = Read output ({ $shortcut })
+terminal-output-title = Recent output on { $name }
+terminal-output-help = Use Up and Down to read lines, Home and End to jump, and Escape to return. Reopen this view to read new output.
+terminal-output-empty = No output yet.
+terminal-output-blank = Blank line
+terminal-output-return = Back to terminal
 terminal-connecting = Opening a shell on { $name }…
 terminal-reconnecting = Reconnecting to { $name }…
 terminal-reconnecting-help = The connection dropped. Keys stay here until it’s back.

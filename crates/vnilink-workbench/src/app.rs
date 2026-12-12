@@ -264,6 +264,16 @@ pub fn open_window(
                 true
             });
             let workbench = cx.new(|cx| Workbench::new(page, window, cx));
+            if follows_theme {
+                workbench.update(cx, |_, cx| {
+                    cx.observe_window_activation(window, |_, window, cx| {
+                        if window.is_window_active() {
+                            follow_theme_setting(window, cx);
+                        }
+                    })
+                    .detach();
+                });
+            }
             opened(&workbench, window, cx);
             workbench
         },

@@ -93,7 +93,6 @@ pub enum RowKind {
         get: Get<String>,
         parse: Parse,
     },
-    PointerSpeed,
     RecordingFolder,
     /// A setting someone else keeps, or this app cannot change yet; the help says why.
     Unavailable,
@@ -894,11 +893,6 @@ fn keyboard() -> Page {
                 Some(Messages::settings_mouse),
                 None,
                 vec![
-                    Row::other(
-                        Messages::settings_pointer_speed,
-                        None,
-                        RowKind::PointerSpeed,
-                    ),
                     Row::switch(
                         Messages::settings_reverse_scrolling,
                         None,

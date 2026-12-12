@@ -35,6 +35,10 @@ use alacritty_terminal::{
 
 /// Lines kept above the screen.
 const SCROLLBACK: usize = 10_000;
+/// A read-only view freezes recent output while the shell keeps writing. Combining
+/// characters occupy no columns, so the text in each row needs its own bound too.
+const TRANSCRIPT_ROWS: usize = 256;
+const TRANSCRIPT_CHARS_PER_ROW: usize = 2048;
 /// The most matches a find marks; past these it says there are more.
 pub const MOST_FOUND: usize = 1000;
 
@@ -267,6 +271,54 @@ impl Screen {
     /// How far up the scrollback the view is, in lines.
     pub fn scrolled(&self) -> usize {
         self.term.grid().display_offset()
+    }
+
+    /// Recent rows through the bottom of the current viewport, in reading order. Like
+    /// the drawn grid this excludes concealed text, wide-character spacers and escapes.
+    pub fn transcript(&self) -> Vec<String> {
+        let grid = self.term.grid();
+        let end = self.term.bottommost_line().0 - self.scrolled() as i32;
+        let mut lines = Vec::new();
+        // A tall viewport can have hundreds of unused rows below the prompt.
+        // Include it without scanning the entire scrollback of an empty terminal.
+        let scan = TRANSCRIPT_ROWS.max(usize::from(self.size.rows));
+        for line in (self.term.topmost_line().0..=end).rev().take(scan) {
+            let row = &grid[GridLine(line)];
+            let mut text = String::new();
+            let mut remaining = TRANSCRIPT_CHARS_PER_ROW;
+            for column in 0..self.size.columns as usize {
+                let cell = &row[Column(column)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                if remaining == 0 {
+                    break;
+                }
+                remaining -= 1;
+                if cell.flags.contains(Flags::HIDDEN) {
+                    text.push(' ');
+                    continue;
+                }
+                text.push(cell.c);
+                if let Some(extra) = cell.zerowidth() {
+                    let count = remaining.min(extra.len());
+                    text.extend(&extra[..count]);
+                    remaining -= count;
+                }
+            }
+            text.truncate(text.trim_end().len());
+            if !text.is_empty() || !lines.is_empty() {
+                lines.push(text);
+                if lines.len() == TRANSCRIPT_ROWS {
+                    break;
+                }
+            }
+        }
+        lines.reverse();
+        lines
     }
 
     /// Where the cursor is, if the shell shows it and the view shows its line.
@@ -590,6 +642,32 @@ mod tests {
 
     fn screen(rows: u16, columns: u16) -> Screen {
         Screen::new(Size { rows, columns })
+    }
+
+    #[test]
+    fn the_transcript_keeps_a_prompt_above_a_tall_empty_screen() {
+        let mut screen = screen(512, 16);
+        screen.feed(b"ready");
+        assert_eq!(screen.transcript(), ["ready"]);
+    }
+
+    #[test]
+    fn the_transcript_bounds_scrollback_and_keeps_only_visible_characters() {
+        let mut screen = screen(4, 48);
+        for _ in 0..TRANSCRIPT_ROWS + 4 {
+            screen.feed(b"earlier\r\n");
+        }
+        screen.feed("A界e\u{301} \u{1b}[8mconcealed\u{1b}[0m".as_bytes());
+        let transcript = screen.transcript();
+        assert_eq!(transcript.len(), TRANSCRIPT_ROWS);
+        assert_eq!(transcript.last().unwrap(), "A界e\u{301}");
+        assert!(transcript.iter().all(|row| !row.contains("concealed")));
+        screen.scroll_page(true);
+        assert_eq!(
+            screen.transcript().last().unwrap(),
+            "earlier",
+            "review follows the scrolled viewport"
+        );
     }
 
     #[test]

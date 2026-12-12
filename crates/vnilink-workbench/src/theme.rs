@@ -29,8 +29,7 @@ pub enum Scheme {
 }
 
 impl Scheme {
-    /// The scheme for the system appearance. High contrast is chosen explicitly until the
-    /// platform layer reports the system's forced-colours setting.
+    /// GPUI's light or dark appearance, including its vibrant variants.
     pub fn for_appearance(appearance: WindowAppearance) -> Self {
         match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,
@@ -40,9 +39,21 @@ impl Scheme {
 
     /// The scheme the Theme setting chooses, following the system's for System.
     pub fn for_setting(theme: settings::model::Theme, appearance: WindowAppearance) -> Self {
+        let system_contrast =
+            theme == settings::model::Theme::System && crate::platform::high_contrast();
+        Self::resolve(theme, appearance, system_contrast)
+    }
+
+    fn resolve(
+        theme: settings::model::Theme,
+        appearance: WindowAppearance,
+        high_contrast: bool,
+    ) -> Self {
         match theme {
             settings::model::Theme::Light => Self::Light,
             settings::model::Theme::Dark => Self::Dark,
+            settings::model::Theme::HighContrast => Self::HighContrast,
+            settings::model::Theme::System if high_contrast => Self::HighContrast,
             settings::model::Theme::System => Self::for_appearance(appearance),
         }
     }
@@ -488,6 +499,39 @@ fn transparent() -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_contrast_is_selectable_and_system_follows_the_desktop() -> Result<(), serde_json::Error>
+    {
+        use settings::model::{Theme as Choice, UserSettings};
+
+        let settings: UserSettings =
+            serde_json::from_str(r#"{"appearance":{"theme":"high-contrast"}}"#)?;
+        assert_eq!(settings.appearance.theme, Choice::HighContrast);
+        assert_eq!(
+            serde_json::to_value(&settings)?["appearance"]["theme"],
+            "high-contrast"
+        );
+        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+            assert_eq!(
+                Scheme::resolve(Choice::HighContrast, appearance, false),
+                Scheme::HighContrast
+            );
+            assert_eq!(
+                Scheme::resolve(Choice::System, appearance, true),
+                Scheme::HighContrast
+            );
+            assert_eq!(
+                Scheme::resolve(Choice::System, appearance, false),
+                Scheme::for_appearance(appearance)
+            );
+            assert_eq!(
+                Scheme::resolve(Choice::Light, appearance, true),
+                Scheme::Light
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn high_contrast_uses_only_forced_colours() {

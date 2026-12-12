@@ -105,6 +105,57 @@ fn traffic_lights() -> Point<Pixels> {
     point(px(16.), px(23.))
 }
 
+/// Whether the desktop asks apps to increase contrast. GPUI's appearance only carries
+/// the light or dark preference.
+#[cfg(target_os = "macos")]
+pub fn high_contrast() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+}
+
+#[cfg(windows)]
+pub fn high_contrast() -> bool {
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW},
+        },
+    };
+
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the aligned output structure stays live for this synchronous query.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            (&raw mut contrast).cast(),
+            0,
+        )
+    };
+    if read == 0 {
+        return false;
+    }
+    if !contrast.lpszDefaultScheme.is_null() {
+        // SAFETY: SPI_GETHIGHCONTRAST transfers the allocated scheme name to the caller.
+        unsafe { LocalFree(contrast.lpszDefaultScheme.cast()) };
+    }
+    contrast.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn high_contrast() -> bool {
+    // A GTK theme override names the requested theme before its optional variant.
+    std::env::var("GTK_THEME").is_ok_and(|theme| {
+        matches!(
+            theme.split(':').next(),
+            Some("HighContrast" | "HighContrastInverse")
+        )
+    })
+}
+
 /// Whether macOS's Reduce Transparency is on.
 #[cfg(target_os = "macos")]
 fn reduces_transparency() -> bool {

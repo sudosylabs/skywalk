@@ -15,9 +15,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Render, Role, ScrollEvent,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowControlArea,
     base::{Button, Tab, Tabs},
     canvas, div, fill, point,
     prelude::FluentBuilder as _,
@@ -36,21 +37,72 @@ pub struct Titlebar {
     tabs: Entity<TabService>,
     /// The tab list's area, the window's first part.
     focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// GPUI's tabs own the roving keyboard focus. A non-tab-stop parent lets the strip
+    /// follow that focus even before the person activates a different tab.
+    positions: Vec<FocusHandle>,
+    last_focused: Option<usize>,
+    last_width: Pixels,
+    reveal_selected: bool,
     _tabs_changed: Subscription,
 }
 
 impl Titlebar {
     pub fn new(tabs: Entity<TabService>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
+        let subscription = cx.subscribe(&tabs, |this, _, _: &TabsChanged, cx| {
+            this.reveal_selected = true;
+            cx.notify();
+        });
         Self {
             tabs,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            positions: Vec::new(),
+            last_focused: None,
+            last_width: px(0.),
+            reveal_selected: true,
             _tabs_changed: subscription,
         }
     }
 
     pub fn part(&self) -> Part {
         Part::Within(self.focus.clone())
+    }
+
+    fn follow_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.tabs.read(cx).tabs().len();
+        self.positions
+            .resize_with(count, || cx.focus_handle().tab_stop(false));
+        // GPUI resolves the new tab before layout and delivers focus callbacks
+        // afterwards. Reveal it in the frame that draws its focus ring.
+        let focused = self
+            .positions
+            .iter()
+            .position(|handle| handle.contains_focused(window, cx));
+        let width = window.viewport_size().width;
+        if self.reveal_selected || self.last_width != width || self.last_focused != focused {
+            let service = self.tabs.read(cx);
+            let selected = service
+                .tabs()
+                .iter()
+                .position(|tab| service.is_active(tab.id()));
+            if let Some(position) = focused.or(selected) {
+                self.scroll.scroll_to_item(position);
+            }
+            self.last_width = width;
+            self.last_focused = focused;
+            self.reveal_selected = false;
+        }
+    }
+
+    fn scroll_tabs(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        if delta.x == px(0.) && self.scroll.max_offset().x > px(0.) {
+            self.scroll
+                .set_offset(point(self.scroll.offset().x + delta.y, px(0.)));
+            cx.notify();
+            cx.stop_propagation();
+        }
     }
 
     fn tab_strip(&self, cut: &Cut, cx: &mut Context<Self>) -> impl IntoElement {
@@ -69,6 +121,7 @@ impl Titlebar {
                 let permanent = tab.permanent(cx);
                 let label = tab.label(cx);
                 let icon = tab.icon(cx);
+                let accessible = tab_name(&label, icon, cx);
                 let presence = tab.presence(cx);
                 let surface = tab.surface(cx).color(&theme);
                 let foreground = match selected || high_contrast {
@@ -103,7 +156,7 @@ impl Titlebar {
                                 Button::new(("close", id.as_u64()))
                                     .accessibility_label(SharedString::from(
                                         crate::language::messages(cx)
-                                            .tabs_close_title(label.as_ref()),
+                                            .tabs_close_title(accessible.as_ref()),
                                     ))
                                     .tab_stop(false)
                                     .flex()
@@ -127,9 +180,9 @@ impl Titlebar {
                                     .child(Icon::Close.render(px(11.), foreground)),
                             )
                     });
-                Tab::new(("tab", id.as_u64()))
+                let tab = Tab::new(("tab", id.as_u64()))
                     .selected(selected)
-                    .accessibility_label(label.clone())
+                    .accessibility_label(accessible)
                     .set_position(index + 1, count)
                     .group(group.clone())
                     .relative()
@@ -165,7 +218,12 @@ impl Titlebar {
                     .on_click(move |_, window, cx| {
                         tabs.update(cx, |tabs, cx| tabs.select(id, window, cx));
                     })
-                    .child(row)
+                    .child(row);
+                div()
+                    .track_focus(&self.positions[index])
+                    .flex_none()
+                    .h(size::TAB)
+                    .child(tab)
                     .into_any_element()
             })
             .collect();
@@ -178,7 +236,9 @@ impl Titlebar {
             .min_w_0()
             // The joined tab's curves reach past its sides, into the gap beside it.
             .px(SHOULDER)
-            .overflow_hidden()
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(Self::scroll_tabs))
             // A press on a tab selects it; it must not also start dragging the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(items)
@@ -269,6 +329,7 @@ impl Titlebar {
 
 impl Render for Titlebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_tabs(window, cx);
         let theme = Theme::get(cx).clone();
         let platform = theme.platform;
         let cut = Cut::default();
@@ -336,6 +397,20 @@ impl Render for Titlebar {
             })
             .font_weight(FontWeight::NORMAL)
     }
+}
+
+/// A computer can have several tabs with the same visible name. Name the service
+/// represented by its icon for assistive technology and the close button.
+fn tab_name(label: &SharedString, icon: Icon, cx: &App) -> SharedString {
+    let words = crate::language::messages(cx);
+    let service = match icon {
+        Icon::RemoteDesktop => words.settings_page_remote_desktop(),
+        Icon::Files => words.settings_files(),
+        Icon::Camera => words.settings_camera(),
+        Icon::Terminal => words.settings_terminal(),
+        _ => return label.clone(),
+    };
+    words.tabs_service(label.as_ref(), service.as_str()).into()
 }
 
 /// How far the active tab's curves reach past its sides.
