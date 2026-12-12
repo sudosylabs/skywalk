@@ -182,8 +182,8 @@ impl HostDesktop for WaylandInput {
 /// Capture and input share the same consent and are revoked together.
 /// Someone may allow the screen without remote interaction: the grant is
 /// then view-only, and its session still ends the capture when revoked.
-/// With a [`ScreenGrant`], the portal keeps the consent until it is revoked
-/// in the system's settings: only the first start asks.
+/// A [`ScreenGrant`] lets the portal return a single-use token for the
+/// next start. It may decline to provide one.
 pub struct WaylandCapture {
     capture: PortalCapture,
     input: WaylandInput,
@@ -333,13 +333,13 @@ async fn open_grant(
     let proxy = RemoteDesktop::with_connection(bus.clone())
         .await
         .map_err(|_| Error::Unsupported("the RemoteDesktop portal"))?;
+    let token = grant.map(ScreenGrant::take_token).transpose()?.flatten();
     let session = proxy
         .create_session(Default::default())
         .await
         .map_err(|_| {
             Error::CaptureRejected("the RemoteDesktop portal could not create a session")
         })?;
-    let token = grant.and_then(ScreenGrant::token);
     // Once a session exists, cancellation must explicitly close it, including
     // while the compositor's permission request is waiting for the user.
     let work = async {
@@ -386,28 +386,6 @@ async fn open_grant(
         let control = response
             .devices()
             .contains(DeviceType::Keyboard | DeviceType::Pointer);
-        // Each start answers with the token for the next; the one offered
-        // is spent. A grant that cannot be kept asks again next time.
-        if let (Some(grant), Some(token)) = (grant, response.restore_token()) {
-            if let Err(error) = grant.keep(token) {
-                tracing::warn!(
-                    target: vnilink::trace::CAPTURE,
-                    failure = vnilink::trace::Failure::failure_name(&error),
-                    reason = vnilink::trace::Failure::failure_reason(&error),
-                    "the screen sharing grant was not kept: the next session asks again"
-                );
-            }
-        }
-        tracing::info!(
-            target: vnilink::trace::CAPTURE,
-            offered_token = token.is_some(),
-            kept = response.restore_token().is_some(),
-            control = response
-                .devices()
-                .contains(DeviceType::Keyboard | DeviceType::Pointer),
-            cursor_metadata,
-            "the RemoteDesktop portal granted a session"
-        );
         let streams = response.streams();
         let stream = streams
             .first()
@@ -426,6 +404,29 @@ async fn open_grant(
         let fd = cast
             .open_pipe_wire_remote(&session, Default::default())
             .await?;
+        let kept = match (grant, response.restore_token()) {
+            (Some(grant), Some(token)) => match grant.keep(token) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(
+                        target: vnilink::trace::CAPTURE,
+                        failure = vnilink::trace::Failure::failure_name(&error),
+                        reason = vnilink::trace::Failure::failure_reason(&error),
+                        "the screen sharing grant was not kept"
+                    );
+                    false
+                }
+            },
+            _ => false,
+        };
+        tracing::info!(
+            target: vnilink::trace::CAPTURE,
+            offered_token = token.is_some(),
+            kept,
+            control,
+            cursor_metadata,
+            "the RemoteDesktop portal granted a session"
+        );
         Ok::<_, ashpd::Error>((fd, node, logical, cursor_metadata, control))
     };
     let result = tokio::select! {

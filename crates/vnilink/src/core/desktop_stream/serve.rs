@@ -141,7 +141,10 @@ pub(in crate::core) async fn serve(
                 >= MAX_DESKTOP_OWNERS_PER_CONNECTION
         {
             Err(4)
-        } else if !decode || !lock(&shared.video_caps).can_encode() {
+        } else if !decode
+            || !lock(&shared.video_caps).can_encode()
+            || !os_allows(&shared, crate::Capability::DesktopView)
+        {
             Err(1)
         } else {
             let monitor = monitor_size(&shared);
@@ -200,7 +203,9 @@ pub(in crate::core) async fn serve(
                 let stop = tokio::sync::watch::channel(false).0;
                 let receiver = stop.subscribe();
                 // Opening requests control once; a busy host admits a viewer.
-                if !state.trust.granted(&peer, crate::session::Grant::Control) {
+                if !control_ready(&shared)
+                    || !state.trust.granted(&peer, crate::session::Grant::Control)
+                {
                     desktop
                         .control_state
                         .send_replace((DesktopControlState::Viewing, 0));
@@ -228,6 +233,9 @@ pub(in crate::core) async fn serve(
                 shared
                     .events
                     .publish(CoreEvent::HostedServiceChanged { service: info });
+                shared
+                    .desktop_streams
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 Ok((desktop, receiver))
             } else {
                 Err(1)
@@ -241,9 +249,6 @@ pub(in crate::core) async fn serve(
             return Ok(());
         }
     };
-    shared
-        .desktop_streams
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let _streams = StreamCount(&shared.desktop_streams);
     let _guard = HostedDesktopGuard {
         shared: shared.clone(),

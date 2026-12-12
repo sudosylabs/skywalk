@@ -10,7 +10,6 @@
 // trace: records every ignored failure
 use crate::viewer::{CursorImage, CursorUpdate};
 use crate::{FfiError, VnilinkCore};
-use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
@@ -18,52 +17,6 @@ use std::sync::{
 use std::time::Duration;
 use vnilink::{Core, EncodedFrame};
 use vnilink_media::{EncodeParams, RawFrame, VideoDecoder, VideoEncoder};
-
-/// Live Mac hosts per Core. Each host streams its own display through the
-/// shared session and topology; only the first host owns shared setup
-/// (capture descriptor) and only the last stop tears shared state down, so
-/// a sibling display keeps streaming untouched.
-static HOSTS: std::sync::OnceLock<Mutex<HashMap<usize, usize>>> = std::sync::OnceLock::new();
-
-fn host_key(core: &Arc<Core>) -> usize {
-    Arc::as_ptr(core) as usize
-}
-
-fn hosts() -> std::sync::MutexGuard<'static, HashMap<usize, usize>> {
-    HOSTS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Registers a host that reached its worker. True when no sibling is live.
-fn register_host(key: usize) -> bool {
-    let mut hosts = hosts();
-    let count = hosts.entry(key).or_insert(0);
-    *count += 1;
-    *count == 1
-}
-
-/// Unregisters a stopped host. True when the last host left and the caller
-/// owns shared teardown. Absent keys are teardown-safe.
-fn unregister_host(key: usize) -> bool {
-    let mut hosts = hosts();
-    decrement_locked(&mut hosts, key)
-}
-
-fn decrement_locked(hosts: &mut HashMap<usize, usize>, key: usize) -> bool {
-    let last = match hosts.get_mut(&key) {
-        Some(count) => {
-            *count = count.saturating_sub(1);
-            *count == 0
-        }
-        None => true,
-    };
-    if last {
-        hosts.remove(&key);
-    }
-    last
-}
 
 /// Probe real encode/decode with synthetic pixels; no screen permission needed.
 /// Both Baseline and High round-trip, so every registered bit means a
@@ -158,29 +111,12 @@ impl VnilinkCore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn mac_video_probe_uses_synthetic_pixels() {
         let caps = super::probe_caps().unwrap();
         assert!(caps.can_encode() && caps.can_decode());
         assert!(caps.encode_high);
         assert_eq!(caps.device, "videotoolbox");
-    }
-
-    #[test]
-    fn host_registry_tracks_first_and_last_per_core() {
-        // Keys are unique to this test: the registry is process-global and
-        // shared with every other test.
-        let left = 0xA11CEusize;
-        let right = 0xB00Bu16 as usize;
-        assert!(register_host(left));
-        assert!(!register_host(left));
-        assert!(register_host(right));
-        assert!(!unregister_host(left));
-        assert!(unregister_host(left));
-        assert!(unregister_host(left));
-        assert!(unregister_host(right));
     }
 }
 
@@ -279,35 +215,11 @@ impl MacHost {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut hosts = hosts();
-        if !decrement_locked(&mut hosts, host_key(&self.core)) {
-            // A sibling display keeps hosting: stop only this worker.
-            let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
-            drop(hosts);
-            if let Some(worker) = worker {
-                if worker.join().is_err() {
-                    tracing::warn!(target: vnilink::trace::CAPTURE, "a capture worker panicked");
-                }
-            }
-            return;
-        }
-        // Last capture retires encoding capability, never the neutral peer
-        // or its unrelated services. Explicit stop sharing owns peer teardown.
-        // Tear capture state down while holding the registry, so
-        // a concurrent start observes either this host (shared setup
-        // skipped) or a fully torn-down core (clean setup), never a
-        // half-torn one.
         if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             if worker.join().is_err() {
                 tracing::warn!(target: vnilink::trace::CAPTURE, "a capture worker panicked");
             }
         }
-        vnilink::ignored!(
-            vnilink::trace::ENCODE,
-            "a shut-down engine needs no codecs",
-            self.core
-                .set_video_codecs(vnilink::VideoCodecCaps::decode_only("videotoolbox"))
-        );
     }
 }
 impl Drop for MacHost {
@@ -361,55 +273,35 @@ impl VnilinkCore {
                         message: "This display cannot be captured".into(),
                     }
                 })?;
-                let key = host_key(&worker_core);
-                let first = register_host(key);
-                let setup = (|| {
-                    if first {
-                        // Only the first live host owns the shared capture
-                        // descriptor; a sibling streams its own display
-                        // through the shared topology instead of failing
-                        // here while viewers are connected.
-                        match worker_core.set_capture(Box::new(MacCaptureDescriptor {
-                            width,
-                            height,
-                            cursor: cursor_supported,
-                        })) {
-                            Ok(()) | Err(vnilink::Error::Busy) => {
-                                // A live Desktop/legacy consumer pins the shared
-                                // descriptor. Keep it; this source still owns its
-                                // independent capture and publishes live topology.
-                            }
-                            Err(error) => return Err(crate::error::map_error(error)),
-                        }
-                    }
-                    worker_core
-                        .set_video_codecs(probe_all_codecs()?)
-                        .map_err(crate::error::map_error)?;
-                    publish_mac_topology(
-                        &worker_core,
-                        display_id,
-                        width,
-                        height,
-                        pixel_width,
-                        pixel_height,
-                    )?;
-                    Ok::<_, FfiError>(())
-                })();
-                if setup.is_err() {
-                    unregister_host(key);
-                }
-                setup?;
+                worker_core
+                    .set_video_codecs(probe_all_codecs()?)
+                    .map_err(crate::error::map_error)?;
+                publish_mac_topology(
+                    &worker_core,
+                    display_id,
+                    width,
+                    height,
+                    pixel_width,
+                    pixel_height,
+                )?;
                 if worker_stop.load(Ordering::Acquire) {
-                    // The caller already gave up (or stopped): release the
-                    // registration instead of stranding a phantom sibling.
-                    unregister_host(key);
                     return Err(FfiError::Unsupported {
                         message: "Screen sharing did not start in time".into(),
                     });
                 }
-                Ok::<_, FfiError>(plan)
+                let registration = worker_core
+                    .register_capture(
+                        Box::new(MacCaptureDescriptor {
+                            width,
+                            height,
+                            cursor: cursor_supported,
+                        }),
+                        vnilink::CaptureSharing::Displays,
+                    )
+                    .map_err(crate::error::map_error)?;
+                Ok::<_, FfiError>((plan, registration))
             })();
-            let plan = match opened {
+            let (plan, _registration) = match opened {
                 Ok(plan) => {
                     if ready_tx.send(Ok(())).is_err() {
                         return;
@@ -549,9 +441,6 @@ impl VnilinkCore {
                     backoff.reset();
                 }
             }
-            // Shared teardown (session, encode caps) belongs to the last
-            // MacHost::stop, never to one worker's exit: a sibling display
-            // keeps streaming while this worker is gone.
         });
         match ready_rx.recv_timeout(Duration::from_secs(15)) {
             Ok(Ok(())) => Ok(MacHost {
@@ -694,21 +583,24 @@ mod viewer_tests {
             .find(|s| s.phase == SessionPhase::Active)
             .unwrap();
         let replacement = || {
-            assert!(register_host(host_key(&host.inner)));
-            MacHost {
-                started: Arc::new(AtomicBool::new(true)),
-                core: host.inner.clone(),
-                display_id: 1,
-                capture_size: (1920, 1080),
-                logical_size: (1920, 1080),
-                stop: Arc::new(AtomicBool::new(false)),
-                error: Arc::new(Mutex::new(None)),
-                worker: Mutex::new(None),
-                cursor: Mutex::new(HostCursorState::default()),
-            }
+            host.inner
+                .register_capture(
+                    Box::new(MacCaptureDescriptor {
+                        width: 1920,
+                        height: 1080,
+                        cursor: false,
+                    }),
+                    vnilink::CaptureSharing::Displays,
+                )
+                .unwrap()
         };
         let capture = replacement();
-        capture.stop();
+        let other_display = replacement();
+        assert!(Arc::ptr_eq(&capture, &other_display));
+        drop(capture);
+        assert!(host.inner.capabilities().desktop_capture);
+        drop(other_display);
+        assert!(!host.inner.capabilities().desktop_capture);
         let phase = host
             .inner
             .hosted_sessions()
@@ -734,7 +626,7 @@ mod viewer_tests {
             SessionPhase::Active
         );
         assert!(!kept.is_cancelled());
-        reopened.stop();
+        drop(reopened);
         host.stop_hosted_session().unwrap();
         // Stopping is brief: the session may already be gone.
         let phase = host

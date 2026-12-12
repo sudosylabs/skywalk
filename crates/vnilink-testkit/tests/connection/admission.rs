@@ -293,14 +293,25 @@ fn the_desktop_adapter_cannot_change_during_a_session() -> TestResult {
     let _trace = traced();
     let host = Engine::start("host");
     let controller = Engine::start("controller");
-    InputLog::install(&host, MONITOR)?;
-    assert_eq!(
-        host.core.capabilities().monitors,
-        1,
-        "a desktop with a monitor is one monitor"
-    );
+    InputLog::install_input_only(&host, MONITOR)?;
     host.pair_for_control(&controller)?;
     let connection = controller.connect_services(&host)?;
+    assert!(!host.core.capabilities().desktop_capture);
+    assert!(
+        !controller
+            .core
+            .remote_service_support(connection.id, connection.generation)?
+            .desktop
+    );
+    assert!(matches!(
+        controller.open_desktop(&connection),
+        Err(Error::Unsupported(_))
+    ));
+    let producer = host.core.register_capture(
+        Box::new(MonitorCapture::new(MONITOR)),
+        vnilink::CaptureSharing::Exclusive,
+    )?;
+    assert_eq!(host.core.capabilities().monitors, 1);
     let desktop = controller.open_desktop(&connection)?;
     let info = desktop.desktop_info()?;
     assert_eq!(
@@ -311,6 +322,18 @@ fn the_desktop_adapter_cannot_change_during_a_session() -> TestResult {
     assert!(
         matches!(InputLog::install(&host, (0, 0)), Err(Error::Busy)),
         "the desktop does not change while a Desktop uses it"
+    );
+    drop(producer);
+    wait_for(
+        "the retired capture to close the desktop",
+        DEFAULT_WAIT,
+        || desktop.is_cancelled().then_some(()),
+    );
+    assert!(
+        !controller
+            .core
+            .remote_service_support(connection.id, connection.generation)?
+            .desktop
     );
     desktop.close();
     host.wait_released(Some(vnilink::ServiceKind::Desktop));

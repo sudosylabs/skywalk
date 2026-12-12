@@ -56,7 +56,7 @@ pub use camera::{
     FfiCameraEnd, ALL_CAMERAS,
 };
 mod clipboard;
-pub use clipboard::ClipboardWriter;
+pub use clipboard::{ClipboardStatus, ClipboardTarget, ClipboardWriter};
 mod error;
 mod events;
 mod files;

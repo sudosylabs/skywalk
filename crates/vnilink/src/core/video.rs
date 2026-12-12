@@ -16,6 +16,76 @@ use crate::error::Error;
 use crate::protocol::Quality;
 use crate::video::HostCapture;
 
+/// Whether sibling display workers on this engine share one admission descriptor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSharing {
+    Exclusive,
+    Displays,
+}
+
+pub(super) struct Capture {
+    descriptor: Box<dyn HostCapture>,
+    pub(super) input_active: bool,
+    owner: Option<(CaptureSharing, Weak<CaptureRegistration>)>,
+}
+
+impl std::ops::Deref for Capture {
+    type Target = dyn HostCapture;
+    fn deref(&self) -> &Self::Target {
+        self.descriptor.as_ref()
+    }
+}
+
+/// A native producer holds this for its worker lifetime. A failed start, a
+/// stopped worker and an unwinding worker all withdraw the last display.
+pub struct CaptureRegistration {
+    shared: Weak<Shared>,
+}
+
+impl CaptureRegistration {
+    /// A portal session can release input while its screen waits for another
+    /// viewer. Revoking the lease and disabling acquisition happen together.
+    pub fn set_input_active(&self, active: bool) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let mut state = lock(&shared.state);
+        let mut capture = lock(&shared.capture);
+        let Some(current) = capture.as_mut() else {
+            return;
+        };
+        if current.input_active != active {
+            current.input_active = active;
+            drop(capture);
+            if !active {
+                desktop_stream::withdraw_backend(&shared, &mut state, None);
+            }
+        }
+    }
+}
+
+impl Drop for CaptureRegistration {
+    fn drop(&mut self) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let mut state = lock(&shared.state);
+        let mut capture = lock(&shared.capture);
+        if capture
+            .as_ref()
+            .and_then(|capture| capture.owner.as_ref())
+            .is_none_or(|(_, owner)| !std::ptr::eq(owner.as_ptr(), self))
+        {
+            return;
+        }
+        let retired = capture.take();
+        drop(capture);
+        desktop_stream::withdraw_backend(&shared, &mut state, Some(crate::StreamFailure::Capture));
+        drop(state);
+        drop(retired);
+    }
+}
+
 /// One consumer of the shared physical capture: an active hosted Desktop
 /// service. Each target owns its encoder, quality and queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,21 +175,53 @@ impl Core {
     pub fn set_capture(&self, capture: Box<dyn HostCapture>) -> Result<(), Error> {
         let _engine = self.engine();
         let _state = self.alive_state()?;
-        if self
-            .shared
-            .desktop_streams
-            .load(std::sync::atomic::Ordering::Acquire)
-            != 0
+        let _gate = self.capture_slot()?;
+        *lock(&self.shared.capture) = Some(Capture {
+            descriptor: capture,
+            input_active: true,
+            owner: None,
+        });
+        Ok(())
+    }
+
+    /// Installs a native producer until its last worker leaves. Unlike
+    /// `set_capture`, the descriptor cannot outlive the producer.
+    pub fn register_capture(
+        &self,
+        capture: Box<dyn HostCapture>,
+        sharing: CaptureSharing,
+    ) -> Result<Arc<CaptureRegistration>, Error> {
+        let _engine = self.engine();
+        let _state = self.alive_state()?;
+        if sharing == CaptureSharing::Displays {
+            let current = lock(&self.shared.capture);
+            if let Some((CaptureSharing::Displays, owner)) =
+                current.as_ref().and_then(|c| c.owner.as_ref())
+            {
+                return owner.upgrade().ok_or(Error::Busy);
+            }
+        }
+        let _gate = self.capture_slot()?;
+        let owner = Arc::new(CaptureRegistration {
+            shared: Arc::downgrade(&self.shared),
+        });
+        *lock(&self.shared.capture) = Some(Capture {
+            descriptor: capture,
+            input_active: true,
+            owner: Some((sharing, Arc::downgrade(&owner))),
+        });
+        Ok(owner)
+    }
+
+    fn capture_slot(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Error> {
+        if self.shared.desktop_streams.load(Ordering::Acquire) != 0
+            || lock(&self.shared.capture)
+                .as_ref()
+                .is_some_and(|capture| capture.owner.is_some())
         {
             return Err(Error::Busy);
         }
-        let _gate = self
-            .shared
-            .desktop_gate
-            .try_lock()
-            .map_err(|_| Error::Busy)?;
-        *lock(&self.shared.capture) = Some(capture);
-        Ok(())
+        self.shared.desktop_gate.try_lock().map_err(|_| Error::Busy)
     }
 
     /// Registers the platform's probe-validated video codec abilities.

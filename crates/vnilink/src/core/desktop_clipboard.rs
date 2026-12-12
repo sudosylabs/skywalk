@@ -138,6 +138,13 @@ impl RemoteDesktopService {
         let desktop = self.active_desktop()?;
         desktop.clipboard.submit(desktop.info.service.id, text)
     }
+    /// Polling for a pending copy need not clone a potentially large string.
+    pub fn has_clipboard_text(&self) -> bool {
+        self.active_desktop().is_ok_and(|desktop| {
+            !desktop.clipboard.closed.load(Ordering::Acquire)
+                && lock(&desktop.clipboard.latest).is_some()
+        })
+    }
     /// Latest host text for this Desktop; never reads the local OS clipboard.
     pub fn clipboard_text(&self) -> Result<Option<String>, Error> {
         let desktop = self.active_desktop()?;

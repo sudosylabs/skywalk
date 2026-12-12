@@ -247,7 +247,7 @@ impl FakePortal {
             .lock()
             .unwrap()
             .last()
-            .is_some_and(|(mode, _)| *mode == 2)
+            .is_some_and(|(mode, offered)| *mode == 2 && offered.as_deref() != Some("last-token"))
         {
             result.insert("restore_token", Value::from("next-token"));
         }
@@ -619,6 +619,30 @@ fn real_portal_notify_transport_preserves_all_events() {
             );
             assert_eq!(kept.token().as_deref(), Some("next-token"));
             restored.session.close().await.unwrap();
+            // The portal is free to stop granting persistence. Its previous
+            // token must not survive as evidence that another restore is safe.
+            kept.keep("last-token").unwrap();
+            let kept = kept.restore_only();
+            let temporary = open_grant(
+                &vnilink::BackendStartup::new(Duration::from_secs(5)),
+                Some(&kept),
+            )
+            .await
+            .unwrap();
+            temporary.session.close().await.unwrap();
+            assert!(kept.token().is_none());
+            let dialogs = offers.lock().unwrap().len();
+            assert!(open_grant(
+                &vnilink::BackendStartup::new(Duration::from_secs(5)),
+                Some(&kept),
+            )
+            .await
+            .is_err());
+            assert_eq!(
+                offers.lock().unwrap().len(),
+                dialogs,
+                "no new dialog without a token"
+            );
             let _ = std::fs::remove_dir_all(&directory);
             let closed_before = closed.load(Ordering::Relaxed);
             // Permission response is intentionally never emitted. Cancellation

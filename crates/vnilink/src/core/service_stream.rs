@@ -1214,8 +1214,10 @@ pub(super) async fn serve(
         }
         Ok(None) => {
             let hosted = lock(&shared.state).incoming.contains_key(&connection_id);
-            let desktop =
-                hosted && lock(&shared.video_caps).can_encode() && monitor_size(&shared) != (0, 0);
+            let desktop = hosted
+                && os_allows(&shared, crate::Capability::DesktopView)
+                && lock(&shared.video_caps).can_encode()
+                && monitor_size(&shared) != (0, 0);
             let terminal = hosted && lock(&shared.terminal_factory).is_some();
             let camera = hosted && lock(&shared.camera_factory).is_some();
             let (system_audio, microphone) = {

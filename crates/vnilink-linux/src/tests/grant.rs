@@ -92,3 +92,16 @@ fn the_shared_screen_is_remembered_beside_the_token() {
     std::fs::write(scratch.0.join("screen-grant.screen"), "1920 1080 2 0").unwrap();
     assert_eq!(grant.screen(), None);
 }
+
+#[test]
+fn restoration_requires_a_new_token_after_every_attempt() {
+    let scratch = Scratch::new("single-use");
+    let grant = ScreenGrant::at(scratch.0.join("screen-grant")).restore_only();
+    assert!(grant.take_token().is_err(), "a path alone grants nothing");
+    grant.keep("first").unwrap();
+    assert_eq!(grant.take_token().unwrap().as_deref(), Some("first"));
+    assert!(grant.take_token().is_err(), "no replacement token arrived");
+    grant.keep("second").unwrap();
+    grant.forget().unwrap();
+    assert!(grant.take_token().is_err(), "a revoked grant stays retired");
+}

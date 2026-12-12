@@ -226,14 +226,17 @@ fn codecs_and_input_do_not_claim_capture_or_clipboard() -> TestResult {
     let host = Engine::start("host");
     let core = &host.core;
     core.set_video_codecs(VideoCodecCaps::h264_full(64, 64, "test"))?;
-    InputLog::install(&host, (64, 64))?;
+    InputLog::install_input_only(&host, (64, 64))?;
     assert!(
         !core
             .capability_availability(None, Capability::DesktopView)?
             .available,
         "codecs and input do not make view available"
     );
-    core.set_capture(Box::new(MonitorCapture::new((1, 1))))?;
+    let producer = core.register_capture(
+        Box::new(MonitorCapture::new((1, 1))),
+        vnilink::CaptureSharing::Exclusive,
+    )?;
     assert!(
         core.capability_availability(None, Capability::DesktopView)?
             .available,
@@ -253,6 +256,26 @@ fn codecs_and_input_do_not_claim_capture_or_clipboard() -> TestResult {
             .available,
         "a clipboard makes the clipboard available"
     );
+    producer.set_input_active(false);
+    assert!(!core.capabilities().keyboard);
+    assert_eq!(
+        core.capability_availability(None, Capability::DesktopControl)?
+            .remote_status(),
+        RemoteStatus::Unavailable
+    );
+    producer.set_input_active(true);
+    assert!(
+        core.capability_availability(None, Capability::DesktopControl)?
+            .available
+    );
+    core.report_os_permission(Capability::DesktopView, true)?;
+    for capability in [Capability::DesktopControl, Capability::Clipboard] {
+        assert_eq!(
+            core.capability_availability(None, capability)?
+                .remote_status(),
+            RemoteStatus::NeedsPermission
+        );
+    }
     Ok(())
 }
 

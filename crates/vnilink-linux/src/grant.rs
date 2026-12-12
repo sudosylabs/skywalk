@@ -29,6 +29,7 @@ use vnilink_media::Error;
 /// Where one restore token is kept.
 pub struct ScreenGrant {
     path: PathBuf,
+    restore_only: bool,
 }
 
 /// What a kept grant shares, learned when it was last opened, so a host can
@@ -46,7 +47,44 @@ pub struct GrantedScreen {
 
 impl ScreenGrant {
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            restore_only: false,
+        }
+    }
+
+    /// Reopening for a viewer requires a kept token. A missing file must
+    /// never silently turn that attempt into a new request for consent.
+    pub fn restore_only(mut self) -> Self {
+        self.restore_only = true;
+        self
+    }
+
+    /// The portal spends a token on one attempt. A later start can rely
+    /// only on a fresh token the portal returned and we actually kept.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn take_token(&self) -> Result<Option<String>, Error> {
+        let token = self.token();
+        if token.is_some() {
+            self.forget()?;
+        } else if self.restore_only {
+            return Err(Error::CaptureRejected(
+                "the previous screen sharing grant is unavailable",
+            ));
+        }
+        Ok(token)
+    }
+
+    /// Retire the restore token after a local revocation. A remembered
+    /// screen without its token cannot reopen a portal session.
+    pub fn forget(&self) -> Result<(), Error> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Error::InvalidSetting(
+                "the previous screen sharing grant could not be retired",
+            )),
+        }
     }
 
     /// The token from the last start, if any. A missing, unreadable or
@@ -54,13 +92,13 @@ impl ScreenGrant {
     pub fn token(&self) -> Option<String> {
         let text = std::fs::read_to_string(&self.path).ok()?;
         let token = text.trim();
-        (!token.is_empty()).then(|| token.to_owned())
+        (!token.is_empty() && !token.contains(['\n', '\r'])).then(|| token.to_owned())
     }
 
     /// Keeps the token the portal answered a start with, replacing the last
     /// whole: readers see the old token or the new one, never part of one.
     pub fn keep(&self, token: &str) -> Result<(), Error> {
-        if token.is_empty() || token.contains('\n') {
+        if token.trim().is_empty() || token.contains(['\n', '\r']) {
             return Err(Error::InvalidSetting(
                 "the portal's restore token is malformed",
             ));

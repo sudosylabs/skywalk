@@ -19,7 +19,7 @@ use vnilink::{
     export_json, DesktopControlState, EncoderImplementation, EncoderInput, ServiceKind,
     StreamFailure,
 };
-use vnilink_testkit::desktop::{keyframe, MonitorCapture};
+use vnilink_testkit::desktop::{keyframe, InputLog, MonitorCapture};
 use vnilink_testkit::{traced, wait_for, Engine, Pair, TestResult, DEFAULT_WAIT};
 
 /// A live services connection and its Files service are listed on the
@@ -75,8 +75,7 @@ fn live_snapshot_reports_pipeline_path_and_lease() -> TestResult {
     let _trace = traced();
     let pair = Pair::for_desktop();
     let (host, controller) = (&pair.host, &pair.controller);
-    host.core
-        .set_capture(Box::new(MonitorCapture::new((1, 1))))?;
+    InputLog::install(host, (1, 1))?;
     let connection = pair.connect_services();
     let desktop = controller.open_desktop(&connection)?;
     wait_for("the viewer to control", DEFAULT_WAIT, || {

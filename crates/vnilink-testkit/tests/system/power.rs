@@ -696,6 +696,49 @@ fn lock_after_control_fires_on_close_yield_and_reports_failure() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn view_only_pictures_never_arm_lock_after_control() -> TestResult {
+    let _trace = traced();
+    let host = LockHost::start()?;
+    let core = &host.host().core;
+    core.report_os_permission(vnilink::Capability::DesktopControl, true)?;
+    let desktop = host.open(&host.pair.controller)?;
+    let video = desktop.subscribe_video()?;
+    let owner = host
+        .host()
+        .serving(ServiceKind::Desktop, &host.pair.controller);
+    assert!(!core.capabilities().keyboard);
+    desktop.acquire_control()?;
+    core.publish_desktop_video(owner.id, owner.generation, keyframe(1, vec![42; 64]))?;
+    next_picture(&video, "a view-only frame");
+    holds(
+        "no control lease while the OS refuses input",
+        Duration::from_millis(200),
+        || {
+            desktop
+                .control_state()
+                .is_ok_and(|state| state == DesktopControlState::Viewing)
+        },
+    );
+    core.report_os_permission(vnilink::Capability::DesktopControl, false)?;
+    desktop.acquire_control()?;
+    controlling(&desktop);
+    core.report_os_permission(vnilink::Capability::DesktopControl, true)?;
+    wait_for("the host to withdraw control", DEFAULT_WAIT, || {
+        (desktop.control_state().ok()? == DesktopControlState::Viewing).then_some(())
+    });
+    core.publish_desktop_video(owner.id, owner.generation, keyframe(2, vec![43; 64]))?;
+    next_picture(&video, "the permission change to leave video running");
+    desktop.close();
+    host.host().wait_released(Some(ServiceKind::Desktop));
+    holds(
+        "viewing alone never locks the host",
+        Duration::from_millis(300),
+        || host.system.calls().locks == 0,
+    );
+    Ok(())
+}
+
 /// A picture that reached a controlling viewer is use too: closing the
 /// desktop afterwards locks, though no input was sent.
 #[test]

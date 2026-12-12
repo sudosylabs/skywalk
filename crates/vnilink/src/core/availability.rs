@@ -29,23 +29,30 @@ impl Core {
         state: BackendState,
     ) -> Result<(), Error> {
         let _engine = self.engine();
-        self.ensure_alive()?;
+        let mut live = self.alive_state()?;
         let mut state = state;
         if let Some(failed) = state.failed.take() {
             state.failed = Some(crate::availability::truncate(failed));
         }
+        let denied = state.os_denied;
         lock(&self.shared.backend_state).insert(capability, state);
+        if denied {
+            withdraw_permission(&self.shared, &mut live, capability);
+        }
         Ok(())
     }
 
     /// Updates OS consent without clearing a separately observed device or backend failure.
     pub fn report_os_permission(&self, capability: Capability, denied: bool) -> Result<(), Error> {
         let _engine = self.engine();
-        self.ensure_alive()?;
+        let mut state = self.alive_state()?;
         lock(&self.shared.backend_state)
             .entry(capability)
             .or_default()
             .os_denied = denied;
+        if denied {
+            withdraw_permission(&self.shared, &mut state, capability);
+        }
         Ok(())
     }
     pub fn report_backend_failure(
@@ -69,6 +76,16 @@ impl Core {
         self.ensure_alive()?;
         lock(&self.shared.backend_state).remove(&capability);
         Ok(())
+    }
+}
+
+fn withdraw_permission(shared: &Shared, state: &mut State, capability: Capability) {
+    match capability {
+        Capability::DesktopView => {
+            desktop_stream::withdraw_backend(shared, state, Some(crate::StreamFailure::Permission))
+        }
+        Capability::DesktopControl => desktop_stream::withdraw_backend(shared, state, None),
+        _ => {}
     }
 }
 
@@ -128,9 +145,7 @@ pub(super) fn evaluate_capability(
     let service_granted = |kind: ServiceKind| -> bool {
         peer.is_none_or(|peer| state.trust.service_granted(&peer, kind))
     };
-    let view_ready = lock(&shared.video_caps).can_encode()
-        && monitor_size(shared) != (0, 0)
-        && lock(&shared.capture).is_some();
+    let view_ready = lock(&shared.video_caps).can_encode() && monitor_size(shared) != (0, 0);
     let camera_turned_off = shared
         .camera_turned_off
         .load(std::sync::atomic::Ordering::Acquire);
@@ -218,10 +233,21 @@ pub(super) fn evaluate_capability(
         Capability::Recording => None,
         _ => Some((services_used, crate::MAX_SERVICE_RECORDS as u32)),
     };
-    let backend = lock(&shared.backend_state)
+    let mut backend = lock(&shared.backend_state)
         .get(&capability)
         .cloned()
         .unwrap_or_default();
+    if matches!(
+        capability,
+        Capability::DesktopControl | Capability::Clipboard
+    ) {
+        backend.os_denied |= !os_allows(shared, Capability::DesktopView);
+    }
+    if capability == Capability::DesktopControl {
+        backend.device_missing |= lock(&shared.capture)
+            .as_ref()
+            .is_some_and(|capture| !capture.input_active);
+    }
     Ok(evaluate(
         capability,
         &AvailabilityInputs {

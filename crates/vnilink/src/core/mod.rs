@@ -39,7 +39,6 @@ use crate::protocol::{Capabilities, Quality};
 use crate::relay::RelaySettings;
 use crate::session::{Grants, SessionInfo, SessionPhase, SessionRole};
 use crate::trust::{Device, Trust};
-use crate::video::HostCapture;
 
 mod activity;
 mod admission;
@@ -110,7 +109,7 @@ pub use desktop_service::RemoteDesktopService;
 pub use desktop_stream::{DesktopControlState, DesktopInfo};
 pub use terminal_stream::RemoteTerminalService;
 pub use topology::TopologySnapshot;
-pub use video::{VideoRouting, VideoTarget};
+pub use video::{CaptureRegistration, CaptureSharing, VideoRouting, VideoTarget};
 
 /// UDP sockets the endpoint binds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -565,7 +564,7 @@ struct Shared {
     cleanup_executor: input_cleanup::Executor,
     desktop_owners: Arc<AtomicUsize>,
     input_cleanup: Arc<AtomicUsize>,
-    capture: Mutex<Option<Box<dyn HostCapture>>>,
+    capture: Mutex<Option<video::Capture>>,
     clipboard: Mutex<Option<Box<dyn HostClipboard>>>,
     // A native write can wait for the UI thread while holding the adapter
     // lock. UI snapshots must never acquire that lock to query availability.
@@ -867,36 +866,51 @@ fn session_info(session: &LiveSession) -> SessionInfo {
     }
 }
 
+/// A desktop adapter can supply dimensions for an existing capture. On its
+/// own it is a keyboard and pointer, never a source of pictures.
 fn monitor_size(shared: &Shared) -> (u16, u16) {
     let capture = lock(&shared.capture);
-    if let Some(capture) = capture.as_ref() {
-        let size = capture.monitor();
-        if size.0 > 0 && size.1 > 0 {
-            return size;
-        }
+    let Some(capture) = capture.as_ref() else {
+        return (0, 0);
+    };
+    let (width, height) = capture.monitor();
+    if width > 0 && height > 0 {
+        (width, height)
+    } else {
+        lock(&shared.desktop_info).unwrap_or((0, 0))
     }
-    lock(&shared.desktop_info).unwrap_or((0, 0))
+}
+
+fn os_allows(shared: &Shared, capability: crate::Capability) -> bool {
+    !lock(&shared.backend_state)
+        .get(&capability)
+        .is_some_and(|state| state.os_denied)
+}
+
+fn control_ready(shared: &Shared) -> bool {
+    let active = lock(&shared.capture)
+        .as_ref()
+        .is_none_or(|capture| capture.input_active);
+    active
+        && lock(&shared.desktop_info).is_some()
+        && os_allows(shared, crate::Capability::DesktopControl)
 }
 
 fn desktop_capabilities(shared: &Shared) -> Capabilities {
-    let capture = lock(&shared.capture);
-    let desktop = *lock(&shared.desktop_info);
-    let (width, height) = match capture.as_ref().map(|capture| capture.monitor()) {
-        Some((width, height)) if width > 0 && height > 0 => (width, height),
-        _ => desktop.unwrap_or((0, 0)),
-    };
+    let (width, height) = monitor_size(shared);
+    let capture = width > 0 && height > 0 && os_allows(shared, crate::Capability::DesktopView);
+    let input = control_ready(shared);
     Capabilities {
-        desktop_capture: capture.is_some(),
-        keyboard: desktop.is_some(),
-        pointer: desktop.is_some(),
+        desktop_capture: capture,
+        keyboard: input,
+        pointer: input,
         clipboard: shared
             .clipboard_available
             .load(std::sync::atomic::Ordering::Acquire),
         file_transfer: !lock(&shared.file_roots).is_empty(),
         audio: false,
-        monitors: u8::from(width > 0 && height > 0),
-        h264_encode: capture.is_some()
-            && lock(&shared.video_caps).supports_encode(crate::VideoCodec::H264),
+        monitors: u8::from(capture),
+        h264_encode: capture && lock(&shared.video_caps).supports_encode(crate::VideoCodec::H264),
         h264_decode: lock(&shared.video_caps).supports_decode(crate::VideoCodec::H264),
     }
 }

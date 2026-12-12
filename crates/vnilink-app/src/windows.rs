@@ -88,14 +88,15 @@ impl VnilinkCore {
                 message: "This screen cannot be captured".into(),
             })?
             .size();
-        match core.set_capture(Box::new(WindowsCaptureDescriptor {
-            width: size.0,
-            height: size.1,
-        })) {
-            // A live viewer pins the descriptor; the capture it describes is the same output.
-            Ok(()) | Err(vnilink::Error::Busy) => {}
-            Err(error) => return Err(map_error(error)),
-        }
+        let registration = core
+            .register_capture(
+                Box::new(WindowsCaptureDescriptor {
+                    width: size.0,
+                    height: size.1,
+                }),
+                vnilink::CaptureSharing::Exclusive,
+            )
+            .map_err(map_error)?;
         let stop = Arc::new(AtomicBool::new(false));
         let error = Arc::new(Mutex::new(None));
         let worker = {
@@ -103,7 +104,10 @@ impl VnilinkCore {
             let error = Arc::clone(&error);
             std::thread::Builder::new()
                 .name("vnilink-windows-host".into())
-                .spawn(move || serve(&core, &stop, &error))
+                .spawn(move || {
+                    let _registration = registration;
+                    serve(&core, &stop, &error)
+                })
                 .map_err(|_| FfiError::Unsupported {
                     message: "Screen sharing could not start".into(),
                 })?

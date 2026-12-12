@@ -518,10 +518,29 @@ pub fn watch_pictures(
 #[derive(Clone, Default)]
 pub struct InputLog(Arc<Mutex<Vec<(Instant, InputEvent)>>>);
 
+/// A synthetic desktop needs a capture as well as an input adapter.
+/// Preserve a test's own capture, including one that reports no size.
+fn install_monitor(host: &crate::Engine, monitor: (u16, u16)) -> Result<(), vnilink::Error> {
+    if !host.core.capabilities().desktop_capture && monitor.0 > 0 && monitor.1 > 0 {
+        host.core
+            .set_capture(Box::new(MonitorCapture::new(monitor)))?;
+    }
+    Ok(())
+}
+
 impl InputLog {
     /// Installs on `host` a desktop of one `monitor`-sized display that
     /// applies input by logging it, and gives the log.
     pub fn install(host: &crate::Engine, monitor: (u16, u16)) -> Result<Self, vnilink::Error> {
+        install_monitor(host, monitor)?;
+        Self::install_input_only(host, monitor)
+    }
+
+    /// The input adapter on its own, without a producer for the picture.
+    pub fn install_input_only(
+        host: &crate::Engine,
+        monitor: (u16, u16),
+    ) -> Result<Self, vnilink::Error> {
         let log = Self::default();
         host.core.set_desktop(Box::new(LoggingDesktop {
             log: log.clone(),
@@ -674,6 +693,7 @@ impl Typing {
         fail_text: bool,
         fail_chord: bool,
     ) -> Result<Self, vnilink::Error> {
+        install_monitor(host, monitor)?;
         let typing = Self::default();
         host.core.set_desktop(Box::new(TypingDesktop {
             typing: typing.clone(),
@@ -786,6 +806,7 @@ impl Scripted {
         monitor: (u16, u16),
         script: &[(usize, Step)],
     ) -> Result<Self, vnilink::Error> {
+        install_monitor(host, monitor)?;
         let scripted = Self {
             typing: Typing::default(),
             script: Arc::new(Mutex::new(script.to_vec())),

@@ -687,13 +687,16 @@ impl Core {
         if state.desktop_control != Some(from.stamp) {
             return Err(Error::Busy);
         }
-        if !state.trust.service_granted(
-            &parse_endpoint_id(&to.info.service.peer_id)?,
-            ServiceKind::Desktop,
-        ) || !state.trust.granted(
-            &parse_endpoint_id(&to.info.service.peer_id)?,
-            crate::session::Grant::Control,
-        ) {
+        if !control_ready(&self.shared)
+            || !state.trust.service_granted(
+                &parse_endpoint_id(&to.info.service.peer_id)?,
+                ServiceKind::Desktop,
+            )
+            || !state.trust.granted(
+                &parse_endpoint_id(&to.info.service.peer_id)?,
+                crate::session::Grant::Control,
+            )
+        {
             return Err(Error::Unauthorized);
         }
         if from.stamp == to.stamp {
@@ -717,6 +720,7 @@ impl Core {
         let state = self.alive_state()?;
         runtime(&state, to_id, to_generation, true)?;
         if state.desktop_control != Some(to.stamp)
+            || !control_ready(&self.shared)
             || !state.trust.granted(
                 &parse_endpoint_id(&to.info.service.peer_id)?,
                 crate::session::Grant::Control,
@@ -857,6 +861,38 @@ impl Core {
         Ok(runtime(&*self.alive_state()?, id, generation, true)?
             .keyframe
             .take())
+    }
+}
+
+/// A disappearing input adapter leaves the pictures running. Losing capture
+/// also ends those pictures, without touching other services on the link.
+pub(super) fn withdraw_backend(
+    shared: &Shared,
+    state: &mut State,
+    failure: Option<crate::StreamFailure>,
+) {
+    for record in state.hosted_services.values_mut() {
+        let Some(desktop) = record.desktop.as_ref() else {
+            continue;
+        };
+        release_desktop_input(shared, desktop);
+        if state.desktop_control == Some(desktop.stamp) {
+            state.desktop_control = None;
+        }
+        let epoch = desktop.control_state.borrow().1.saturating_add(1);
+        desktop
+            .control_state
+            .send_replace((DesktopControlState::Viewing, epoch));
+        if let Some(failure) = failure {
+            if record.change(
+                record.info.generation,
+                ServicePhase::Closed(CloseCause::Failed(failure)),
+            ) {
+                shared.events.publish(CoreEvent::HostedServiceChanged {
+                    service: record.info.clone(),
+                });
+            }
+        }
     }
 }
 

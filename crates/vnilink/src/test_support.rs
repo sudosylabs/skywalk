@@ -133,6 +133,13 @@ impl FilesystemLocation {
 
 /// Pairs both ways and grants `controller` view and control of `host`.
 pub(crate) fn pair_for_control(host: &crate::core::Core, controller: &crate::core::Core) {
+    struct Capture;
+    impl crate::HostCapture for Capture {
+        fn monitor(&self) -> (u16, u16) {
+            (1920, 1080)
+        }
+    }
+    host.set_capture(Box::new(Capture)).unwrap();
     // Negotiation needs an encoder on the host and a decoder on the
     // controller. Tests that cover the unsupported paths set their own flags.
     host.set_video_codecs(crate::VideoCodecCaps::h264_full(4096, 4096, "test"))

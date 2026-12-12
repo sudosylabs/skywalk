@@ -806,7 +806,7 @@ fn a_zero_capture_size_falls_back_to_the_desktop() -> TestResult {
     let host = &pair.host.core;
     host.set_capture(Box::new(MonitorCapture::new((0, 0))))?;
     host.set_video_codecs(VideoCodecCaps::encode_only(4096, 4096, "testkit"))?;
-    InputLog::install(&pair.host, (100, 80))?;
+    InputLog::install_input_only(&pair.host, (100, 80))?;
     let capabilities = host.capabilities();
     assert!(
         capabilities.desktop_capture && capabilities.keyboard && capabilities.monitors == 1,

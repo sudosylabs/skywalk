@@ -14,7 +14,7 @@ use vnilink::{
     usage, CoreEvent, DesktopControlState, DisplayInfo, Error, EventSubscription, InputEvent,
     ServiceKind, SessionPhase,
 };
-use vnilink_testkit::desktop::{input_failed, keyframe, next_picture, InputLog, MonitorCapture};
+use vnilink_testkit::desktop::{input_failed, keyframe, next_picture, InputLog};
 use vnilink_testkit::events::next_event;
 use vnilink_testkit::{traced, wait_for, Pair, TestResult, DEFAULT_WAIT};
 
@@ -82,7 +82,7 @@ fn one_connection_streams_two_selected_monitors_independently() -> TestResult {
     let trace = traced();
     let pair = Pair::for_desktop();
     let (host, controller) = (&pair.host.core, &pair.controller.core);
-    host.set_capture(Box::new(MonitorCapture::new(SCREEN)))?;
+    InputLog::install(&pair.host, SCREEN)?;
     host.set_topology(1, &[display(1, 0, 1920, 1), display(2, 1920, 1280, 1)])?;
     let connection = pair.connect_services();
     // A second Desktop owner on the same connection is admitted, not Busy.

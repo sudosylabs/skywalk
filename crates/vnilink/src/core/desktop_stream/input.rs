@@ -407,10 +407,11 @@ pub(super) fn process_host_message(
     }
     let epoch = u64::from_be_bytes(body[1..9].try_into().unwrap());
     let current_epoch = desktop.control_state.borrow().1;
-    let input_allowed = state.trust.granted(
-        &parse_endpoint_id(&desktop.info.service.peer_id)?,
-        crate::session::Grant::Control,
-    );
+    let input_allowed = control_ready(shared)
+        && state.trust.granted(
+            &parse_endpoint_id(&desktop.info.service.peer_id)?,
+            crate::session::Grant::Control,
+        );
     if body.len() == 9 && body[0] == RELEASE {
         if epoch == current_epoch {
             release_desktop_input(shared, desktop);

@@ -9,23 +9,11 @@
 //! every viewer.
 // trace: records every ignored failure
 //!
-//! Starting a host asks the RemoteDesktop portal for one screen, keyboard
-//! and pointer, and returns at once: someone at this computer answers the
-//! dialog. The grant then holds for the host's life, so viewers connect
-//! without another dialog, and the compositor shows the screen as shared
-//! meanwhile. PipeWire delivers pictures only when the screen changes, and
-//! nothing is encoded while no one watches. Sharing the screen without
-//! allowing remote interaction, which GNOME's dialog leaves off by default,
-//! shares it view-only. Declining the dialog ends the host.
-//!
-//! Given a grant file, the portal keeps the consent until it is revoked in
-//! the system's privacy settings, as RustDesk's does: a later portal session
-//! shares the same screen, with the same interaction, without asking. The
-//! host then shares the screen only while someone watches, so the
-//! compositor's notice that it is shared means someone is, and a session
-//! the compositor ends, a locked screen included, opens again for the next
-//! viewer. Without a grant file, the first session is held for the host's
-//! life, and ending it from the compositor's controls ends the host.
+//! Only an open portal session establishes what can be seen and controlled.
+//! The portal may give the host a restore token. If it is safely kept, the
+//! host releases the idle screen and offers that token once for the next
+//! viewer. A refusal or a compositor ending the session stops the host.
+//! Turning sharing on again makes another request possible.
 use crate::{FfiError, VnilinkCore};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -191,21 +179,6 @@ fn report_consent(core: &Core, view: bool, control: bool) {
     );
 }
 
-/// Stands in for input when the grant allowed the screen without remote
-/// interaction, so no adapter installed earlier, such as X11's, applies
-/// input past that choice.
-struct ViewOnly((u16, u16));
-impl vnilink::HostDesktop for ViewOnly {
-    fn apply(&mut self, _: vnilink::InputEvent) -> Result<(), vnilink::Error> {
-        Err(vnilink::Error::InputFailed(
-            "remote interaction was not allowed on this computer",
-        ))
-    }
-    fn monitor(&self) -> (u16, u16) {
-        self.0
-    }
-}
-
 /// What the person who started sharing is told when the portal gives no
 /// grant, or the granted screen cannot be read: no portal, no screen chosen
 /// or no PipeWire stream each say so.
@@ -271,28 +244,64 @@ fn described(capture: &WaylandCapture) -> vnilink_linux::GrantedScreen {
     }
 }
 
-/// Opens the portal session: with a kept grant, without asking anyone.
-fn open(
-    stop: &Arc<AtomicBool>,
-    grant: &Option<std::path::PathBuf>,
-) -> Result<WaylandCapture, vnilink_media::Error> {
-    let startup = vnilink::BackendStartup::with_stop(Arc::clone(stop), CONSENT_TIMEOUT);
-    WaylandCapture::open(startup, grant.as_ref().map(vnilink_linux::ScreenGrant::at))
+/// A descriptor is fixed for the lifetime of an admitted stream. A new
+/// grant may make it safe to reuse, or require fresh Desktop owners.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Restoration {
+    Resume,
+    Replace,
 }
 
-/// Asks for the grant, installs it, and serves each run of viewers until
-/// stopped or until the grant ends.
-///
-/// With a kept grant the portal session, and the compositor's notice that
-/// the screen is shared, lasts only while someone watches: it closes
-/// [`IDLE_RELEASE`] after the last viewer leaves and opens again, without
-/// asking, for the next. A grant that remembers what it shares offers the
-/// screen without opening a session at all until a viewer comes; each
-/// session opened brings what it remembers up to date. A session the
-/// compositor ends, from its own controls or because the screen locked,
-/// opens again the same way. Without a kept grant, reopening would ask
-/// every time, so the first session is held for the host's life and its
-/// end ends the host.
+fn restoration(
+    previous: vnilink_linux::GrantedScreen,
+    now: vnilink_linux::GrantedScreen,
+) -> Restoration {
+    if previous == now {
+        Restoration::Resume
+    } else {
+        Restoration::Replace
+    }
+}
+
+/// Install input before advertising capture. If the preceding desktop is
+/// releasing keys, wait for that teardown, keeping the already-open grant.
+fn install(
+    core: &Core,
+    stop: &AtomicBool,
+    screen: vnilink_linux::GrantedScreen,
+    input: &Arc<Mutex<Option<vnilink_linux::WaylandInput>>>,
+) -> Result<Arc<vnilink::CaptureRegistration>, vnilink::Error> {
+    let size = (screen.width, screen.height);
+    let began = std::time::Instant::now();
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Err(vnilink::Error::NoSession);
+        }
+        match core.set_desktop(Box::new(SessionInput {
+            current: input.clone(),
+            size,
+        })) {
+            Ok(()) => break,
+            Err(vnilink::Error::Busy) if began.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    publish_topology(core, size);
+    report_consent(core, true, screen.control);
+    let registration = core.register_capture(
+        Box::new(LinuxCaptureDescriptor {
+            width: size.0,
+            height: size.1,
+            cursor: screen.separate_cursor,
+        }),
+        vnilink::CaptureSharing::Exclusive,
+    )?;
+    registration.set_input_active(screen.control);
+    Ok(registration)
+}
+
 fn serve(
     core: &Arc<Core>,
     stop: &Arc<AtomicBool>,
@@ -302,130 +311,117 @@ fn serve(
     let set = |granted: bool, error: Option<String>| {
         *status.lock().unwrap_or_else(|e| e.into_inner()) = Status { granted, error };
     };
-    let kept = grant.as_ref().map(vnilink_linux::ScreenGrant::at);
-    let remember = |screen| {
-        if let Some(kept) = &kept {
-            if let Err(error) = kept.keep_screen(screen) {
-                tracing::warn!(
-                    target: vnilink::trace::CAPTURE,
-                    failure = vnilink::trace::Failure::failure_name(&error),
-                    reason = vnilink::trace::Failure::failure_reason(&error),
-                    "the shared screen was not remembered: the next session asks again"
-                );
-            }
+    let kept = || grant.as_ref().map(vnilink_linux::ScreenGrant::at);
+    let restorable = || kept().is_some_and(|grant| grant.token().is_some());
+    let refused = |error: &vnilink_media::Error| {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        if matches!(error, vnilink_media::Error::CaptureDenied(_)) {
+            report_consent(core, false, false);
+        }
+        set(false, Some(refusal(error)));
+    };
+    let startup = vnilink::BackendStartup::with_stop(Arc::clone(stop), CONSENT_TIMEOUT);
+    // Previous geometry and permissions describe a past session only.
+    let first = match WaylandCapture::open(startup, kept()) {
+        Ok(opened) => opened,
+        Err(error) => {
+            refused(&error);
+            return;
         }
     };
-    let remembered = kept
-        .as_ref()
-        .filter(|kept| kept.token().is_some())
-        .and_then(vnilink_linux::ScreenGrant::screen);
-    let (screen, mut capture) = match remembered {
-        Some(screen) => (screen, None),
-        None => match open(stop, &grant) {
-            Ok(opened) => {
-                let screen = described(&opened);
-                remember(screen);
-                (screen, Some(opened))
-            }
-            Err(error) => {
-                if !stop.load(Ordering::Acquire) {
-                    if matches!(error, vnilink_media::Error::CaptureDenied(_)) {
-                        report_consent(core, false, false);
-                    }
-                    set(false, Some(refusal(&error)));
-                }
-                return;
-            }
-        },
-    };
-    let size = (screen.width, screen.height);
-    match core.set_capture(Box::new(LinuxCaptureDescriptor {
-        width: size.0,
-        height: size.1,
-        cursor: screen.separate_cursor,
-    })) {
-        // A live viewer pins the descriptor; the capture it describes is the same monitor.
-        Ok(()) | Err(vnilink::Error::Busy) => {}
+    let mut screen = described(&first);
+    let input = Arc::new(Mutex::new(first.desktop()));
+    let mut capture = Some(first);
+    let mut releases = restorable();
+    let mut registration = match install(core, stop, screen, &input) {
+        Ok(registration) => registration,
         Err(error) => {
             set(false, Some(error.to_string()));
             return;
         }
-    }
-    // Input travels the portal session the user granted, never X11.
-    let control = screen.control;
-    let input = Arc::new(Mutex::new(
-        capture.as_ref().and_then(WaylandCapture::desktop),
-    ));
-    let desktop: Box<dyn vnilink::HostDesktop> = if control {
-        Box::new(SessionInput {
-            current: Arc::clone(&input),
-            size,
-        })
-    } else {
-        Box::new(ViewOnly(size))
     };
-    match core.set_desktop(desktop) {
-        Ok(()) | Err(vnilink::Error::Busy) => {}
-        Err(error) => {
-            set(false, Some(error.to_string()));
-            return;
-        }
-    }
-    publish_topology(core, size);
-    report_consent(core, true, control);
     set(true, None);
-    let releases = grant.is_some();
     let mut idle_since = std::time::Instant::now();
     let mut backoff = crate::backoff::Backoff::default();
     while !stop.load(Ordering::Acquire) {
         if capture.as_ref().is_some_and(WaylandCapture::revoked) {
-            // Ended on this computer: by its own controls, or the screen
-            // locked. Without a kept grant that ends the host.
-            capture = None;
-            *input.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            if !releases {
-                report_consent(core, false, false);
-                set(
-                    false,
-                    Some("Screen sharing was ended on this computer.".into()),
+            // The compositor gives no reliable distinction between a grant
+            // closed by its user and a lock that closes the whole session.
+            // Neither is permission to open another dialog.
+            report_consent(core, false, false);
+            if let Some(grant) = kept() {
+                vnilink::ignored!(
+                    vnilink::trace::CAPTURE,
+                    "the ended screen grant could not be retired",
+                    grant.forget()
                 );
-                return;
             }
+            set(
+                false,
+                Some("Screen sharing was ended on this computer.".into()),
+            );
+            return;
         }
         if core.video_targets().unwrap_or_default().is_empty() {
             if releases && capture.is_some() && idle_since.elapsed() >= IDLE_RELEASE {
-                // No one watches: the compositor stops saying the screen is shared.
-                capture = None;
+                registration.set_input_active(false);
                 *input.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                capture = None;
             }
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
         if capture.is_none() {
-            match open(stop, &grant) {
-                Ok(opened) => {
-                    // The screen as it is now, for the next start. A size
-                    // changed since is not applied while this viewer is
-                    // connected: the core keeps the one it admitted it with.
-                    let now = described(&opened);
-                    if now != screen {
-                        remember(now);
-                    }
-                    *input.lock().unwrap_or_else(|e| e.into_inner()) = opened.desktop();
-                    capture = Some(opened);
-                    set(true, None);
-                }
+            let Some(grant) = kept() else { return };
+            let startup = match core.desktop_capture_startup(
+                DISPLAY,
+                stop.clone(),
+                Duration::from_secs(20),
+            ) {
+                Ok(startup) => startup,
+                Err(vnilink::Error::NoSession) => continue,
                 Err(error) => {
-                    if stop.load(Ordering::Acquire) {
-                        break;
+                    set(false, Some(error.to_string()));
+                    return;
+                }
+            };
+            let opened = match WaylandCapture::open(startup.clone(), Some(grant.restore_only())) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    if matches!(startup.check(), Err(vnilink::Error::NoSession))
+                        && restorable()
+                        && !matches!(error, vnilink_media::Error::CaptureDenied(_))
+                    {
+                        continue;
                     }
-                    // A locked screen cannot be shared; the next request
-                    // tries again once it is unlocked.
-                    set(true, Some(refusal(&error)));
-                    backoff.wait(stop);
-                    continue;
+                    refused(&error);
+                    return;
+                }
+            };
+            let now = described(&opened);
+            releases = restorable();
+            *input.lock().unwrap_or_else(|e| e.into_inner()) = opened.desktop();
+            match restoration(screen, now) {
+                Restoration::Resume => registration.set_input_active(now.control),
+                Restoration::Replace => {
+                    // Retire the old geometry and input lease before any
+                    // frame or input can cross into the new grant.
+                    drop(registration);
+                    screen = now;
+                    registration = match install(core, stop, screen, &input) {
+                        Ok(registration) => registration,
+                        Err(error) => {
+                            set(false, Some(error.to_string()));
+                            return;
+                        }
+                    };
                 }
             }
+            capture = Some(opened);
+            idle_since = std::time::Instant::now();
+            set(true, None);
         }
         let Some(open_capture) = capture.as_ref() else {
             continue;
@@ -458,7 +454,15 @@ fn serve(
         }
         match result {
             Ok(()) => set(true, None),
+            Err(vnilink_media::PublishError::Media(
+                error @ vnilink_media::Error::CaptureDenied(_),
+            )) => {
+                refused(&error);
+                return;
+            }
             Err(_) if !stop.load(Ordering::Acquire) && !open_capture.revoked() => {
+                // Retry a transient read failure only within the still-open
+                // session. Retrying never calls the portal again.
                 set(
                     true,
                     Some("Screen sharing stopped. Try connecting again.".into()),
@@ -495,15 +499,53 @@ mod tests {
     }
 
     #[test]
-    fn a_view_only_grant_refuses_every_input() {
-        use vnilink::HostDesktop;
-        let mut desktop = ViewOnly((1920, 1080));
-        assert!(matches!(
-            desktop.apply(vnilink::InputEvent::key_down(vnilink::usage::A)),
-            Err(vnilink::Error::InputFailed(_))
-        ));
-        assert!(desktop.type_text("text").is_err());
-        assert_eq!(desktop.monitor(), (1920, 1080));
+    fn only_a_matching_portal_session_can_resume_an_admitted_desktop() {
+        let first = vnilink_linux::GrantedScreen {
+            width: 1920,
+            height: 1080,
+            separate_cursor: true,
+            control: true,
+        };
+        assert_eq!(restoration(first, first), Restoration::Resume);
+        for changed in [
+            vnilink_linux::GrantedScreen {
+                control: false,
+                ..first
+            },
+            vnilink_linux::GrantedScreen {
+                width: 1280,
+                ..first
+            },
+            vnilink_linux::GrantedScreen {
+                separate_cursor: false,
+                ..first
+            },
+        ] {
+            assert_eq!(restoration(first, changed), Restoration::Replace);
+        }
+    }
+
+    #[test]
+    fn a_view_only_grant_advertises_video_without_input() {
+        let host = core();
+        let screen = vnilink_linux::GrantedScreen {
+            width: 1920,
+            height: 1080,
+            separate_cursor: false,
+            control: false,
+        };
+        let registration = install(
+            &host.inner,
+            &AtomicBool::new(false),
+            screen,
+            &Arc::new(Mutex::new(None)),
+        )
+        .unwrap();
+        let caps = host.inner.capabilities();
+        assert!(caps.desktop_capture);
+        assert!(!caps.keyboard && !caps.pointer);
+        drop(registration);
+        assert!(!host.inner.capabilities().desktop_capture);
     }
 
     fn core() -> VnilinkCore {
