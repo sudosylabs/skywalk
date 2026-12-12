@@ -15,7 +15,7 @@
 //! opens a new shell on it. A dropped connection holds the keys typed until it is back; the
 //! shell there ends with the link, so the tab then says so and Enter starts a new one. Like
 //! the other tabs, nothing redials once the connection is gone: the tab says why
-//! ([`Ending`]) and offers to try again. Closing the tab closes the shell and disconnects in
+//! ([`Ending`]) and offers to try again. Closing the tab closes the shell in
 //! the background.
 
 use std::{sync::Arc, time::Duration};
@@ -60,9 +60,18 @@ pub enum Phase {
 struct Open {
     core: Arc<VnilinkCore>,
     owner: FfiServiceInfo,
+    closed: std::sync::Once,
     service: Arc<TerminalService>,
     /// The shell's name, such as `zsh`.
     shell: String,
+}
+
+// A successful background open may outlive the tab awaiting it. Normal
+// closure already ran on the executor by the time the last reference drops.
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 impl Open {
@@ -91,14 +100,17 @@ impl Open {
         Ok(Self {
             core,
             owner,
+            closed: std::sync::Once::new(),
             service,
             shell,
         })
     }
 
     fn close(&self) {
-        self.service.close();
-        self.core.retire_controller_service(&self.owner);
+        self.closed.call_once(|| {
+            self.service.close();
+            self.core.retire_controller_service(&self.owner);
+        });
     }
 }
 
@@ -437,24 +449,13 @@ impl TerminalSession {
         cx.notify();
     }
 
-    /// Closes the shell and disconnects, in the background.
+    /// Closes the shell in the background.
     fn close(&mut self, cx: &mut App) {
-        let open = self.open.take();
-        let connection = self.connection.take();
+        self.connection = None;
         self.admitted = None;
-        let core = self.core.clone();
-        if open.is_none() && connection.is_none() {
-            return;
+        if let Some(open) = self.open.take() {
+            cx.background_spawn(async move { open.close() }).detach();
         }
-        cx.background_spawn(async move {
-            if let Some(open) = open {
-                open.close();
-            }
-            if let (Some(core), Some(connection)) = (core, connection) {
-                connection::disconnect(&core, connection);
-            }
-        })
-        .detach();
     }
 }
 

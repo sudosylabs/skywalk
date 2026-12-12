@@ -15,8 +15,7 @@
 //! notice says where for a few seconds.
 //!
 //! Like the other tabs, nothing redials once the connection is gone: the tab says why and
-//! offers to try again. Closing the tab stops a recording, closes the camera and
-//! disconnects, in the background.
+//! offers to try again. Closing the tab stops a recording, and closes the camera in the background.
 
 mod picture;
 mod viewer;
@@ -93,9 +92,18 @@ pub struct Notice {
 struct Open {
     core: Arc<VnilinkCore>,
     owner: FfiServiceInfo,
+    closed: std::sync::Once,
     service: Arc<CameraService>,
     viewer: CameraViewer,
     camera: String,
+}
+
+// A successful background open may outlive the tab awaiting it. Normal
+// closure already ran on the executor by the time the last reference drops.
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 impl Open {
@@ -131,6 +139,7 @@ impl Open {
             Ok((service, viewer)) => Ok(Self {
                 core,
                 owner,
+                closed: std::sync::Once::new(),
                 service,
                 viewer,
                 camera,
@@ -144,9 +153,11 @@ impl Open {
 
     /// Stops decoding and closes the camera. Blocks on the decoder's thread.
     fn close(&self) {
-        self.viewer.stop();
-        self.service.close();
-        self.core.retire_controller_service(&self.owner);
+        self.closed.call_once(|| {
+            self.viewer.stop();
+            self.service.close();
+            self.core.retire_controller_service(&self.owner);
+        });
     }
 }
 
@@ -638,27 +649,16 @@ impl CameraSession {
         cx.notify();
     }
 
-    /// Stops a recording, closes the camera and disconnects, in the background.
+    /// Stops a recording, closes the camera in the background.
     fn close(&mut self, cx: &mut App) {
         if let Some(handle) = self.recorder.take().and_then(|recorder| recorder.handle) {
             handle.stop();
         }
-        let open = self.open.take();
-        let connection = self.connection.take();
+        self.connection = None;
         self.admitted = None;
-        let core = self.core.clone();
-        if open.is_none() && connection.is_none() {
-            return;
+        if let Some(open) = self.open.take() {
+            cx.background_spawn(async move { open.close() }).detach();
         }
-        cx.background_spawn(async move {
-            if let Some(open) = open {
-                open.close();
-            }
-            if let (Some(core), Some(connection)) = (core, connection) {
-                connection::disconnect(&core, connection);
-            }
-        })
-        .detach();
     }
 }
 

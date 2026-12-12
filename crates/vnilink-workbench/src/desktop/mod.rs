@@ -143,7 +143,8 @@ impl Ending {
             FfiError::Unanswered => Self::Unanswered,
             FfiError::NotAdmitted => Self::NotShared,
             FfiError::Busy => Self::Busy,
-            FfiError::NotPaired | FfiError::Unauthorized => Self::NotPaired,
+            FfiError::NotPaired => Self::NotPaired,
+            FfiError::Unauthorized => Self::NotShared,
             FfiError::Timeout | FfiError::Network { .. } => Self::Unreachable,
             FfiError::ShutDown => Self::EngineClosed,
             _ => Self::Failed,
@@ -256,6 +257,7 @@ pub struct Desktop {
     core: Arc<VnilinkCore>,
     connection: u64,
     owner: FfiServiceInfo,
+    closed: std::sync::Once,
     pub service: Arc<DesktopService>,
     pub viewer: Viewer,
     pub audio: Arc<DesktopAudio>,
@@ -263,6 +265,14 @@ pub struct Desktop {
     codec: u8,
     /// The system service, once something asked for it.
     system: DesktopSystem,
+}
+
+// A successful background open may outlive the tab awaiting it. Normal
+// closure already ran on the executor by the time the last reference drops.
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 impl Desktop {
@@ -294,6 +304,7 @@ impl Desktop {
             core,
             connection,
             owner,
+            closed: std::sync::Once::new(),
             service,
             viewer,
             audio,
@@ -304,11 +315,13 @@ impl Desktop {
 
     /// Stops the picture and the sound and gives the service back. Blocks.
     fn close(&self) {
-        self.system.close();
-        self.viewer.stop();
-        self.audio.close();
-        self.service.close();
-        self.core.retire_controller_service(&self.owner);
+        self.closed.call_once(|| {
+            self.system.close();
+            self.viewer.stop();
+            self.audio.close();
+            self.service.close();
+            self.core.retire_controller_service(&self.owner);
+        });
     }
 
     /// Tells the other computer how keys are typed. Blocks.
@@ -753,23 +766,12 @@ impl DesktopSession {
         cx.notify();
     }
 
-    /// Closes the desktop and disconnects, in the background.
+    /// Closes the desktop in the background.
     fn close(&mut self, cx: &mut App) {
-        let desktop = self.desktop.take();
-        let connection = self.connection.take();
-        let core = self.core.clone();
-        if desktop.is_none() && connection.is_none() {
-            return;
+        self.connection = None;
+        if let Some(desktop) = self.desktop.take() {
+            cx.background_spawn(async move { desktop.close() }).detach();
         }
-        cx.background_spawn(async move {
-            if let Some(desktop) = desktop {
-                desktop.close();
-            }
-            if let (Some(core), Some(connection)) = (core, connection) {
-                connection::disconnect(&core, connection);
-            }
-        })
-        .detach();
     }
 }
 
@@ -882,15 +884,11 @@ mod tests {
             "closing again leaves no desktop service"
         );
         assert!(
-            match controller.controller_session(connection) {
-                Ok(info) => matches!(
-                    info.phase,
-                    FfiSessionPhase::Stopping | FfiSessionPhase::Closed
-                ),
-                Err(FfiError::NoSession) => true,
-                Err(error) => return Err(error),
-            },
-            "closing the reopened view releases its connection"
+            !matches!(
+                controller.controller_session(connection)?.phase,
+                FfiSessionPhase::Stopping | FfiSessionPhase::Closed
+            ),
+            "closing the view leaves the shared connection available"
         );
         controller.shutdown();
         host.shutdown();
@@ -933,7 +931,7 @@ mod tests {
                 "Nobody at Studio Mac answered.",
                 "Studio Mac doesn’t share its screen with this computer.",
                 "Another computer is using Studio Mac.",
-                "Studio Mac isn’t paired with this computer anymore.",
+                "Studio Mac doesn’t share its screen with this computer.",
                 "VniLink couldn’t reach Studio Mac.",
                 "Something went wrong showing Studio Mac.",
                 "Studio Mac hasn’t allowed VniLink to share its screen",

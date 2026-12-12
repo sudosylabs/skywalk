@@ -18,7 +18,7 @@
 //!
 //! Like a desktop, nothing redials once it ends: the tab says why ([`Ending`]) and offers to
 //! try again. Transfers keep what has arrived; opening the service again takes back the ones
-//! it left stopped. Closing the tab closes the service and disconnects in the background.
+//! it left stopped. Closing the tab closes the service in the background.
 
 mod words;
 
@@ -506,7 +506,16 @@ pub struct Copy {
 struct Open {
     core: Arc<VnilinkCore>,
     owner: FfiServiceInfo,
+    closed: std::sync::Once,
     service: Arc<FilesService>,
+}
+
+// A successful background open may outlive the tab awaiting it. Normal
+// closure already ran on the executor by the time the last reference drops.
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 impl Open {
@@ -528,14 +537,17 @@ impl Open {
         Ok(Self {
             core,
             owner,
+            closed: std::sync::Once::new(),
             service,
         })
     }
 
     fn close(&self) {
-        self.service.watch(None);
-        self.service.close();
-        self.core.retire_controller_service(&self.owner);
+        self.closed.call_once(|| {
+            self.service.watch(None);
+            self.service.close();
+            self.core.retire_controller_service(&self.owner);
+        });
     }
 }
 
@@ -880,23 +892,12 @@ impl FilesSession {
         cx.notify();
     }
 
-    /// Closes the service and disconnects, in the background.
+    /// Closes the service in the background.
     fn close(&mut self, cx: &mut App) {
-        let open = self.open.take();
-        let connection = self.connection.take();
-        let core = self.core.clone();
-        if open.is_none() && connection.is_none() {
-            return;
+        self.connection = None;
+        if let Some(open) = self.open.take() {
+            cx.background_spawn(async move { open.close() }).detach();
         }
-        cx.background_spawn(async move {
-            if let Some(open) = open {
-                open.close();
-            }
-            if let (Some(core), Some(connection)) = (core, connection) {
-                connection::disconnect(&core, connection);
-            }
-        })
-        .detach();
     }
 }
 

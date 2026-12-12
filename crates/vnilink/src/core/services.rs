@@ -295,6 +295,27 @@ impl Core {
         Ok(())
     }
 
+    /// Retires a logical owner, including a lease carried across a redial.
+    /// Only the owner uses this. Operations on a lease still check its generation.
+    /// Service ids are monotonically allocated and never reassigned.
+    pub fn retire_controller_service(&self, id: u64) -> Result<(), Error> {
+        let _engine = self.engine();
+        let mut state = self.alive_state()?;
+        synchronize(&mut state, &self.shared.events);
+        let Some(mut record) = state.services.remove(&id) else {
+            return Ok(());
+        };
+        if record.change(
+            record.info.generation,
+            ServicePhase::Closed(CloseCause::OwnerClose),
+        ) {
+            publish(&self.shared.events, &record.info);
+        }
+        drop(state);
+        super::service_jobs::interrupt_orphaned(&self.shared);
+        Ok(())
+    }
+
     /// Releases a finished record. Never cancels running work.
     pub fn forget_controller_service(&self, id: u64) -> Result<(), Error> {
         let _engine = self.engine();

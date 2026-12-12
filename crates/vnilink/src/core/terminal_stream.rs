@@ -166,9 +166,7 @@ impl Core {
         // Lock order is always state, then factory.
         *lock(&self.shared.terminal_factory) = factory;
         for terminal in lock(&self.shared.terminal_sessions).values() {
-            terminal
-                .stop
-                .store(true, std::sync::atomic::Ordering::Release);
+            terminal.request_stop();
         }
         for record in state
             .hosted_services
@@ -225,11 +223,7 @@ impl Core {
         let _engine = self.engine();
         self.ensure_alive()?;
         let sessions = lock(&self.shared.terminal_sessions);
-        sessions
-            .get(id)
-            .ok_or(Error::NoSession)?
-            .stop
-            .store(true, std::sync::atomic::Ordering::Release);
+        sessions.get(id).ok_or(Error::NoSession)?.request_stop();
         Ok(())
     }
     pub fn open_terminal_service(

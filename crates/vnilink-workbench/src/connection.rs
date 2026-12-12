@@ -9,9 +9,8 @@
 //! connection to be ready, and ask to be let in to one of its services, which can wait for
 //! someone there to accept. What the tab then opens (a desktop, its files) is its own.
 //!
-//! The tab hears of each step through [`Step`], so it can keep the connection to disconnect
-//! however things end, and say when a person has to answer. A tab that is gone stops the
-//! steps: [`admit`] returns [`Refused::Gone`].
+//! Presence owns the shared connection. A tab observes it through [`Step`] and owns
+//! only its service. A tab that is gone stops the steps with [`Refused::Gone`].
 //!
 //! A service tab that is not open says why with an [`Ending`], worded for its [`Service`].
 
@@ -35,7 +34,7 @@ const CONNECT_CHECK: Duration = Duration::from_millis(100);
 /// Where the steps are, as the tab hears of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// The connection was begun; the tab disconnects it however things end.
+    /// The connection the tab shares with presence and its siblings.
     Begun(u64),
     /// Someone at the other computer has to accept this one.
     Waiting,
@@ -165,7 +164,8 @@ impl Ending {
             FfiError::NotAdmitted | FfiError::TransferDenied => Self::NotShared,
             FfiError::Declined => Self::Declined,
             FfiError::Unanswered => Self::Unanswered,
-            FfiError::NotPaired | FfiError::Unauthorized => Self::NotPaired,
+            FfiError::NotPaired => Self::NotPaired,
+            FfiError::Unauthorized => Self::NotShared,
             FfiError::Timeout | FfiError::Network { .. } | FfiError::NoSession => Self::Lost,
             FfiError::Unsupported { .. } | FfiError::IncompatibleVersion => Self::Unsupported,
             FfiError::SystemRefused { .. } => Self::SystemRefused,
@@ -289,16 +289,6 @@ impl Ending {
             ),
         };
         Wording { title, body, retry }
-    }
-}
-
-/// Disconnects and forgets a connection a tab began. Blocks.
-pub fn disconnect(core: &VnilinkCore, connection: u64) {
-    if let Err(error) = core.disconnect_session(connection) {
-        tracing::debug!(%error, "the tab's connection was already closed");
-    }
-    if let Err(error) = core.forget_controller_session(connection) {
-        tracing::debug!(%error, "the tab's connection was already forgotten");
     }
 }
 

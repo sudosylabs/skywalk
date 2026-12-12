@@ -189,14 +189,12 @@ fn retire(state: &mut State) -> Option<(u64, u64)> {
     state.owner.take()
 }
 fn close_owner(core: &VnilinkCore, owner: Option<(u64, u64)>) {
-    if let Some((id, generation)) = owner {
-        if core.close_controller_service(id, generation).is_ok() {
-            vnilink::ignored!(
-                vnilink::trace::AUDIO,
-                "a closed owner already forgotten needs no forgetting",
-                core.forget_controller_service(id)
-            );
-        }
+    if let Some((id, _)) = owner {
+        vnilink::ignored!(
+            vnilink::trace::AUDIO,
+            "a stopped engine already released the audio service",
+            core.inner.retire_controller_service(id)
+        );
     }
 }
 fn desktop_active(desktop: &Weak<DesktopService>) -> bool {

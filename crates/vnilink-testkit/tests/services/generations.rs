@@ -254,3 +254,39 @@ fn a_redial_fences_the_old_desktop_handle_without_retiring_its_replacement() -> 
     );
     Ok(())
 }
+
+#[test]
+fn retiring_a_tab_after_redial_keeps_its_sibling_and_parent() -> TestResult {
+    let _trace = traced();
+    let controller = Engine::start("controller");
+    let host = Engine::start("host");
+    host.pair_for_control(&controller)?;
+    let parent = controller.connect_services(&host)?;
+    let core = &controller.core;
+    let desktop =
+        core.attach_controller_service(parent.id, parent.generation, ServiceKind::Desktop)?;
+    let files = core.attach_controller_service(parent.id, parent.generation, ServiceKind::Files)?;
+    core.drop_controller_link(parent.id)?;
+    controller.redialed(&parent);
+    let next = core.controller_service(desktop.id)?;
+    let live = core.service_lease(next.id, next.generation)?;
+    let sibling = core.controller_service(files.id)?;
+    let working = core.service_lease(files.id, sibling.generation)?;
+    assert!(matches!(
+        core.close_controller_service(desktop.id, desktop.generation),
+        Err(Error::StaleSession)
+    ));
+    core.retire_controller_service(desktop.id)?;
+    core.retire_controller_service(desktop.id)?;
+    assert!(live.is_cancelled());
+    assert!(matches!(
+        core.controller_service(desktop.id),
+        Err(Error::NoSession)
+    ));
+    assert!(!working.is_cancelled());
+    assert_eq!(
+        core.controller_session(parent.id)?.phase,
+        SessionPhase::Active
+    );
+    Ok(())
+}

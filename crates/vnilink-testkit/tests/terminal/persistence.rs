@@ -300,3 +300,33 @@ fn closing_a_persistent_terminal_bypasses_stalled_input() -> TestResult {
     trace.assert_unrecorded("terminal content", &["SLEEP_"]);
     Ok(())
 }
+
+#[test]
+fn closing_a_detached_terminal_releases_its_slot_without_another_command() -> TestResult {
+    let _trace = traced();
+    let hosting = Hosting::shell()?;
+    let host = &hosting.pair.host;
+    let terminal = hosting.open_with(options(true, None))?;
+    let id = terminal.session().id;
+    hosting
+        .pair
+        .controller
+        .core
+        .disconnect_session(hosting.connection.id)?;
+    host_keeps_detached(host, &id);
+    host.core.close_terminal_session(&id)?;
+    wait_for(
+        "the closed shell to leave the registry",
+        DEFAULT_WAIT,
+        || {
+            host.core
+                .hosted_terminal_sessions()
+                .ok()?
+                .is_empty()
+                .then_some(())
+        },
+    );
+    let policy = host.core.terminal_policy()?;
+    host.core.set_terminal_policy(policy)?;
+    Ok(())
+}
