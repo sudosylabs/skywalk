@@ -35,7 +35,7 @@ use crate::{
     icons::Icon,
     settings::Settings,
     theme::{Theme, inset_ring, size, space, text},
-    ui::{Toggle, Tone, presence_dot},
+    ui::{ButtonKind, TextButton, Toggle, Tone, presence_dot},
     workbench::tabs::{Part, Surface, TabItem, TabService},
 };
 
@@ -247,14 +247,17 @@ impl Home {
     fn this_computer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let colors = theme.colors.clone();
-        let wanted = Settings::global(cx)
-            .read(cx)
-            .get()
-            .general
-            .accept_connections;
+        let settings = Settings::global(cx);
+        let wanted = settings.read(cx).wants_hosting();
+        let error = settings.read(cx).hosting_error();
         let engine = Engine::global(cx).read(cx);
         let accepting = engine.is_hosting();
-        let state = match (engine.is_opening(), engine.has_failed(), accepting, wanted) {
+        let state = match (
+            engine.is_opening(),
+            engine.has_failed() || engine.hosting_failed(),
+            accepting,
+            wanted,
+        ) {
             (true, ..) => crate::language::messages(cx).home_starting(),
             (_, true, ..) => crate::language::messages(cx).home_unavailable(),
             (_, _, true, true) => crate::language::messages(cx).home_accepting_connections(),
@@ -265,9 +268,23 @@ impl Home {
             (_, _, false, false) => crate::language::messages(cx).home_not_accepting_connections(),
         };
         let name = engine.this_computer().clone();
-        let in_use = engine.in_use_by().cloned();
+        let mut users = engine
+            .activity
+            .peers
+            .iter()
+            .map(|(connection, peer)| (Some(*connection), engine.name_of(peer, cx)))
+            .collect::<Vec<_>>();
+        if accepting
+            && users.is_empty()
+            && let Some(sample) = engine.in_use_by()
+        {
+            users.push((None, sample.clone()));
+        }
         let failed = engine.has_failed();
         div()
+            .id("host-activity")
+            .max_h(gpui_kit::relative(0.55))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(space::S2H)
@@ -306,36 +323,62 @@ impl Home {
                             crate::language::messages(cx).home_accept_connections(),
                             wanted,
                         )
-                        .disabled(failed)
+                        .disabled(failed || settings.read(cx).error().is_some())
                         .on_change(|checked, _, cx| {
                             Settings::global(cx)
-                                .update(cx, |settings, cx| {
-                                    settings.update(
-                                        move |settings| {
-                                            settings.general.accept_connections = checked
-                                        },
-                                        cx,
-                                    )
-                                })
-                                .detach();
+                                .update(cx, |settings, cx| settings.set_hosting(checked, cx));
                         }),
                     ),
             )
-            .when_some(in_use.filter(|_| accepting), |card, name| {
-                card.child(div().h(px(1.)).bg(colors.line)).child(
+            .when_some(error, |card, error| {
+                card.child(
                     div()
-                        .flex()
-                        .items_start()
-                        .gap(space::S2)
                         .text_size(text::SMALL)
-                        .line_height(gpui_kit::relative(1.45))
-                        .text_color(colors.text_secondary)
-                        .child(div().pt(px(5.)).child(presence_dot(Tone::Ok, cx)))
-                        .child(div().flex_1().min_w_0().child(SharedString::from(
-                            crate::language::messages(cx).home_in_use(name.as_ref()),
-                        ))),
+                        .child(error.message(crate::language::messages(cx))),
                 )
             })
+            .children(users.into_iter().map(|(connection, name)| {
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(colors.line)
+                    .pt(space::S2)
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(space::S2)
+                            .text_size(text::SMALL)
+                            .line_height(gpui_kit::relative(1.45))
+                            .text_color(colors.text_secondary)
+                            .child(div().pt(px(5.)).child(presence_dot(Tone::Ok, cx)))
+                            .child(div().flex_1().min_w_0().child(SharedString::from(
+                                crate::language::messages(cx).home_in_use(name.as_ref()),
+                            ))),
+                    )
+                    .when_some(connection, |row, id| {
+                        row.child(
+                            div().flex().flex_wrap().gap(space::S1).pt(space::S1).child(
+                                TextButton::new(
+                                    SharedString::from(format!("disconnect-{id}")),
+                                    crate::language::messages(cx).host_disconnect(),
+                                    ButtonKind::Secondary,
+                                )
+                                .accessibility_label(
+                                    crate::language::messages(cx)
+                                        .host_disconnect_peer(name.as_ref()),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    Engine::global(cx).update(cx, |engine, cx| {
+                                        engine.host_action(cx, move |core| {
+                                            core.stop_hosted_peer(id).is_ok()
+                                        })
+                                    })
+                                }),
+                            ),
+                        )
+                    })
+            }))
     }
 }
 

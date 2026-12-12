@@ -54,6 +54,7 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct TextButton {
     id: ElementId,
     label: SharedString,
+    accessibility_label: Option<SharedString>,
     kind: ButtonKind,
     icon: Option<Icon>,
     disabled: bool,
@@ -67,6 +68,7 @@ impl TextButton {
         Self {
             id: id.into(),
             label: label.into(),
+            accessibility_label: None,
             kind,
             icon: None,
             disabled: false,
@@ -79,6 +81,12 @@ impl TextButton {
     /// Gives the button `focus`, so its owner can put the keyboard on it.
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
+        self
+    }
+
+    /// Include the target when the visible action appears several times in a view.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -146,7 +154,10 @@ impl RenderOnce for TextButton {
         Button::new(self.id)
             .when_some(focus.as_ref(), |button, focus| button.track_focus(focus))
             .disabled(self.disabled)
-            .accessibility_label(self.label.clone())
+            .accessibility_label(
+                self.accessibility_label
+                    .unwrap_or_else(|| self.label.clone()),
+            )
             .flex()
             .flex_none()
             .items_center()

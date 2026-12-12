@@ -276,6 +276,7 @@ impl VnilinkCore {
             installation::open_or_start_fresh(start_fresh, open, || {
                 installation::start_fresh(channel)
             })?;
+        core.inner.require_local_system_notice();
         core.prepare_file_jobs(&transfers)?;
         let backends = core.initialize_native_backends(Some(screenshot_grant));
         // Paired computers show as connected only while they are reachable.

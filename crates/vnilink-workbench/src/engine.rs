@@ -17,19 +17,17 @@
 //!
 //! What paired computers may use here ([`Access`]: the sharing policy, and the remote actions
 //! allowed and supported) and this computer's own name, power and terminal limits ([`Kept`])
-//! are the engine's; [`Engine::change_sharing`], [`Engine::set_remote_actions`] and
-//! [`Engine::change_kept`] show a change at once and write it off the foreground, one after
-//! another, and the next reading shows what the engine kept.
+//! are the engine's. Access changes are serialized and take effect on screen only once
+//! the engine has read back its policy. Other preferences show the requested value while
+//! the write finishes.
 //!
 //! Some of what the engine does follows settings the workbench saves: whether it accepts
 //! connections, the video codec and stream limits of the sessions this computer starts, and
 //! the shell paired computers get. The engine keeps them only while it runs, so [`Engine`]
 //! asks for them when the installation opens and whenever they change.
 //!
-//! A paired computer that asks to use what this one shares is announced as
-//! [`EngineEvent::AdmissionRequested`]; the window puts the question to its person and
-//! answers with [`Engine::answer_admission`]. An unanswered request is declined by the
-//! engine at its deadline.
+//! The host's requests, scheduled actions and active peers come from the engine snapshot.
+//! A window can close and reopen without losing a pending decision.
 //!
 //! Pairing ([`crate::pairing`]) calls the engine itself, from [`Engine::core`], and follows
 //! the steps the engine announces here: a computer asking to be approved, the digits this
@@ -41,7 +39,7 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use futures::{
-    StreamExt as _,
+    SinkExt as _, StreamExt as _,
     channel::{mpsc, oneshot},
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
@@ -69,11 +67,6 @@ const EVENT_WAIT: Duration = Duration::from_millis(500);
 /// What the window is told of beyond the published state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineEvent {
-    /// `from` asks to start using what this computer shares; answer with
-    /// [`Engine::answer_admission`] before the engine declines it at its deadline.
-    AdmissionRequested { request: u64, from: SharedString },
-    /// Request `request` was answered, timed out, or its computer stopped waiting.
-    AdmissionEnded { request: u64 },
     /// The computer `endpoint`, which opened this computer's invitation, asks to be
     /// approved by the digits it shows.
     ControlRequested { endpoint: String },
@@ -101,6 +94,19 @@ pub struct Access {
     pub remote_actions: SystemPolicy,
     /// The remote actions this computer can carry out.
     pub supported: SystemSupport,
+}
+
+#[derive(Default)]
+enum AccessWrite {
+    #[default]
+    Idle,
+    Saving,
+    Checking {
+        requested: Access,
+        failed: bool,
+    },
+    Rejected,
+    CleanupFailed,
 }
 
 impl Access {
@@ -374,15 +380,37 @@ enum Status {
     Sample,
 }
 
+/// Active host connections, admission questions and cancellable local notices.
+#[derive(Default)]
+pub(crate) struct Activity {
+    pub requests: Vec<vnilink::AdmissionRequest>,
+    pub notices: Vec<vnilink::ScheduledSystemAction>,
+    pub peers: Vec<(u64, String)>,
+    control: Option<String>,
+    waiting: HashSet<String>,
+}
+
+impl Activity {
+    fn pending(&self) -> bool {
+        self.control.is_some() || !self.notices.is_empty() || !self.requests.is_empty()
+    }
+}
+
 pub struct Engine {
+    pub(crate) activity: Activity,
+    pub(crate) action_failed: bool,
+    read_again: bool,
+
     status: Status,
     devices: Devices,
     this_computer: SharedString,
     /// Whether the engine accepts connections now, as it last said.
     hosting: bool,
+    hosting_failed: bool,
     in_use_by: Option<SharedString>,
     /// Read with the rest; `None` until the first reading.
     access: Option<Access>,
+    access_write: AccessWrite,
     /// Read with the rest; `None` until the first reading.
     kept: Option<Kept>,
     /// Read once the installation opens; `None` until then, or when it can't list them.
@@ -390,13 +418,12 @@ pub struct Engine {
     /// Listed when the installation opens and again when asked; `None` until first listed.
     media: Option<MediaDevices>,
     listing_media: Option<Task<()>>,
-    /// Computers this one waits at to be allowed.
-    awaiting_approval: HashSet<String>,
     /// Where a Linux screen host keeps the portal's consent; known once the installation opens.
     screen_grant: Option<std::path::PathBuf>,
     /// What the engine was last asked to use from the settings, so a settings change that
     /// leaves it as it is asks for nothing.
     asked: Option<Asked>,
+    applied: Option<Asked>,
     _open: Option<Task<()>>,
     _events: Option<Task<()>>,
     refresh: Option<Task<()>>,
@@ -425,7 +452,7 @@ struct Reading {
     hosting: bool,
     this_computer: Option<String>,
     /// The paired computers using a service here now.
-    users: Vec<String>,
+    activity: Activity,
     access: Access,
     kept: Kept,
     /// Whether a terminal is open here, kept while its computer is away included.
@@ -461,14 +488,19 @@ impl Engine {
             devices: Devices::Loading,
             this_computer: SharedString::default(),
             hosting: false,
+            hosting_failed: false,
             in_use_by: None,
             access: None,
             kept: None,
             shells: None,
             media: None,
             listing_media: None,
-            awaiting_approval: HashSet::new(),
+            access_write: AccessWrite::Idle,
+            activity: Activity::default(),
+            action_failed: false,
+            read_again: false,
             asked: None,
+            applied: None,
             screen_grant: None,
             shell_waits: false,
             _open: Some(open),
@@ -489,14 +521,19 @@ impl Engine {
             devices: sample.devices(),
             this_computer: sample.this_computer(),
             hosting: true,
+            hosting_failed: false,
             in_use_by: sample.in_use_by(),
             access: Some(Access::sample()),
             kept: Some(Kept::sample(&sample.this_computer())),
             shells: Some(Shells::sample()),
             media: Some(MediaDevices::sample()),
             listing_media: None,
-            awaiting_approval: HashSet::new(),
+            access_write: AccessWrite::Idle,
+            activity: Activity::default(),
+            action_failed: false,
+            read_again: false,
             asked: None,
+            applied: None,
             screen_grant: None,
             shell_waits: false,
             _open: None,
@@ -537,6 +574,10 @@ impl Engine {
 
     /// Whether this computer accepts connections now. Before the installation is open, and
     /// when it could not be opened, it does not.
+    pub fn hosting_failed(&self) -> bool {
+        self.hosting_failed
+    }
+
     pub fn is_hosting(&self) -> bool {
         self.hosting
     }
@@ -575,22 +616,77 @@ impl Engine {
         self.access.as_ref()
     }
 
-    /// Changes what paired computers may use here. Turning something off ends its use at once.
-    pub fn change_sharing(&mut self, update: SharingPolicyUpdate, cx: &mut Context<Self>) {
-        let Some(access) = &mut self.access else {
-            return;
-        };
-        update.apply(&mut access.sharing);
-        drop(self.write(cx, move |core| core.change_sharing_policy(update)));
+    pub fn access_pending(&self) -> bool {
+        matches!(
+            self.access_write,
+            AccessWrite::Saving | AccessWrite::Checking { .. }
+        )
     }
 
-    /// Changes which remote actions paired computers may take here.
-    pub fn set_remote_actions(&mut self, policy: SystemPolicy, cx: &mut Context<Self>) {
-        let Some(access) = &mut self.access else {
+    pub fn access_notice(&self, cx: &App) -> Option<String> {
+        let words = crate::language::messages(cx);
+        match self.access_write {
+            AccessWrite::Idle => None,
+            AccessWrite::Saving | AccessWrite::Checking { .. } => {
+                Some(words.settings_access_saving())
+            }
+            AccessWrite::Rejected => Some(words.settings_access_rejected()),
+            AccessWrite::CleanupFailed => Some(words.settings_access_cleanup_failed()),
+        }
+    }
+
+    pub fn change_sharing(&mut self, update: SharingPolicyUpdate, cx: &mut Context<Self>) {
+        let Some(mut requested) = self.access else {
             return;
         };
-        access.remote_actions = policy;
-        drop(self.write(cx, move |core| core.set_system_policy(policy)));
+        update.apply(&mut requested.sharing);
+        self.save_access(requested, cx, move |core| {
+            core.change_sharing_policy(update)
+        });
+    }
+
+    pub fn set_remote_action(
+        &mut self,
+        set: fn(&mut SystemPolicy, bool),
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut requested) = self.access else {
+            return;
+        };
+        set(&mut requested.remote_actions, on);
+        self.save_access(requested, cx, move |core| {
+            let mut latest = core.system_policy()?;
+            set(&mut latest, on);
+            core.set_system_policy(latest)
+        });
+    }
+
+    fn save_access(
+        &mut self,
+        requested: Access,
+        cx: &mut Context<Self>,
+        save: impl FnOnce(&vnilink::Core) -> Result<(), vnilink::Error> + Send + 'static,
+    ) {
+        if self.access_pending() || self.access == Some(requested) {
+            return;
+        }
+        if matches!(self.status, Status::Sample) {
+            self.access = Some(requested);
+            cx.notify();
+            return;
+        }
+        self.access_write = AccessWrite::Saving;
+        let written = self.write(cx, save);
+        cx.spawn(async move |this, cx| {
+            let failed = !matches!(written.await, Ok(Ok(())));
+            this.update(cx, |engine, cx| {
+                engine.access_write = AccessWrite::Checking { requested, failed };
+                engine.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// What the engine keeps of this computer's own settings; `None` until it is read.
@@ -683,19 +779,52 @@ impl Engine {
         written
     }
 
-    /// Answers admission request `request`. An answer to a request that already ended is
-    /// ignored by the engine.
-    pub fn answer_admission(&self, request: u64, allow: bool, cx: &mut Context<Self>) {
-        let Status::Open(core) = &self.status else {
-            return;
-        };
-        let core = core.clone();
-        cx.background_spawn(async move {
-            if let Err(error) = core.core().answer_admission_request(request, allow) {
-                tracing::info!(target: "vnilink::workbench", %error, "an admission answer was not taken");
-            }
+    pub(crate) fn host_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&VnilinkCore) -> bool + Send + 'static,
+    ) {
+        let Some(core) = self.core() else { return };
+        cx.spawn(async move |this, cx| {
+            let success = cx.background_spawn(async move { action(&core) }).await;
+            this.update(cx, |engine, cx| {
+                engine.action_failed |= !success;
+                engine.refresh(cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
+    }
+
+    pub fn answer_admission(&mut self, id: u64, allow: bool, cx: &mut Context<Self>) {
+        if self
+            .activity
+            .requests
+            .first()
+            .is_none_or(|request| request.id != id)
+        {
+            return;
+        }
+        self.host_action(cx, move |core| {
+            core.core().answer_admission_request(id, allow).is_ok()
+        });
+    }
+
+    pub fn show_notice(&self, id: u64, cx: &App) {
+        if let Some(core) = self.core() {
+            cx.background_spawn(async move {
+                core.core().system_notice_presented(id);
+            })
+            .detach();
+        }
+    }
+
+    pub fn cancel_notice(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.host_action(cx, move |core| {
+            matches!(core.cancel_system_action(id),
+            Ok(operation) if operation.state == vnilink_app::FfiOperationState::Cancelled)
+        });
     }
 
     fn opened(&mut self, opened: Result<vnilink_app::Opened, FfiError>, cx: &mut Context<Self>) {
@@ -770,19 +899,17 @@ impl Engine {
     /// Hands each of the engine's events to [`Engine::handle`] on the foreground, until the
     /// returned task is dropped.
     fn follow(&self, subscription: vnilink::EventSubscription, cx: &mut Context<Self>) -> Task<()> {
-        let (sender, mut receiver) = mpsc::unbounded();
+        let (mut sender, mut receiver) = mpsc::channel(64);
         let thread = std::thread::Builder::new()
             .name("vnilink-workbench-events".into())
             .spawn(move || {
                 while !sender.is_closed() {
-                    if let Some(event) = subscription.recv_timeout(EVENT_WAIT) {
-                        // Events the window missed are read again from the snapshot below.
-                        if subscription.take_lagged() > 0 {
-                            tracing::debug!(target: "vnilink::workbench", "engine events were dropped");
-                        }
-                        if sender.unbounded_send(event).is_err() {
-                            break;
-                        }
+                    let event = subscription.recv_timeout(EVENT_WAIT);
+                    let missed = subscription.take_lagged() > 0;
+                    // Bound the handoff even if rendering stalls. The upstream ring
+                    // reports overflow so the foreground can reconcile from source.
+                    if futures::executor::block_on(sender.send((event, missed))).is_err() {
+                        break;
                     }
                 }
             });
@@ -790,9 +917,16 @@ impl Engine {
             tracing::warn!(target: "vnilink::workbench", %error, "the engine's events could not be followed");
         }
         cx.spawn(async move |this, cx| {
-            while let Some(event) = receiver.next().await {
+            while let Some((event, missed)) = receiver.next().await {
                 if this
-                    .update(cx, |engine, cx| engine.handle(event, cx))
+                    .update(cx, |engine, cx| {
+                        if missed || (event.is_none() && engine.activity.pending()) {
+                            engine.refresh(cx);
+                        }
+                        if let Some(event) = event {
+                            engine.handle(event, cx);
+                        }
+                    })
                     .is_err()
                 {
                     break;
@@ -803,43 +937,13 @@ impl Engine {
 
     fn handle(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
-            CoreEvent::AdmissionRequested {
-                request_id,
-                endpoint_id,
-                ..
-            } => {
-                let from = self.name_of(&endpoint_id, cx);
-                cx.emit(EngineEvent::AdmissionRequested {
-                    request: request_id,
-                    from,
-                });
-            }
-            CoreEvent::AdmissionRequestEnded { request_id } => {
-                cx.emit(EngineEvent::AdmissionEnded {
-                    request: request_id,
-                });
-            }
-            CoreEvent::AdmissionWaiting {
-                endpoint_id,
-                waiting,
-            } => {
-                if waiting {
-                    self.awaiting_approval.insert(endpoint_id);
-                } else {
-                    self.awaiting_approval.remove(&endpoint_id);
-                }
-                self.refresh(cx);
-            }
-            CoreEvent::ControlRequested { endpoint_id } => {
-                cx.emit(EngineEvent::ControlRequested {
-                    endpoint: endpoint_id,
-                });
-            }
-            CoreEvent::ControlRequestEnded { endpoint_id } => {
-                cx.emit(EngineEvent::ControlRequestEnded {
-                    endpoint: endpoint_id,
-                });
-            }
+            CoreEvent::AdmissionRequested { .. }
+            | CoreEvent::AdmissionRequestEnded { .. }
+            | CoreEvent::AdmissionWaiting { .. }
+            | CoreEvent::ControlRequested { .. }
+            | CoreEvent::ControlRequestEnded { .. }
+            | CoreEvent::SystemActionScheduled { .. }
+            | CoreEvent::SystemActionEnded { .. } => self.refresh(cx),
             CoreEvent::ControlCheck { endpoint_id, check } => {
                 cx.emit(EngineEvent::ControlCheck {
                     endpoint: endpoint_id,
@@ -898,20 +1002,42 @@ impl Engine {
         }
     }
 
-    /// Reads the engine's state again, replacing a read still in progress.
+    /// Coalesce bursts without discarding the result of a running read.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Status::Open(core) = &self.status else {
             return;
         };
         let core = core.clone();
+        if self.refresh.is_some() {
+            self.read_again = true;
+            return;
+        }
         self.refresh = Some(cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_spawn(async move { read(core.core()) })
                 .await;
-            this.update(cx, |engine, cx| match reading {
+            this.update(cx, |engine, cx| {
+                engine.refresh.take();
+                // Do not publish a pre-write snapshot as a readback.
+                if std::mem::take(&mut engine.read_again) {
+                    engine.refresh(cx);
+                    if engine.access_pending() { return; }
+                }
+                match reading {
                 Ok(reading) => engine.publish(reading, cx),
                 Err(error) => {
                     tracing::warn!(target: "vnilink::workbench", %error, "the engine could not be read");
+                    engine.activity = Activity::default();
+                    engine.access = None;
+                    engine.kept = None;
+                    engine.access_write = AccessWrite::Rejected;
+                    engine.devices = Devices::Unavailable(Unavailable::Failed);
+                    if matches!(error, vnilink::Error::ShutDown | vnilink::Error::StoreRecoveryRequired) {
+                        engine.status = Status::Failed;
+                        engine.hosting = false;
+                    }
+                    cx.notify();
+                }
                 }
             })
             .ok();
@@ -923,7 +1049,7 @@ impl Engine {
             .devices
             .into_iter()
             .map(|device| {
-                let awaiting = self.awaiting_approval.contains(&device.endpoint_id);
+                let awaiting = reading.activity.waiting.contains(&device.endpoint_id);
                 Device {
                     name: device
                         .pet_name
@@ -938,7 +1064,20 @@ impl Engine {
                 }
             })
             .collect();
-        self.in_use_by = reading.users.first().map(|peer| {
+        let newly_pending = reading.activity.pending() && !self.activity.pending();
+        if self.activity.control != reading.activity.control {
+            if let Some(endpoint) = self.activity.control.take() {
+                cx.emit(EngineEvent::ControlRequestEnded { endpoint });
+            }
+            if let Some(endpoint) = reading.activity.control.clone() {
+                cx.emit(EngineEvent::ControlRequested { endpoint });
+            }
+        }
+        self.activity = reading.activity;
+        if newly_pending && matches!(self.status, Status::Open(_)) {
+            cx.defer(|cx| crate::app::reopen(cx));
+        }
+        self.in_use_by = self.activity.peers.first().map(|(_, peer)| {
             devices
                 .iter()
                 .find(|device| device.id.as_ref() == peer)
@@ -948,6 +1087,17 @@ impl Engine {
         self.devices = Devices::Ready(devices);
         self.hosting = reading.hosting;
         if self.writes == 0 {
+            if let AccessWrite::Checking { requested, failed } = self.access_write {
+                self.access_write = if requested.sharing != reading.access.sharing
+                    || requested.remote_actions != reading.access.remote_actions
+                {
+                    AccessWrite::Rejected
+                } else if failed {
+                    AccessWrite::CleanupFailed
+                } else {
+                    AccessWrite::Idle
+                };
+            }
             self.access = Some(reading.access);
             self.kept = Some(reading.kept);
         }
@@ -964,24 +1114,45 @@ impl Engine {
         let Status::Open(core) = &self.status else {
             return;
         };
-        let wanted = Asked::from(Settings::global(cx).read(cx).get());
+        let settings = Settings::global(cx);
+        let mut wanted = Asked::from(settings.read(cx).get());
+        wanted.hosting = settings.read(cx).wants_hosting();
         let retry_shell = std::mem::take(&mut self.shell_waits);
         if self.asked.as_ref() == Some(&wanted) && !retry_shell {
             return;
         }
-        let before = self.asked.replace(wanted.clone());
+        self.asked = Some(wanted.clone());
         let core = core.clone();
         let previous = self.settings_change.take();
         self.settings_change = Some(cx.spawn(async move |this, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
-            let applied = cx
-                .background_spawn(async move { wanted.apply(&core, before.as_ref(), retry_shell) })
+            let Ok(before) = this.read_with(cx, |engine, _| engine.applied.clone()) else {
+                return;
+            };
+            let (wanted, applied) = cx
+                .background_spawn(async move {
+                    let result = wanted.apply(&core, before.as_ref(), retry_shell);
+                    (wanted, result)
+                })
                 .await;
-            if applied.shell_waits {
-                this.update(cx, |engine, _| engine.shell_waits = true).ok();
-            }
+            this.update(cx, |engine, cx| {
+                engine.shell_waits |= applied.shell_waits;
+                if applied.hosting_failed {
+                    if engine.asked.as_ref() == Some(&wanted) {
+                        engine.asked = None;
+                    }
+                    engine.applied = None;
+                    engine.hosting_failed = true;
+                } else {
+                    engine.applied = Some(wanted);
+                    engine.hosting_failed = false;
+                }
+                engine.refresh(cx);
+                cx.notify();
+            })
+            .ok();
         }));
     }
 }
@@ -1029,15 +1200,13 @@ impl Asked {
     fn apply(&self, core: &VnilinkCore, before: Option<&Self>, retry_shell: bool) -> Applied {
         let mut applied = Applied::default();
         let changed = |differs: &dyn Fn(&Self) -> bool| before.is_none_or(differs);
-        if changed(&|before| before.hosting != self.hosting) {
-            let hosting = if self.hosting {
-                core.start_hosting()
-            } else {
-                core.stop_hosting()
-            };
-            if let Err(error) = hosting {
-                tracing::warn!(target: "vnilink::workbench", %error, wanted = self.hosting, "hosting could not be changed");
-            }
+        let toggle = changed(&|before| before.hosting != self.hosting);
+        if toggle
+            && !self.hosting
+            && let Err(error) = core.stop_hosting()
+        {
+            tracing::warn!(target: "vnilink::workbench", %error, "hosting could not be stopped");
+            applied.hosting_failed = true;
         }
         if changed(&|before| before.codec != self.codec)
             && let Err(error) = core.core().set_desktop_codec_default(self.codec)
@@ -1070,27 +1239,38 @@ impl Asked {
                 tracing::warn!(target: "vnilink::workbench", %error, "the cameras could not be offered");
             }
         }
-        if changed(&|before| {
-            before.media.microphone != self.media.microphone
-                || before.media.system_audio != self.media.system_audio
-        }) {
-            let ids = |source: &AudioSource, default: &str| match source {
+        for (kind, source, default, previous) in [
+            (
+                FfiAudioKind::Microphone,
+                &self.media.microphone,
+                DEFAULT_MICROPHONE,
+                before.map(|previous| &previous.media.microphone),
+            ),
+            (
+                FfiAudioKind::System,
+                &self.media.system_audio,
+                DEFAULT_SYSTEM,
+                before.map(|previous| &previous.media.system_audio),
+            ),
+        ] {
+            if previous == Some(source) {
+                continue;
+            }
+            let ids = match source {
                 AudioSource::SystemDefault => vec![default.to_owned()],
                 AudioSource::Off => Vec::new(),
                 AudioSource::Device(id) => vec![id.clone()],
             };
-            let offered = core.enable_native_audio(
-                ids(&self.media.microphone, DEFAULT_MICROPHONE),
-                ids(&self.media.system_audio, DEFAULT_SYSTEM),
-            );
-            // A chosen device that is not connected offers no sound rather than the last
-            // choice's.
-            if let Err(error) = offered {
-                tracing::warn!(target: "vnilink::workbench", %error, "the sound sources could not be offered");
-                if let Err(error) = core.enable_native_audio(Vec::new(), Vec::new()) {
-                    tracing::warn!(target: "vnilink::workbench", %error, "sound could not be turned off");
-                }
+            if let Err(error) = core.set_native_audio_source(kind, ids) {
+                tracing::warn!(target: "vnilink::workbench", %error, ?kind, "the sound source could not be offered");
             }
+        }
+        if toggle
+            && self.hosting
+            && let Err(error) = core.start_hosting()
+        {
+            tracing::warn!(target: "vnilink::workbench", %error, "hosting could not be started");
+            applied.hosting_failed = true;
         }
         applied
     }
@@ -1099,6 +1279,7 @@ impl Asked {
 /// What asking the engine left to do.
 #[derive(Debug, Default)]
 struct Applied {
+    hosting_failed: bool,
     /// The shell was refused while a terminal is open, so it is asked for again later.
     shell_waits: bool,
 }
@@ -1133,17 +1314,26 @@ fn read(core: &vnilink::Core) -> Result<Reading, vnilink::Error> {
         remote_actions: core.system_policy()?,
         supported: core.system_support()?.0,
     };
-    let users = core
+    let mut peers: Vec<_> = core
         .hosted_services()?
         .into_iter()
         .filter(|service| service.phase == ServicePhase::Active)
-        .map(|service| service.peer_id)
+        .map(|service| (service.connection_id, service.peer_id))
         .collect();
+    peers.sort();
+    peers.dedup();
+    let activity = Activity {
+        requests: core.admission_requests()?,
+        notices: core.scheduled_system_actions()?,
+        peers,
+        waiting: core.awaiting_approval()?.into_iter().collect(),
+        control: core.control_request()?.map(|request| request.endpoint_id),
+    };
     Ok(Reading {
         devices: snapshot.devices,
         hosting: snapshot.hosting,
         this_computer: name.chosen.or(name.system),
-        users,
+        activity,
         access,
         kept,
         terminal_open: !core.hosted_terminal_sessions()?.is_empty(),
@@ -1214,13 +1404,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_reading_taken_while_a_sharing_change_is_written_does_not_undo_it(cx: &mut TestAppContext) {
+    fn a_rejected_write_cannot_publish_the_requested_policy(cx: &mut TestAppContext) {
         let engine = cx.new(|_| Engine::sample(Sample::Empty));
         let reading = || Reading {
             devices: Vec::new(),
             hosting: true,
             this_computer: None,
-            users: Vec::new(),
+            activity: Activity::default(),
             access: Access::sample(),
             kept: Kept::sample("Studio Mac"),
             terminal_open: false,
@@ -1229,26 +1419,32 @@ mod tests {
             engine.read_with(cx, |engine, _| engine.access().expect("read").sharing.files)
         };
         engine.update(cx, |engine, cx| {
+            let mut requested = engine.access.unwrap();
+            requested.sharing.files = false;
+            engine.access_write = AccessWrite::Checking {
+                requested,
+                failed: true,
+            };
             engine.writes = 1;
-            engine.change_sharing(
-                SharingPolicyUpdate {
-                    files: Some(false),
-                    ..SharingPolicyUpdate::default()
-                },
-                cx,
-            );
             engine.publish(reading(), cx);
-        });
-        assert!(!files(&engine, cx), "the change shows until it is written");
-
-        engine.update(cx, |engine, cx| {
-            engine.writes = 0;
-            engine.publish(reading(), cx);
+            assert!(engine.access_pending());
         });
         assert!(
             files(&engine, cx),
-            "once written, the engine's reading wins"
+            "the last effective policy remains visible"
         );
+        engine.update(cx, |engine, cx| {
+            engine.writes = 0;
+            engine.publish(reading(), cx);
+            assert!(matches!(engine.access_write, AccessWrite::Rejected));
+            engine.access_write = AccessWrite::Checking {
+                requested: engine.access.unwrap(),
+                failed: true,
+            };
+            engine.publish(reading(), cx);
+            assert!(matches!(engine.access_write, AccessWrite::CleanupFailed));
+        });
+        assert!(files(&engine, cx));
     }
 
     #[gpui::test]
@@ -1258,7 +1454,6 @@ mod tests {
         let engine = cx.new(|_| Engine::sample(Sample::Empty));
         cx.update(crate::language::english);
         engine.update(cx, |engine, cx| {
-            engine.awaiting_approval.insert("c0ffee00aa".into());
             engine.publish(
                 Reading {
                     devices: vec![
@@ -1268,7 +1463,11 @@ mod tests {
                     ],
                     hosting: true,
                     this_computer: Some("Atelier".into()),
-                    users: vec!["d00dd00d42".into()],
+                    activity: Activity {
+                        waiting: HashSet::from(["c0ffee00aa".into()]),
+                        peers: vec![(1, "d00dd00d42".into())],
+                        ..Activity::default()
+                    },
                     access: Access::sample(),
                     kept: Kept::sample("Studio Mac"),
                     terminal_open: false,

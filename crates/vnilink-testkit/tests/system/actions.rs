@@ -757,3 +757,20 @@ fn system_availability_follows_native_bits_not_adapter_presence() -> TestResult 
     );
     Ok(())
 }
+
+#[test]
+fn the_workbench_cancels_an_unseen_restart_before_dispatch() -> TestResult {
+    let _trace = traced();
+    let fake = Arc::new(FakeSystem::full());
+    let session = SystemSession::open(fake, Some(RESTART_AND_SHUTDOWN))?;
+    let host = &session.pair.host.core;
+    host.require_local_system_notice();
+    host.set_system_action_notice(Duration::ZERO);
+    let operation = session.service.execute(SystemAction::Restart)?;
+    vnilink_testkit::wait_for("unseen restart cancelled", DEFAULT_WAIT, || {
+        (session.service.operation(operation.id).ok()?.state == OperationState::Cancelled)
+            .then_some(())
+    });
+    assert!(host.scheduled_system_actions()?.is_empty());
+    Ok(())
+}

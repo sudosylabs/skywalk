@@ -11,13 +11,13 @@
 //!
 //! The file holds only what differs from the defaults, so a default changed in a later version
 //! reaches everyone who never chose otherwise. A file that cannot be read is kept as it is for
-//! the person to correct: the app runs on the defaults and saves nothing until it restarts.
+//! the person to correct: hosting and media stay off and the file is left alone until restart.
 
 pub mod model;
 
 use std::{
     fs, io,
-    io::Write as _,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -59,6 +59,11 @@ pub struct Settings {
     path: PathBuf,
     current: UserSettings,
     unreadable: bool,
+    // A stop takes effect before disk I/O. Only a successful explicit enable
+    // can lift it, even when an unrelated preference is saved later.
+    stopped: bool,
+    hosting_save: Option<Task<()>>,
+    hosting_error: Option<SaveError>,
     /// The change being saved; the next one waits for it.
     saving: Shared<LocalBoxFuture<'static, ()>>,
 }
@@ -74,12 +79,22 @@ impl Settings {
     pub fn load(path: PathBuf) -> Self {
         let (current, unreadable) = match read(&path) {
             Some(settings) => (settings, false),
-            None => (UserSettings::default(), true),
+            None => {
+                let mut safe = UserSettings::default();
+                safe.general.accept_connections = false;
+                safe.media.camera = model::Camera::Off;
+                safe.media.microphone = model::AudioSource::Off;
+                safe.media.system_audio = model::AudioSource::Off;
+                (safe, true)
+            }
         };
         Self {
             path,
             current,
             unreadable,
+            stopped: false,
+            hosting_save: None,
+            hosting_error: None,
             saving: futures::future::ready(()).boxed_local().shared(),
         }
     }
@@ -114,6 +129,39 @@ impl Settings {
     /// Why nothing can be changed, when the file could not be read.
     pub fn error(&self) -> Option<SaveError> {
         self.unreadable.then_some(SaveError::Unreadable)
+    }
+
+    pub fn wants_hosting(&self) -> bool {
+        !self.stopped && self.current.general.accept_connections
+    }
+
+    pub fn hosting_error(&self) -> Option<SaveError> {
+        self.error().or_else(|| self.hosting_error.clone())
+    }
+
+    pub fn set_hosting(&mut self, accept: bool, cx: &mut Context<Self>) {
+        if !accept {
+            self.stopped = true;
+        }
+        self.hosting_error = None;
+        cx.notify();
+        let write = self.update(
+            move |settings| settings.general.accept_connections = accept,
+            cx,
+        );
+        // Replacing the observer supersedes an earlier enable. The serialized
+        // writes themselves still finish in order.
+        self.hosting_save = Some(cx.spawn(async move |this, cx| {
+            let result = write.await;
+            this.update(cx, |settings, cx| {
+                if accept && result.is_ok() {
+                    settings.stopped = false;
+                }
+                settings.hosting_error = result.err();
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Applies `change` once the changes before it are saved, and publishes the result once it
@@ -159,12 +207,27 @@ impl Settings {
 
 /// The settings in `path`: the defaults when it does not exist, `None` when it cannot be read.
 fn read(path: &Path) -> Option<UserSettings> {
-    match fs::metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(UserSettings::default()),
-        Err(_) => None,
-        Ok(metadata) if metadata.len() > MAX_FILE_BYTES => None,
-        Ok(_) => serde_json::from_slice(&fs::read(path).ok()?).ok(),
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Some(UserSettings::default());
+        }
+        Err(_) => return None,
+        Ok(_) => {}
     }
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// The file's text: the settings that differ from their defaults.
@@ -265,11 +328,59 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_failed_stop_save_stays_off_until_explicitly_enabled(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let settings = cx.new(|_| Settings::load(path.clone()));
+        fs::create_dir(&path).unwrap();
+        settings.update(cx, |settings, cx| settings.set_hosting(false, cx));
+        assert!(!settings.read_with(cx, |settings, _| settings.wants_hosting()));
+        cx.run_until_parked();
+        assert_eq!(
+            settings.read_with(cx, |settings, _| settings.hosting_error()),
+            Some(SaveError::Write)
+        );
+        fs::remove_dir(&path).unwrap();
+        settings
+            .update(cx, |settings, cx| {
+                settings.update(|s| s.appearance.theme = Theme::Dark, cx)
+            })
+            .await
+            .unwrap();
+        assert!(!settings.read_with(cx, |settings, _| settings.wants_hosting()));
+        settings.update(cx, |settings, cx| settings.set_hosting(true, cx));
+        cx.run_until_parked();
+        assert!(settings.read_with(cx, |settings, _| settings.wants_hosting()));
+    }
+
+    #[test]
+    fn only_a_missing_preference_file_gets_fresh_defaults() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        assert!(Settings::load(path.clone()).wants_hosting());
+        assert!(!Settings::load(folder.path().into()).wants_hosting());
+        fs::write(&path, vec![b' '; MAX_FILE_BYTES as usize + 1]).unwrap();
+        assert!(!Settings::load(path).wants_hosting());
+        #[cfg(unix)]
+        {
+            let link = folder.path().join("link");
+            std::os::unix::fs::symlink(folder.path().join("missing"), &link).unwrap();
+            assert!(!Settings::load(link).wants_hosting());
+        }
+    }
+
+    #[gpui::test]
     async fn an_unreadable_file_is_kept_and_nothing_is_saved(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.json");
         fs::write(&path, "{ \"appearance\": ").unwrap();
         let settings = cx.new(|_| Settings::load(path.clone()));
+        settings.read_with(cx, |settings, _| {
+            assert!(!settings.wants_hosting());
+            assert_eq!(settings.get().media.camera, model::Camera::Off);
+            assert_eq!(settings.get().media.microphone, model::AudioSource::Off);
+            assert_eq!(settings.get().media.system_audio, model::AudioSource::Off);
+        });
         let refused = settings.update(cx, |settings, cx| {
             settings.update(|settings| settings.appearance.theme = Theme::Dark, cx)
         });

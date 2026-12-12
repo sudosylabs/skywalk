@@ -766,7 +766,7 @@ impl SettingsPage {
                         (definition.title)(messages(cx)),
                         access.is_some_and(|access| get(&access.sharing)),
                     )
-                    .disabled(access.is_none())
+                    .disabled(access.is_none() || Engine::global(cx).read(cx).access_pending())
                     .on_change(move |on, _, cx| {
                         let update = set(on);
                         // A paired computer never makes this computer's system ask; turning
@@ -807,15 +807,12 @@ impl SettingsPage {
                                 (definition.title)(messages(cx)),
                                 access.is_some_and(|access| get(&access.remote_actions)),
                             )
-                            .disabled(access.is_none())
+                            .disabled(
+                                access.is_none() || Engine::global(cx).read(cx).access_pending(),
+                            )
                             .on_change(move |on, _, cx| {
                                 Engine::global(cx).update(cx, |engine, cx| {
-                                    let Some(access) = engine.access() else {
-                                        return;
-                                    };
-                                    let mut policy = access.remote_actions;
-                                    set(&mut policy, on);
-                                    engine.set_remote_actions(policy, cx);
+                                    engine.set_remote_action(set, on, cx);
                                 });
                             })
                             .into_any_element(),
@@ -837,6 +834,18 @@ impl SettingsPage {
                     .into_any_element(),
                 )
             }
+            (RowKind::Hosting, _) => Some(
+                Toggle::new(
+                    SharedString::from(id.clone()),
+                    (definition.title)(messages(cx)),
+                    Settings::global(cx).read(cx).wants_hosting(),
+                )
+                .disabled(disabled)
+                .on_change(|on, _, cx| {
+                    Settings::global(cx).update(cx, |settings, cx| settings.set_hosting(on, cx));
+                })
+                .into_any_element(),
+            ),
             (RowKind::SignIn, _) => {
                 let state = self.sign_in.unwrap_or(SignIn::Unsupported);
                 let page = page.clone();
@@ -917,7 +926,7 @@ fn engine_unread(section: &Section, cx: &App) -> Option<String> {
     let engine = Engine::global(cx).read(cx);
     let shares = section.rows.iter().any(|row| row.kind.reads_access());
     if engine.access().is_some() && engine.kept().is_some() {
-        None
+        shares.then(|| engine.access_notice(cx)).flatten()
     } else if engine.has_failed() {
         Some(if shares {
             messages(cx).settings_control_sharing_unavailable()
@@ -934,6 +943,14 @@ fn engine_unread(section: &Section, cx: &App) -> Option<String> {
 impl SettingsPage {
     /// What keeps the sign-in switch from doing what it shows, under its section.
     fn sign_in_note(&self, section: &Section, cx: &App) -> Option<String> {
+        if section
+            .rows
+            .iter()
+            .any(|row| matches!(row.kind, RowKind::Hosting))
+            && let Some(error) = Settings::global(cx).read(cx).hosting_error()
+        {
+            return Some(error.message(messages(cx)));
+        }
         if !section
             .rows
             .iter()

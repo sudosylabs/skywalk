@@ -102,6 +102,7 @@ pub enum RowKind {
     Media(MediaKind),
     /// Whether VniLink starts when the person signs in, as the system keeps it.
     SignIn,
+    Hosting,
     /// Something paired computers may use here, as the engine keeps it.
     Sharing {
         get: fn(&SharingPolicy) -> bool,
@@ -540,11 +541,10 @@ fn general() -> Page {
                 None,
                 None,
                 vec![
-                    Row::switch(
+                    Row::other(
                         Messages::settings_accept_connections_from_paired_computers,
                         Some(Messages::settings_accept_connections_help),
-                        |settings| settings.general.accept_connections,
-                        |settings, on| settings.general.accept_connections = on,
+                        RowKind::Hosting,
                     ),
                     Row::other(
                         Messages::settings_start_when_you_sign_in,

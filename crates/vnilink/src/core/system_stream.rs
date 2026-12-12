@@ -403,6 +403,31 @@ impl Core {
         Ok(scheduled)
     }
 
+    /// Requires a live local cancel control for every new restart and shutdown.
+    /// The workbench enables this once before accepting any connections.
+    pub fn require_local_system_notice(&self) {
+        let _engine = self.engine();
+        self.shared
+            .require_local_notice
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The local UI rendered the notice and cancel control for this operation.
+    pub fn system_notice_presented(&self, id: u64) {
+        let _engine = self.engine();
+        let mut state = lock(&self.shared.state);
+        if state.privacy.is_some() {
+            return;
+        }
+        if let Some(notice) = state
+            .system_operations
+            .get_mut(&id)
+            .and_then(|record| record.notice.as_mut())
+        {
+            notice.presented(std::time::Instant::now());
+        }
+    }
+
     /// Cancels a restart or shutdown counting down on this computer, as its
     /// user chose in the notice. One that already ended is left as it is.
     pub fn cancel_system_action(&self, id: u64) -> Result<SystemOperation, Error> {
@@ -728,6 +753,11 @@ async fn execute(
         let now = std::time::Instant::now();
         let notice = scheduled.then(|| Notice {
             deadline: now + *lock(&shared.system_notice),
+            confirm_by: shared
+                .require_local_notice
+                .load(std::sync::atomic::Ordering::Acquire)
+                .then_some(now + Notice::VISIBILITY),
+            presented: false,
             run_now: false,
             wake: Arc::new(tokio::sync::Notify::new()),
         });
@@ -794,6 +824,17 @@ async fn run_scheduled(
             if record.operation.state != OperationState::Scheduled {
                 return;
             }
+            if notice.hidden(std::time::Instant::now())
+                || (notice.confirm_by.is_some() && state.privacy.is_some())
+            {
+                drop(state);
+                crate::ignored!(
+                    crate::trace::SYSTEM,
+                    "an operation already settled needs no change",
+                    cancel(&shared, None, id, "the host cancel control is unavailable")
+                );
+                return;
+            }
             let asker_present = asker_present(&state, &admission);
             if !asker_present {
                 drop(state);
@@ -821,6 +862,19 @@ async fn run_scheduled(
             return;
         };
         if record.operation.state != OperationState::Scheduled {
+            return;
+        }
+        if record
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.hidden(std::time::Instant::now()))
+        {
+            drop(state);
+            crate::ignored!(
+                crate::trace::SYSTEM,
+                "an operation already settled needs no change",
+                cancel(&shared, None, id, "the host cancel control is unavailable")
+            );
             return;
         }
         record.notice = None;

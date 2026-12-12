@@ -673,11 +673,7 @@ fn waiting(what: String, cx: &App) -> impl IntoElement {
 
 /// Turns on accepting connections, as the toggle on Home does.
 fn accept_connections(cx: &mut App) {
-    Settings::global(cx)
-        .update(cx, |settings, cx| {
-            settings.update(|settings| settings.general.accept_connections = true, cx)
-        })
-        .detach();
+    Settings::global(cx).update(cx, |settings, cx| settings.set_hosting(true, cx));
 }
 
 #[cfg(test)]

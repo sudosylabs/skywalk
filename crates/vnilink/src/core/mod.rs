@@ -590,6 +590,7 @@ struct Shared {
     privacy_serial: Mutex<()>,
     /// [`crate::system::SYSTEM_ACTION_NOTICE`], shortened by tests.
     system_notice: Mutex<Duration>,
+    require_local_notice: std::sync::atomic::AtomicBool,
     /// The name other computers are told, when a test gives this engine
     /// one; otherwise the operating system's.
     hostname: Mutex<Option<String>>,

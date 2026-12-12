@@ -5,11 +5,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The window: its titlebar of tabs above the active tab's view,
-//! the tab service they share, and the commands that act on them. The window also puts the engine's admission requests
-//! to its person, one at a time, with Decline as the default answer, and shows the pairing
-//! sheet over everything while pairing is on screen. F6 and Shift+F6 move the keyboard
-//! between the window's parts: the titlebar's tabs, then the parts of the active tab.
+//! The window owns the titlebar, the tab service and the commands that act on them.
+//! F6 and Shift+F6 visit the tabs, any pending host decisions and the active view's
+//! parts. Pairing has its own modal sheet above the workbench.
 
 pub mod camera;
 pub mod files;
@@ -19,13 +17,12 @@ pub mod terminal;
 mod texture;
 pub mod titlebar;
 
-use std::collections::VecDeque;
+mod activity;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement, Pixels, PromptLevel, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseMoveEvent, ParentElement, Pixels, Render, Role, StatefulInteractiveElement as _, Styled,
+    Subscription, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 
 use self::{
@@ -37,7 +34,7 @@ use crate::{
         ExportDiagnostics, Minimize, OpenInvitation, OpenLogsFolder, OpenSettings, PairComputer,
         ToggleFullScreen, Zoom,
     },
-    engine::{Engine, EngineEvent},
+    engine::Engine,
     home::{self, Home, pages::PageId},
     pairing::{Pairing, sheet::PairingSheet},
     theme::Theme,
@@ -57,23 +54,16 @@ actions!(
 /// The key context the workbench's bindings apply in.
 pub const KEY_CONTEXT: &str = "Workbench";
 
-/// An admission request waiting to be put to the person.
-struct Admission {
-    request: u64,
-    from: SharedString,
-}
-
 pub struct Workbench {
     tabs: Entity<TabService>,
     titlebar: Entity<Titlebar>,
+    host_activity: FocusHandle,
     pairing: Entity<PairingSheet>,
-    /// Requests not yet asked, oldest first.
-    admissions: VecDeque<Admission>,
-    /// The request the person is being asked now.
-    asking: Option<u64>,
     /// In full screen the titlebar is hidden, and shown over the view while the pointer is
     /// at the top of the screen.
     titlebar_shown: bool,
+    /// F6 must first mount the full-screen tab list before walking its tab stops.
+    focus_titlebar: bool,
     _tabs_changed: Subscription,
     _engine: Subscription,
     _pairing: Subscription,
@@ -92,88 +82,28 @@ impl Workbench {
         tabs::open(&tabs, home, window, cx);
         let titlebar = cx.new(|cx| Titlebar::new(tabs.clone(), cx));
         let subscription = cx.subscribe(&tabs, |_, _, _: &TabsChanged, cx| cx.notify());
-        let engine = cx.subscribe_in(&Engine::global(cx), window, Self::engine_event);
+        let engine = cx.observe(&Engine::global(cx), |_, _, cx| cx.notify());
         let pairing = cx.new(|cx| PairingSheet::new(window, cx));
         let shown = cx.observe(&Pairing::global(cx), |_, _, cx| cx.notify());
         Self {
             tabs,
             titlebar,
+            host_activity: cx.focus_handle(),
             pairing,
             _pairing: shown,
-            admissions: VecDeque::new(),
-            asking: None,
             titlebar_shown: false,
+            focus_titlebar: false,
             _tabs_changed: subscription,
             _engine: engine,
         }
     }
 
-    fn engine_event(
-        &mut self,
-        _: &Entity<Engine>,
-        event: &EngineEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            EngineEvent::AdmissionRequested { request, from } => {
-                self.admissions.push_back(Admission {
-                    request: *request,
-                    from: from.clone(),
-                });
-                self.ask_next(window, cx);
-            }
-            // A request already being asked stays on screen: the engine ignores its answer.
-            EngineEvent::AdmissionEnded { request } => {
-                self.admissions
-                    .retain(|admission| admission.request != *request);
-            }
-            // Pairing follows these itself.
-            EngineEvent::ControlRequested { .. }
-            | EngineEvent::ControlRequestEnded { .. }
-            | EngineEvent::ControlCheck { .. }
-            | EngineEvent::Reached { .. }
-            | EngineEvent::ConnectFailed { .. }
-            | EngineEvent::FolderChanged { .. } => {}
-        }
-    }
-
-    /// Puts the oldest waiting request to the person, unless one is being asked.
-    fn ask_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.asking.is_some() {
-            return;
-        }
-        let Some(Admission { request, from }) = self.admissions.pop_front() else {
-            return;
-        };
-        self.asking = Some(request);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &crate::language::messages(cx).consent_request(from.as_ref()),
-            Some(&crate::language::messages(cx).consent_help()),
-            &[
-                crate::language::messages(cx).consent_decline().as_str(),
-                crate::language::messages(cx).consent_allow().as_str(),
-            ],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            // A prompt closed without an answer declines.
-            let allow = answer.await.ok() == Some(1);
-            this.update_in(cx, |workbench, window, cx| {
-                Engine::global(cx)
-                    .update(cx, |engine, cx| engine.answer_admission(request, allow, cx));
-                workbench.asking = None;
-                workbench.ask_next(window, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// The window's parts in order: the titlebar's tabs, then the active tab's own.
+    /// Host requests and cancellation sit between the titlebar and the current view.
     fn parts(&self, cx: &App) -> Vec<Part> {
         let mut parts = vec![self.titlebar.read(cx).part()];
+        if activity::present(cx) {
+            parts.push(Part::Within(self.host_activity.clone()));
+        }
         if let Some(tab) = self.tabs.read(cx).active() {
             parts.extend(tab.parts(cx));
         }
@@ -193,7 +123,12 @@ impl Workbench {
             None if step > 0 => 0,
             None => count - 1,
         };
-        parts[next as usize].focus(window, cx);
+        if next == 0 && window.is_fullscreen() && !self.titlebar_shown && !activity::present(cx) {
+            self.focus_titlebar = true;
+            cx.notify();
+        } else {
+            parts[next as usize].focus(window, cx);
+        }
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -206,16 +141,31 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
         let active = self.tabs.read(cx).active().map(|tab| tab.view());
-        let full_screen = window.is_fullscreen();
-        if !full_screen {
+        let notices = activity::notices(&self.host_activity, cx);
+        // Keep the titlebar in the layout while local decisions are visible.
+        // An overlay could hide Cancel or move it while someone is reaching for it.
+        let overlay_titlebar = window.is_fullscreen() && notices.is_none();
+        if !overlay_titlebar {
             self.titlebar_shown = false;
         }
         let pairing = Pairing::global(cx)
             .read(cx)
             .is_shown()
             .then(|| self.pairing.clone());
+        let focus_titlebar = std::mem::take(&mut self.focus_titlebar) && pairing.is_none();
+        let titlebar = self.titlebar.read(cx).part();
+        let show_titlebar =
+            self.titlebar_shown || focus_titlebar || titlebar.contains_focus(window, cx);
+        if focus_titlebar {
+            let previous = window.focused(cx);
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx) == previous {
+                    titlebar.focus(window, cx);
+                }
+            });
+        }
+        let theme = Theme::get(cx);
         div()
             .relative()
             .key_context(KEY_CONTEXT)
@@ -240,7 +190,7 @@ impl Render for Workbench {
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
-            .when(full_screen, |root| {
+            .when(overlay_titlebar, |root| {
                 root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                     let shown = titlebar_shown_at(event.position.y, this.titlebar_shown);
                     if shown != this.titlebar_shown {
@@ -272,10 +222,13 @@ impl Render for Workbench {
                             .role(Role::Group)
                             .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
                     })
-                    .when(!full_screen, |content| content.child(self.titlebar.clone()))
+                    .when(!overlay_titlebar, |content| {
+                        content.child(self.titlebar.clone())
+                    })
+                    .children(notices)
                     .child(div().flex_1().min_h_0().children(active)),
             )
-            .when(full_screen && self.titlebar_shown, |root| {
+            .when(overlay_titlebar && show_titlebar, |root| {
                 root.child(
                     div()
                         .absolute()
@@ -318,6 +271,186 @@ mod tests {
         assert!(titlebar_shown_at(px(0.), false));
         assert!(titlebar_shown_at(titlebar - px(1.), true));
         assert!(!titlebar_shown_at(titlebar + px(1.), true));
+    }
+
+    fn devices_window(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workbench>, &mut gpui_kit::VisualTestContext) {
+        use gpui_kit::base::Root;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::language::english(cx);
+            cx.set_global(Theme::new(Scheme::Dark, Platform::CURRENT));
+            crate::settings::Settings::set_for_test(cx);
+            cx.bind_keys(crate::app::key_bindings(Platform::CURRENT));
+            let engine = cx.new(|_| Engine::sample(Sample::List));
+            Engine::set_global(engine, cx);
+            let pairing = cx.new(Pairing::new);
+            Pairing::set_global(pairing, cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let workbench = cx.new(|cx| Workbench::new(PageId::Devices, window, cx));
+            Root::new(workbench, window, cx)
+        });
+        let workbench = cx.update(|_, cx| {
+            root.read(cx)
+                .view()
+                .clone()
+                .downcast::<Workbench>()
+                .unwrap()
+        });
+        (workbench, cx)
+    }
+
+    #[gpui::test]
+    fn f6_reveals_full_screen_tabs_without_a_pointer(cx: &mut TestAppContext) {
+        use gpui_kit::base::test_support::snapshots;
+
+        let (_, cx) = devices_window(cx);
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.run_until_parked();
+        let home = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(window.is_fullscreen());
+                snapshots(window)
+                    .iter()
+                    .find(|el| el.label() == Some("Home"))
+                    .and_then(|el| el.focused())
+            })
+        };
+        assert_eq!(home(cx), None);
+        cx.simulate_keystrokes("f6");
+        assert_eq!(home(cx), Some(true));
+        cx.simulate_keystrokes("f6");
+        assert_eq!(home(cx), None, "focus has moved into Devices");
+        cx.simulate_keystrokes("shift-f6");
+        assert_eq!(home(cx), Some(true));
+    }
+
+    #[gpui::test]
+    fn full_screen_host_actions_stay_below_tabs_and_name_every_peer(cx: &mut TestAppContext) {
+        use gpui_kit::{base::test_support::snapshots, size};
+        let (_, cx) = devices_window(cx);
+        cx.simulate_resize(size(px(1024.), px(720.)));
+        let Devices::Ready(devices) = Sample::List.devices() else {
+            unreachable!("the list sample is ready");
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.toggle_fullscreen();
+            Engine::global(cx).update(cx, |engine, cx| {
+                engine.activity.peers = vec![
+                    (7, devices[0].id.to_string()),
+                    (9, devices[1].id.to_string()),
+                ];
+                engine
+                    .activity
+                    .notices
+                    .push(vnilink::ScheduledSystemAction {
+                        operation_id: 1,
+                        action: vnilink::SystemAction::Restart,
+                        endpoint_id: devices[0].id.to_string(),
+                        remaining_ms: 20_000,
+                    });
+                engine
+                    .activity
+                    .requests
+                    .push(vnilink::AdmissionRequest {
+                        id: 2,
+                        endpoint_id: devices[1].id.to_string(),
+                        remaining: std::time::Duration::from_secs(30),
+                    });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f6 f6");
+        let cancel = "Cancel the restart requested by Studio Mac";
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.is_fullscreen());
+            let elements = snapshots(window);
+            let control = |label: &str| {
+                elements
+                    .iter()
+                    .find(|element| {
+                        element
+                            .label()
+                            .is_some_and(|text| text.replace(['\u{2068}', '\u{2069}'], "") == label)
+                    })
+                    .unwrap_or_else(|| panic!("missing control {label}"))
+            };
+            assert_eq!(control(cancel).focused(), Some(true));
+            assert!(control(cancel).bounds().top() >= crate::theme::size::TITLEBAR);
+            assert!(
+                control("Decline the request from Build box").bounds().top()
+                    > control(cancel).bounds().bottom()
+            );
+            assert!(
+                control("Disconnect Studio Mac").bounds().top()
+                    < control("Disconnect Build box").bounds().top()
+            );
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(snapshots(window).iter().any(|el| el.focused() == Some(true)
+                && el.label().is_some_and(|label| label.starts_with("Decline"))));
+        });
+    }
+
+    #[gpui::test]
+    fn opening_and_navigating_tabs_reveals_their_names_and_services(cx: &mut TestAppContext) {
+        use crate::workbench::terminal::{Sample as TerminalSample, TerminalTab};
+        use gpui_kit::{base::test_support::snapshots, size};
+
+        let (workbench, cx) = devices_window(cx);
+        let Devices::Ready(devices) = Sample::List.devices() else {
+            unreachable!("the list sample is ready");
+        };
+        cx.simulate_resize(size(px(720.), px(480.)));
+        cx.update(|window, cx| {
+            let tabs = workbench.read(cx).tabs.clone();
+            for device in &devices {
+                tabs::open_new(&tabs, window, cx, |window, cx| {
+                    TerminalTab::sample(device.clone(), TerminalSample::Live, window, cx)
+                });
+            }
+            tabs::open_new(&tabs, window, cx, |window, cx| {
+                RemoteTab::sample(
+                    devices[0].clone(),
+                    crate::desktop::Phase::Waiting,
+                    window,
+                    cx,
+                )
+            });
+        });
+        let visible = |cx: &mut gpui_kit::VisualTestContext, label: &str, focus| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tab = snapshots(window)
+                    .into_iter()
+                    .find(|el| {
+                        el.label()
+                            .is_some_and(|text| text.replace(['\u{2068}', '\u{2069}'], "") == label)
+                    })
+                    .unwrap_or_else(|| panic!("missing tab {label}"));
+                assert_eq!(tab.focused(), Some(focus), "{label}");
+                tab.bounds().left() >= px(0.)
+                    && tab.bounds().right() <= window.viewport_size().width
+            })
+        };
+        assert!(visible(cx, "Studio Mac, Remote Desktop", false));
+        cx.simulate_keystrokes("f6");
+        assert!(visible(cx, "Studio Mac, Remote Desktop", true));
+        cx.simulate_keystrokes("home");
+        assert!(visible(cx, "Home", true));
+        cx.simulate_keystrokes("right");
+        assert!(visible(cx, "Studio Mac, Terminal", true));
+        cx.simulate_keystrokes("end");
+        assert!(visible(cx, "Studio Mac, Remote Desktop", true));
     }
 
     #[gpui::test]
@@ -674,35 +807,34 @@ mod tests {
             crate::pairing::Pairing::set_global(pairing, cx);
             engine
         });
-        let (workbench, cx) =
+        engine.update(cx, |engine, _| {
+            engine.activity.requests = (1..=3)
+                .map(|id| vnilink::AdmissionRequest {
+                    id,
+                    endpoint_id: "studio".into(),
+                    remaining: std::time::Duration::from_secs(30),
+                })
+                .collect();
+        });
+        let (_workbench, cx) =
             cx.add_window_view(|window, cx| Workbench::new(PageId::Devices, window, cx));
-        let emit = |event: EngineEvent, cx: &mut gpui_kit::VisualTestContext| {
-            engine.update(cx, |_, cx| cx.emit(event));
-            cx.run_until_parked();
+        let asking = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| {
+                engine
+                    .read(cx)
+                    .activity
+                    .requests
+                    .first()
+                    .map(|request| request.id)
+            })
         };
-        let asking =
-            |cx: &mut gpui_kit::VisualTestContext| cx.update(|_, cx| workbench.read(cx).asking);
-        for request in 1..=3 {
-            emit(
-                EngineEvent::AdmissionRequested {
-                    request,
-                    from: "Studio Mac".into(),
-                },
-                cx,
-            );
-        }
-        emit(EngineEvent::AdmissionEnded { request: 3 }, cx);
-        let mut story = vec![asking(cx)];
-        for answer in ["Decline", "Allow"] {
-            cx.simulate_prompt_answer(answer);
-            cx.run_until_parked();
-            story.push(asking(cx));
-        }
-        assert_eq!(
-            (story, cx.has_pending_prompt()),
-            (vec![Some(1), Some(2), None], false),
-            "the person answers the oldest request first, then the next; the third ended before \
-             it was asked"
-        );
+        assert_eq!(asking(cx), Some(1));
+        engine.update(cx, |engine, cx| {
+            engine.activity.requests.retain(|request| request.id == 2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(asking(cx), Some(2));
+        assert!(!cx.has_pending_prompt());
     }
 }

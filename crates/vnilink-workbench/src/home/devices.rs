@@ -863,6 +863,7 @@ fn card_entries(device: Option<Device>, tabs: &WeakEntity<TabService>, cx: &App)
         return Vec::new();
     };
     let words = crate::language::messages(cx);
+    let forget = device.clone();
     let (desktop, files, terminal, camera) =
         (device.clone(), device.clone(), device.clone(), device);
     let (desktop_tabs, files_tabs, terminal_tabs, camera_tabs) =
@@ -890,6 +891,30 @@ fn card_entries(device: Option<Device>, tabs: &WeakEntity<TabService>, cx: &App)
             if let Some(tabs) = camera_tabs.upgrade() {
                 crate::workbench::camera::show(&tabs, camera.clone(), window, cx);
             }
+        })
+        .into_entry(),
+        MenuItem::new(words.devices_forget(), move |window, cx| {
+            let words = crate::language::messages(cx);
+            let answer = window.prompt(
+                gpui_kit::PromptLevel::Warning,
+                &words.devices_forget_title(forget.name.as_ref()),
+                Some(&words.devices_forget_help()),
+                &[
+                    words.settings_cancel().as_str(),
+                    words.devices_forget_confirm().as_str(),
+                ],
+                cx,
+            );
+            let endpoint = forget.id.to_string();
+            let engine = Engine::global(cx).clone();
+            cx.spawn(async move |cx| {
+                if answer.await.ok() == Some(1) {
+                    engine.update(cx, |engine, cx| {
+                        engine.host_action(cx, move |core| core.unpair(endpoint).is_ok());
+                    });
+                }
+            })
+            .detach();
         })
         .into_entry(),
     ]

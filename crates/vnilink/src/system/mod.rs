@@ -284,6 +284,9 @@ pub(crate) struct SystemOperationRecord {
 pub(crate) struct Notice {
     pub deadline: std::time::Instant,
     pub run_now: bool,
+    /// When a visible host notice must next be confirmed by the window.
+    pub confirm_by: Option<std::time::Instant>,
+    pub presented: bool,
     pub wake: std::sync::Arc<tokio::sync::Notify>,
 }
 
@@ -292,6 +295,22 @@ pub(crate) struct Notice {
 pub(crate) const NOTICE_LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Notice {
+    /// Allow a few render intervals. Missing the first frame or a later
+    /// renewal cancels the action, even if the UI recovers after the gap.
+    pub const VISIBILITY: std::time::Duration = std::time::Duration::from_secs(2);
+
+    pub fn hidden(&self, now: std::time::Instant) -> bool {
+        self.confirm_by
+            .is_some_and(|by| now >= by || (!self.presented && self.wait(now).is_none()))
+    }
+
+    pub fn presented(&mut self, now: std::time::Instant) {
+        if self.confirm_by.is_some() && !self.hidden(now) {
+            self.presented = true;
+            self.confirm_by = Some(now + Self::VISIBILITY);
+        }
+    }
+
     /// The notice left at `now`, in whole milliseconds.
     pub fn remaining_ms(&self, now: std::time::Instant) -> u32 {
         u32::try_from(self.deadline.saturating_duration_since(now).as_millis()).unwrap_or(u32::MAX)
@@ -354,8 +373,25 @@ mod tests {
         Notice {
             deadline,
             run_now: false,
+            confirm_by: None,
+            presented: false,
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    #[test]
+    fn a_late_frame_cannot_restore_an_expired_notice() {
+        let start = Instant::now();
+        let mut countdown = notice(start + Duration::from_secs(30));
+        countdown.confirm_by = Some(start + Notice::VISIBILITY);
+        countdown.presented(start);
+        assert!(!countdown.hidden(start));
+        let late = start + Notice::VISIBILITY;
+        countdown.presented(late);
+        assert!(countdown.hidden(late));
+        let mut unseen = notice(start);
+        unseen.confirm_by = Some(start + Notice::VISIBILITY);
+        assert!(unseen.hidden(start));
     }
 
     #[test]
