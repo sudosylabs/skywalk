@@ -160,6 +160,20 @@ fn end_request(shared: &Shared, state: &mut State, id: u64, answer: Option<bool>
     }
 }
 
+/// One controller's wait for host approval. Cancelling it drops the
+/// receive stream, which removes one waiter from the host's shared prompt.
+/// A reply already delivered still needs the caller's ownership check.
+#[must_use = "keep the request until the caller has the answer"]
+pub struct PendingAdmission(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for PendingAdmission {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
 impl Core {
     /// Paired computers this controller is currently waiting on.
     pub fn awaiting_approval(&self) -> Result<Vec<String>, Error> {
@@ -236,6 +250,23 @@ impl Core {
         done: impl FnOnce(Result<(), Error>) + Send + 'static,
     ) {
         let _engine = self.engine();
+        // The callback-only interface promises a reply even when the
+        // caller keeps no handle. Dropping a Tokio handle detaches its task.
+        let mut pending = self.begin_admission(id, generation, kind, done);
+        drop(pending.0.take());
+    }
+
+    /// Like [Self::admit], with a lifetime owned by the service opening it.
+    /// Dropping the request before the answer drops the callback, leaving
+    /// any sibling requests on the same connection in place.
+    pub fn begin_admission(
+        &self,
+        id: u64,
+        generation: u64,
+        kind: ServiceKind,
+        done: impl FnOnce(Result<(), Error>) + Send + 'static,
+    ) -> PendingAdmission {
+        let _engine = self.engine();
         let target = self.service_link(id, generation).and_then(|(link, stamp)| {
             let endpoint_id = live_session(&*self.alive_state()?, false, id)?
                 .peer_id
@@ -244,12 +275,16 @@ impl Core {
         });
         let (link, stamp, endpoint_id) = match target {
             Ok(target) => target,
-            Err(error) => return done(Err(error)),
+            Err(error) => {
+                done(Err(error));
+                return PendingAdmission(None);
+            }
         };
         let shared = self.shared.clone();
-        self.runtime.spawn(async move {
+        let task = self.runtime.spawn(async move {
             done(ask(&shared, link, stamp, &endpoint_id, kind).await);
         });
+        PendingAdmission(Some(task))
     }
 
     /// Shortens the host's wait for an answer and an approval's grace, so a

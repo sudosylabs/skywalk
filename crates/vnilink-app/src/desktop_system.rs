@@ -41,6 +41,7 @@ pub struct DesktopSystem {
 enum State {
     Idle,
     Opening,
+    Waiting { _request: crate::PendingAdmission },
     Open(Arc<System>),
     Closed,
 }
@@ -88,7 +89,7 @@ impl DesktopSystem {
             let mut state = self.lock();
             match &*state {
                 State::Closed => return Err(FfiError::NoSession),
-                State::Opening => return Err(FfiError::Busy),
+                State::Opening | State::Waiting { .. } => return Err(FfiError::Busy),
                 State::Open(system) if !system.handle.is_cancelled() => return Ok(system.clone()),
                 State::Idle | State::Open(_) => {}
             }
@@ -97,7 +98,7 @@ impl DesktopSystem {
         if let State::Open(previous) = previous {
             previous.close(&self.core);
         }
-        let opened = System::open(&self.core, self.connection).map(Arc::new);
+        let opened = self.open().map(Arc::new);
         let mut state = self.lock();
         if matches!(*state, State::Closed) {
             drop(state);
@@ -111,6 +112,37 @@ impl DesktopSystem {
             Err(_) => State::Idle,
         };
         opened
+    }
+
+    fn open(&self) -> Result<System, FfiError> {
+        let generation = self.core.controller_session(self.connection)?.generation;
+        let (answered, answer) = mpsc::channel();
+        {
+            let mut state = self.lock();
+            if !matches!(*state, State::Opening) {
+                return Err(FfiError::NoSession);
+            }
+            let request = self.core.begin_admission(
+                self.connection,
+                generation,
+                FfiServiceKind::System,
+                move |result| {
+                    answered.send(result).ok();
+                },
+            );
+            *state = State::Waiting { _request: request };
+        }
+        // Closing the desktop drops the request and its sender. Hold no
+        // state lock while the host is deciding or the pipe is opening.
+        answer.recv().unwrap_or(Err(FfiError::NoSession))?;
+        {
+            let mut state = self.lock();
+            if !matches!(*state, State::Waiting { .. }) {
+                return Err(FfiError::NoSession);
+            }
+            *state = State::Opening;
+        }
+        System::open(&self.core, self.connection, generation)
     }
 
     /// Releases the service, including any privacy lease it holds. A request still queued on
@@ -142,18 +174,7 @@ struct System {
 }
 
 impl System {
-    fn open(core: &VnilinkCore, connection: u64) -> Result<Self, FfiError> {
-        let generation = core.controller_session(connection)?.generation;
-        let (answered, answer) = mpsc::channel();
-        core.admit(
-            connection,
-            generation,
-            FfiServiceKind::System,
-            move |result| {
-                answered.send(result).ok();
-            },
-        );
-        answer.recv().unwrap_or(Err(FfiError::NoSession))?;
+    fn open(core: &VnilinkCore, connection: u64, generation: u64) -> Result<Self, FfiError> {
         let owner =
             core.attach_controller_service(connection, generation, FfiServiceKind::System)?;
         match core.open_system_service(owner.id, owner.generation) {

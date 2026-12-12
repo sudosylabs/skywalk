@@ -136,6 +136,7 @@ pub use windows::WindowsHost;
 
 pub use vnilink::{
     ConflictId as FfiConflictId, JobAccounting as FfiJobAccounting, JobAmount as FfiJobAmount,
+    PendingAdmission,
 };
 
 pub use error::FfiError;

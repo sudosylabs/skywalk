@@ -42,6 +42,7 @@ use crate::trust::{Device, Trust};
 
 mod activity;
 mod admission;
+pub use admission::PendingAdmission;
 #[cfg(feature = "test-probes")]
 mod agent;
 #[cfg(feature = "test-probes")]

@@ -104,7 +104,7 @@ pub async fn admit(
     };
 
     let (answered, answer) = oneshot::channel();
-    core.admit(begun.id, generation, kind, move |result| {
+    let _admission = core.begin_admission(begun.id, generation, kind, move |result| {
         answered.send(result).ok();
     });
     let waiting = told.clone();

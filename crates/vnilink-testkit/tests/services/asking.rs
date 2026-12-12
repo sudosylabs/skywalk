@@ -201,6 +201,41 @@ fn asks_from_one_computer_are_one_question() -> TestResult {
     Ok(())
 }
 
+/// Closing one tab withdraws just its wait, even when two services
+/// share the same host prompt and peer connection.
+#[test]
+fn closing_one_request_leaves_the_other_waiter_and_its_connection() -> TestResult {
+    let trace = traced();
+    let pair = asking_pair()?;
+    let (host, controller) = (&pair.host, &pair.controller);
+    host.core.set_service_sharing(ServiceKind::Desktop, true)?;
+    let connection = pair.connect_services();
+    let events = host.core.subscribe()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let files = controller.core.begin_admission(
+        connection.id,
+        connection.generation,
+        ServiceKind::Files,
+        move |result| {
+            tx.send(result).expect("still listening");
+        },
+    );
+    let request = requested(&events);
+    let desktop = ask(controller, &connection, ServiceKind::Desktop);
+    trace.wait_for_records("admission joined", 1);
+    drop(files);
+    assert!(matches!(
+        rx.recv_timeout(DEFAULT_WAIT),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    ));
+    assert_eq!(host.core.admission_requests()?.len(), 1);
+    host.core.answer_admission_request(request, true)?;
+    answer(&desktop)?;
+    assert!(host.core.admission_requests()?.is_empty());
+    assert!(controller.open_files(&connection).is_ok());
+    Ok(())
+}
+
 /// An approval lasts while the computer uses a service, across a dropped
 /// link and its redial, and for the grace after its last service ends;
 /// past the grace it asks again.

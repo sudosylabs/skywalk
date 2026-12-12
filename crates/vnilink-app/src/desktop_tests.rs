@@ -1785,8 +1785,7 @@ fn system_actions_cross_ffi_with_policy_refusal_and_no_side_effects() {
 }
 
 #[test]
-fn closing_desktop_system_during_admission_retires_a_late_acceptance() -> Result<(), crate::FfiError>
-{
+fn closing_desktop_system_during_admission_withdraws_its_request() -> Result<(), crate::FfiError> {
     use crate::{DesktopSystem, FfiSharingPolicyUpdate, SystemAnswer, SystemRequest};
     use std::{sync::mpsc, time::Duration};
 
@@ -1823,7 +1822,17 @@ fn closing_desktop_system_during_admission_retires_a_late_acceptance() -> Result
     close
         .recv_timeout(Duration::from_secs(8))
         .expect("close completes while the admission prompt is still open");
-    host.answer_admission_request(admission, true)?;
+    crate::wait::event(
+        &events,
+        "withdraw the closed desktop's prompt",
+        |event| match event {
+            vnilink::CoreEvent::AdmissionRequestEnded { request_id } if request_id == admission => {
+                Some(())
+            }
+            _ => None,
+        },
+    );
+    assert!(host.answer_admission_request(admission, true).is_err());
     assert_eq!(
         pending.join().expect("the request finishes"),
         Err(crate::FfiError::NoSession),
@@ -1844,8 +1853,16 @@ fn closing_desktop_system_during_admission_retires_a_late_acceptance() -> Result
         "closing System leaves the parent connection available"
     );
 
-    let reopened = DesktopSystem::new(controller.clone(), parent.id);
-    let answer = reopened.ask(request)?;
+    let reopened = Arc::new(DesktopSystem::new(controller.clone(), parent.id));
+    let asking = reopened.clone();
+    let pending = std::thread::spawn(move || asking.ask(request));
+    let next = crate::wait::event(&events, "a fresh system prompt", |event| match event {
+        vnilink::CoreEvent::AdmissionRequested { request_id, .. } => Some(request_id),
+        _ => None,
+    });
+    assert_ne!(next, admission);
+    host.answer_admission_request(next, true)?;
+    let answer = pending.join().expect("the new request finishes")?;
     assert!(
         matches!(answer, SystemAnswer::Operation(operation) if operation.state == FfiOperationState::Refused),
         "a new desktop can use System and receives the fake host's refusal"

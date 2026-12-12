@@ -1370,6 +1370,20 @@ impl VnilinkCore {
                 done(result.map_err(map_error));
             });
     }
+    /// One cancellable admission, owned by a tab or a desktop action.
+    pub fn begin_admission(
+        &self,
+        id: u64,
+        generation: u64,
+        kind: FfiServiceKind,
+        done: impl FnOnce(Result<(), FfiError>) + Send + 'static,
+    ) -> crate::PendingAdmission {
+        self.inner
+            .begin_admission(id, generation, kind.into(), move |result| {
+                done(result.map_err(map_error));
+            })
+    }
+
     pub fn sharing_policy(&self) -> Result<FfiSharingPolicy, FfiError> {
         self.inner
             .sharing_policy()
