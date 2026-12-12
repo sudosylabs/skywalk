@@ -227,7 +227,7 @@ fn consume<E, F>(
             }
         }
         if stills.due(session.keyframe_pending(), Instant::now()) {
-            if let Some(sample) = slot.latest() {
+            if let Some(sample) = slot.latest(seen) {
                 let frame = match (&sample.cursor, target.separate_cursor) {
                     (Some(cursor), false) => composite(&sample.frame, cursor).ok(),
                     _ => Some(sample.frame),
@@ -254,10 +254,14 @@ fn consume<E, F>(
             .wait_newer(seen, Duration::from_millis(20))
             .or_else(|| {
                 (session.keyframe_pending() || session.refining())
-                    .then(|| slot.latest())
+                    .then(|| slot.latest(seen))
                     .flatten()
                     .map(|mut sample| {
-                        sample.unchanged = true;
+                        // A new picture can arrive between the timed wait
+                        // and the retry. Only restamp a repeated sample.
+                        if sample.generation != seen {
+                            return sample;
+                        }
                         sample.pointer_only = false;
                         if let Some(at) = sample.captured_at {
                             let since = u64::try_from(at.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -267,7 +271,13 @@ fn consume<E, F>(
                         sample
                     })
             });
-        let Some(Sample {
+        let Some(sample) = next else {
+            continue;
+        };
+        if sample.lost_regions(seen, target.separate_cursor) {
+            sink.pending = None;
+        }
+        let Sample {
             generation,
             mut frame,
             cursor,
@@ -275,15 +285,7 @@ fn consume<E, F>(
             captured_at,
             unchanged,
             pointer_only,
-        }) = next
-        else {
-            continue;
-        };
-        // Pictures missed between two read here changed the screen where
-        // none can say.
-        if seen != 0 && generation > seen.wrapping_add(1) {
-            sink.pending = None;
-        }
+        } = sample;
         seen = generation;
         sink.captured_at = captured_at;
         sink.unchanged = unchanged;

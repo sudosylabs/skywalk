@@ -26,11 +26,30 @@ struct Picture {
     cursor: Option<CursorState>,
     capture_us: u64,
     captured_at: Option<Instant>,
-    /// The source attested the same screen as the picture before.
-    unchanged: bool,
+    /// The most recent generation whose screen pixels may have changed.
+    last_change: u64,
     /// The pointer moved and nothing else did: read for the pointer alone.
     pointer_only: bool,
 }
+
+impl Picture {
+    fn sample(&self, seen: u64) -> Option<Sample> {
+        // Each encoder reads at its own pace. Missing cursor updates on an
+        // attested screen is harmless, but a missed pixel change still needs
+        // a picture even when the most recent update was only a cursor.
+        let unchanged = seen != 0 && self.last_change <= seen && seen <= self.generation;
+        Some(Sample {
+            generation: self.generation,
+            frame: self.frame.clone()?,
+            cursor: self.cursor.clone(),
+            capture_us: self.capture_us,
+            captured_at: self.captured_at,
+            unchanged,
+            pointer_only: unchanged && self.pointer_only,
+        })
+    }
+}
+
 pub(super) struct PictureSlot {
     picture: Mutex<Picture>,
     wake: Condvar,
@@ -55,13 +74,15 @@ impl PictureSlot {
             .picture
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        picture.generation = picture.generation.wrapping_add(1).max(1);
+        if !unchanged || picture.frame.is_none() || picture.generation == 1 {
+            picture.last_change = picture.generation;
+        }
         picture.frame = Some(frame);
         picture.cursor = cursor;
         picture.capture_us = capture_us;
         picture.captured_at = Some(captured_at);
-        picture.unchanged = unchanged;
         picture.pointer_only = pointer_only;
-        picture.generation = picture.generation.wrapping_add(1).max(1);
         drop(picture);
         self.wake.notify_all();
     }
@@ -86,31 +107,15 @@ impl PictureSlot {
         if !ready(&picture) {
             return None;
         }
-        Some(Sample {
-            generation: picture.generation,
-            frame: picture.frame.clone()?,
-            cursor: picture.cursor.clone(),
-            capture_us: picture.capture_us,
-            captured_at: picture.captured_at,
-            unchanged: picture.unchanged,
-            pointer_only: picture.pointer_only,
-        })
+        picture.sample(seen)
     }
     /// The newest picture, whether or not this consumer has seen it.
-    pub(super) fn latest(&self) -> Option<Sample> {
+    pub(super) fn latest(&self, seen: u64) -> Option<Sample> {
         let picture = self
             .picture
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        Some(Sample {
-            generation: picture.generation,
-            frame: picture.frame.clone()?,
-            cursor: picture.cursor.clone(),
-            capture_us: picture.capture_us,
-            captured_at: picture.captured_at,
-            unchanged: picture.unchanged,
-            pointer_only: picture.pointer_only,
-        })
+        picture.sample(seen)
     }
     pub(super) fn poke(&self) {
         self.wake.notify_all();
@@ -149,11 +154,22 @@ pub(super) struct Sample {
     pub(super) cursor: Option<CursorState>,
     pub(super) capture_us: u64,
     pub(super) captured_at: Option<Instant>,
-    /// The screen's pixels are those of the picture before.
+    /// The screen's pixels are those of this consumer's previous picture.
     pub(super) unchanged: bool,
     /// Read because the pointer moved, the pixels unchanged: a consumer
     /// that sends the pointer apart from the picture has no picture to send.
     pub(super) pointer_only: bool,
+}
+
+impl Sample {
+    /// A gap loses the region history unless every skipped sample attested
+    /// the same pixels and the viewer draws its own cursor.
+    pub(super) fn lost_regions(&self, seen: u64, separate_cursor: bool) -> bool {
+        seen != 0
+            && self.generation != seen
+            && self.generation != seen.wrapping_add(1)
+            && (!self.unchanged || !separate_cursor)
+    }
 }
 
 /// How often an unchanged picture is still handed on, so a viewer sees the
@@ -406,6 +422,52 @@ mod capture_target_tests {
 mod coherent_slot_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn skipping_pointer_updates_preserves_only_an_attested_screen() {
+        let slot = PictureSlot::new();
+        let publish = |sequence, color, unchanged, pointer_only| {
+            slot.publish(
+                RawFrame::bgra(2, 2, sequence, vec![color; 16]).unwrap(),
+                Some(CursorState {
+                    position: (sequence as i32, 0),
+                    visible: true,
+                    image: None,
+                }),
+                0,
+                Instant::now(),
+                unchanged,
+                pointer_only,
+            );
+        };
+        publish(1, 0, false, false);
+        let first = slot.wait_newer(0, Duration::ZERO).unwrap();
+        publish(2, 0, true, true);
+        publish(3, 0, true, true);
+        let cursor = slot.wait_newer(first.generation, Duration::ZERO).unwrap();
+        assert!(cursor.unchanged && cursor.pointer_only);
+        publish(4, 0, true, false);
+        let keepalive = slot.wait_newer(first.generation, Duration::ZERO).unwrap();
+        assert!(keepalive.unchanged && !keepalive.pointer_only);
+        assert!(!keepalive.lost_regions(first.generation, true));
+        assert!(keepalive.lost_regions(first.generation, false));
+
+        publish(5, 1, false, false);
+        let updated = slot.latest(keepalive.generation).unwrap();
+        publish(6, 1, true, true);
+        let slow = slot
+            .wait_newer(keepalive.generation, Duration::ZERO)
+            .unwrap();
+        let fast = slot.wait_newer(updated.generation, Duration::ZERO).unwrap();
+        assert!(!slow.unchanged && !slow.pointer_only);
+        assert!(slow.lost_regions(keepalive.generation, true));
+        assert!(fast.unchanged && fast.pointer_only);
+        assert!(!slot.latest(0).unwrap().unchanged);
+        slot.clear();
+        publish(7, 1, true, true);
+        assert!(!slot.latest(fast.generation).unwrap().unchanged);
+    }
+
     #[test]
     fn concurrent_consumers_receive_matching_frame_cursor_and_generation() {
         let slot = Arc::new(PictureSlot::new());
