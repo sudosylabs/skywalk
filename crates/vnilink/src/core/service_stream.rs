@@ -743,11 +743,13 @@ impl Drop for HostedGuard {
     fn drop(&mut self) {
         let mut state = lock(&self.shared.state);
         if let Some(mut record) = state.hosted_services.remove(&self.id) {
-            super::admission::service_ended(
-                &mut state,
-                &record.info.peer_id,
-                std::time::Instant::now(),
-            );
+            if record.info.kind != ServiceKind::ScreenSnapshot {
+                super::admission::service_ended(
+                    &mut state,
+                    &record.info.peer_id,
+                    std::time::Instant::now(),
+                );
+            }
             record.stop.send_replace(true);
             if !record.info.phase.finished() {
                 // Backstop for a serve task that ended without an explicit

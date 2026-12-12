@@ -50,6 +50,7 @@ impl Core {
         let stops = {
             let mut state = self.alive_state()?;
             state.hosting = false;
+            super::admission::stop(&self.shared, &mut state);
             state.generation = state.generation.saturating_add(1);
             state
                 .incoming

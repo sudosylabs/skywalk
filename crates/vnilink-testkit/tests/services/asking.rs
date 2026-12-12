@@ -400,3 +400,21 @@ fn forgetting_the_computer_ends_its_request() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn stopping_hosting_invalidates_pending_answers() -> TestResult {
+    let _trace = traced();
+    let pair = asking_pair()?;
+    let connection = pair.connect_services();
+    let events = pair.host.core.subscribe()?;
+    let asked = ask(&pair.controller, &connection, ServiceKind::Files);
+    let request = requested(&events);
+    pair.host.core.stop_hosting()?;
+    assert!(pair.host.core.admission_requests()?.is_empty());
+    assert!(matches!(
+        pair.host.core.answer_admission_request(request, true),
+        Err(Error::NoAdmissionRequest)
+    ));
+    assert!(answer(&asked).is_err());
+    Ok(())
+}

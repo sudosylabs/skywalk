@@ -20,10 +20,10 @@
 //! desktop that opens its video and input together.
 //!
 //! An approval belongs to the peer, not to one service or link. It lasts
-//! while the peer has any hosted service open, and for a grace after
+//! while the peer has an interactive service open, and for a grace after
 //! acceptance and after its last hosted service ends, so a dropped link that
 //! reopens its services, or a view that reopens, does not ask again.
-//! Screenshots never ask: one is admitted only while an approval is live.
+//! Screenshots neither ask for nor extend approval.
 //! [`crate::SharingPolicy::unattended`] approves every paired computer; turning
 //! it off forgets the approvals it made. Forgetting a device ends its
 //! request and approval, and so does the person at the host disconnecting
@@ -112,7 +112,9 @@ pub(super) fn approved(state: &State, endpoint_id: &str, now: Instant) -> bool {
             .is_some_and(|until| {
                 *until > now
                     || state.hosted_services.values().any(|record| {
-                        record.info.peer_id == endpoint_id && !record.info.phase.finished()
+                        record.info.peer_id == endpoint_id
+                            && record.info.kind != ServiceKind::ScreenSnapshot
+                            && !record.info.phase.finished()
                     })
             })
 }
@@ -122,6 +124,14 @@ pub(super) fn approved(state: &State, endpoint_id: &str, now: Instant) -> bool {
 pub(super) fn service_ended(state: &mut State, endpoint_id: &str, now: Instant) {
     if let Some(until) = state.admission.approvals.get_mut(endpoint_id) {
         *until = now + state.admission.grace;
+    }
+}
+
+/// Stopping the host withdraws both live approvals and unanswered questions.
+pub(super) fn stop(shared: &Shared, state: &mut State) {
+    state.admission.forget_approvals();
+    while let Some(&id) = state.admission.requests.keys().next() {
+        end_request(shared, state, id, Some(false));
     }
 }
 
@@ -151,6 +161,18 @@ fn end_request(shared: &Shared, state: &mut State, id: u64, answer: Option<bool>
 }
 
 impl Core {
+    /// Paired computers this controller is currently waiting on.
+    pub fn awaiting_approval(&self) -> Result<Vec<String>, Error> {
+        let _engine = self.engine();
+        Ok(self
+            .alive_state()?
+            .admission
+            .waiting
+            .keys()
+            .cloned()
+            .collect())
+    }
+
     /// The requests waiting for the person at this computer, as a window
     /// that missed their events shows them.
     pub fn admission_requests(&self) -> Result<Vec<AdmissionRequest>, Error> {
@@ -161,6 +183,7 @@ impl Core {
             .admission
             .requests
             .iter()
+            .filter(|(_, request)| request.deadline > now)
             .map(|(id, request)| AdmissionRequest {
                 id: *id,
                 endpoint_id: request.endpoint_id.clone(),
@@ -176,12 +199,17 @@ impl Core {
     pub fn answer_admission_request(&self, id: u64, accept: bool) -> Result<(), Error> {
         let _engine = self.engine();
         let mut state = self.alive_state()?;
-        let endpoint_id = state
+        let request = state
             .admission
             .requests
             .get(&id)
-            .map(|request| request.endpoint_id.clone())
             .ok_or(Error::NoAdmissionRequest)?;
+        let now = Instant::now();
+        if now >= request.deadline || !state.hosting {
+            end_request(&self.shared, &mut state, id, None);
+            return Err(Error::NoAdmissionRequest);
+        }
+        let endpoint_id = request.endpoint_id.clone();
         tracing::info!(
             target: crate::trace::HOSTING,
             request = id,
@@ -189,7 +217,7 @@ impl Core {
             "admission answered"
         );
         if accept {
-            let until = Instant::now() + state.admission.grace;
+            let until = now + state.admission.grace;
             state.admission.approvals.insert(endpoint_id, until);
         }
         end_request(&self.shared, &mut state, id, Some(accept));

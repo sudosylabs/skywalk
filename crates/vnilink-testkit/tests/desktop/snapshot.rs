@@ -468,3 +468,63 @@ fn cancelling_a_running_capture_is_not_a_missing_session() -> TestResult {
     vnilink_testkit::assert_story(expect![[r#""#]], || trace.story(&["snapshot"]));
     Ok(())
 }
+
+/// Run three real preview intervals. A bug that renewed grace on release
+/// would extend the initial short approval by another minute on every image.
+#[test]
+fn three_background_previews_do_not_renew_interactive_approval() -> TestResult {
+    let _trace = traced();
+    let (pair, connection) = connected(Arc::new(Picture))?;
+    let (host, controller) = (&pair.host.core, &pair.controller.core);
+    host.change_sharing_policy(SharingPolicyUpdate {
+        unattended: Some(false),
+        ..Default::default()
+    })?;
+    let grace = SNAPSHOT_MIN_INTERVAL * 3 + Duration::from_secs(2);
+    host.set_admission_timing(DEFAULT_WAIT, grace);
+    let ask = || {
+        let (send, receive) = std::sync::mpsc::channel();
+        controller.admit(
+            connection.id,
+            connection.generation,
+            ServiceKind::Desktop,
+            move |answer| {
+                send.send(answer).unwrap();
+            },
+        );
+        receive
+    };
+    let pending = || {
+        wait_for("the next deliberate use to ask", DEFAULT_WAIT, || {
+            host.admission_requests()
+                .ok()?
+                .first()
+                .map(|request| request.id)
+        })
+    };
+    let accepted = ask();
+    host.answer_admission_request(pending(), true)?;
+    accepted.recv_timeout(DEFAULT_WAIT)??;
+    let since = Instant::now();
+    host.set_admission_timing(DEFAULT_WAIT, Duration::from_secs(60));
+    for _ in 0..3 {
+        assert!(matches!(
+            request(controller, &connection, false)?,
+            ScreenSnapshot::Ready(_)
+        ));
+        let released = Instant::now();
+        wait_for("the next permitted preview interval", DEFAULT_WAIT, || {
+            (released.elapsed() >= SNAPSHOT_MIN_INTERVAL).then_some(())
+        });
+    }
+    wait_for("initial interactive grace to elapse", DEFAULT_WAIT, || {
+        (since.elapsed() >= grace).then_some(())
+    });
+    let refused = ask();
+    host.answer_admission_request(pending(), false)?;
+    assert!(matches!(
+        refused.recv_timeout(DEFAULT_WAIT)?,
+        Err(Error::Declined)
+    ));
+    Ok(())
+}

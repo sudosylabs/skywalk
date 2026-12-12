@@ -38,6 +38,7 @@ pub struct Screenshots {
     /// The computers connected at the last look.
     connected: HashSet<SharedString>,
     taking: Option<Task<()>>,
+    current_peer: Option<Preview>,
     _refresh: Task<()>,
     _engine: gpui_kit::Subscription,
 }
@@ -67,6 +68,7 @@ impl Screenshots {
                 due: Vec::new(),
                 connected: HashSet::new(),
                 taking: None,
+                current_peer: None,
                 _refresh: refresh,
                 _engine: cx.observe(&engine, |this, _, cx| this.engine_changed(cx)),
             };
@@ -96,6 +98,14 @@ impl Screenshots {
                 .collect(),
             _ => HashSet::new(),
         };
+        if self
+            .current_peer
+            .as_ref()
+            .is_some_and(|preview| !connected.contains(&preview.peer))
+        {
+            self.current_peer = None;
+            self.taking = None;
+        }
         let gone = self.shots.len();
         self.shots.retain(|id, _| connected.contains(id));
         self.due.retain(|id| connected.contains(id));
@@ -121,11 +131,23 @@ impl Screenshots {
         let Some(core) = Engine::global(cx).read(cx).core() else {
             return;
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.current_peer = Some(Preview {
+            peer: id.clone(),
+            cancel: cancel.clone(),
+        });
         let peer = id.clone();
         self.taking = Some(cx.spawn(async move |this, cx| {
-            let shot = cx.background_spawn(async move { take(&core, &peer) }).await;
+            let shot = cx
+                .background_spawn(async move { take(&core, &peer, &cancel) })
+                .await;
             this.update(cx, |this, cx| {
                 this.taking = None;
+                this.current_peer = None;
+                let removed = this.shots.remove(&id).is_some();
+                if removed {
+                    cx.notify();
+                }
                 if let Some(jpeg) = shot
                     && this.connected.contains(&id)
                 {
@@ -140,17 +162,34 @@ impl Screenshots {
     }
 }
 
+/// Cancels the underlying request even if the foreground task is dropped
+/// after it has dispatched its blocking work.
+struct Preview {
+    peer: SharedString,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// A screenshot of the computer `peer` over its open connection, as JPEG; `None` when there is
 /// no open connection or it doesn't give one. Blocks.
-fn take(core: &VnilinkCore, peer: &str) -> Option<Vec<u8>> {
+fn take(core: &VnilinkCore, peer: &str, cancel: &Arc<AtomicBool>) -> Option<Vec<u8>> {
     let session = core
         .controller_sessions()
         .ok()?
         .into_iter()
         .find(|session| session.peer_id == peer && session.phase == FfiSessionPhase::Active)?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    match core.request_screen_snapshot(session.id, session.generation, &cancel, false) {
-        Ok(FfiScreenSnapshot::Ready { jpeg, .. }) => Some(jpeg),
+    match core.request_screen_snapshot(session.id, session.generation, cancel, false) {
+        Ok(FfiScreenSnapshot::Ready { jpeg, .. }) => {
+            let current = core.controller_session(session.id).ok()?;
+            (current.generation == session.generation && current.phase == FfiSessionPhase::Active)
+                .then_some(jpeg)
+        }
         Ok(_) => None,
         Err(error) => {
             tracing::debug!(target: "vnilink::workbench", %error, "a screenshot was not taken");
