@@ -1030,17 +1030,24 @@ fn files_handle_owns_submission_queue_and_cleanup() {
     host.inner.shutdown();
 }
 
-#[cfg(unix)]
 #[test]
 fn terminal_ffi_round_trip_resize_exit_and_close() {
+    // A shell that prints the terminal's size as "rows columns", then exits with 9.
+    #[cfg(unix)]
+    let (shell, command) = ("/bin/sh".to_owned(), "stty size; exit 9\n");
+    #[cfg(windows)]
+    let (shell, command) = (
+        format!(
+            r"{}\System32\WindowsPowerShell\v1.0\powershell.exe",
+            std::env::var("SystemRoot").unwrap()
+        ),
+        "$s = $Host.UI.RawUI.WindowSize; \"$($s.Height) $($s.Width)\"; exit 9\r\n",
+    );
     let host = core();
     let controller = core();
     pair(&host, &controller, false, false);
-    host.enable_native_terminal(
-        "/bin/sh".into(),
-        std::env::temp_dir().to_string_lossy().into_owned(),
-    )
-    .unwrap();
+    host.enable_native_terminal(shell, std::env::temp_dir().to_string_lossy().into_owned())
+        .unwrap();
     host.set_service_sharing(FfiServiceKind::Terminal, true)
         .unwrap();
     let pending = controller
@@ -1066,7 +1073,7 @@ fn terminal_ffi_round_trip_resize_exit_and_close() {
             columns: 95,
         })
         .unwrap();
-    terminal.input(b"stty size; exit 9\n".to_vec()).unwrap();
+    terminal.input(command.as_bytes().to_vec()).unwrap();
     // Read as a view does: awaiting each event, not polling.
     let mut output = Vec::new();
     let code = crate::wait::block_on("the terminal to exit", async {
