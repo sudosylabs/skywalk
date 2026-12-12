@@ -236,3 +236,13 @@ The tidy tests check Rust file notices. The bundle jobs check shipped notices,
 application identity, the pre-signing checksum and a separate rebuild from
 the source included with each channel. Review the license files themselves
 when a dependency, icon or codec changes.
+
+### Reviewing a native resource or background task
+
+Identify the owner of the handle, callback, worker or subscription and the
+event that ends it. Check startup failure, late completion after replacement,
+shutdown with work blocked and release on the required thread. Keep long-lived
+tasks in the owning component. For an intentionally detached operation, state
+what limits its lifetime and how a stale result is discarded. Exercise these
+paths with an instrumented adapter before testing on the target OS. Record
+which tests ran in a real desktop session and which used fixtures.

@@ -24,20 +24,22 @@
 
 ## What it does
 
-VniLink connects computers you have paired with each other, across macOS, Windows and Linux, in either direction.
+VniLink connects paired computers in either direction. Each host chooses which services to share. Pairing alone grants no service access. Files access covers the host's whole disk, subject to operating system permissions.
 
-- **Remote desktop.** Watch or control another computer's screen, with its pointer, keyboard and sound.
-- **Files.** Browse the other computer's disk and copy files both ways. Copies resume where they stopped.
-- **Terminal.** Open a shell on the other computer, and keep it running across disconnects if that computer allows it.
-- **Camera and recording.** View the other computer's camera and record a shared camera or screen session.
+| Feature | Workbench and engine | Native requirements and limits |
+| --- | --- | --- |
+| Desktop | View or control a display, choose view-only mode and mute playback | The host needs capture permission. Control also requires a working input adapter. Sharing the screen does not enable system audio or microphone access. |
+| Clipboard | Send text explicitly in either direction during a desktop session | Requires its own grant. The controller chooses when to copy text received from the host. There is no continuous clipboard sync. |
+| Files | Browse, copy both ways, resolve conflicts and resume interrupted jobs | Both peers need compatible transfer protocol versions. Recovery checks the source, staged data and destination before reusing work. |
+| Terminal | Run an allowed shell, search and read its output, or reconnect to a retained shell | Host policy governs shell access and retention. Closing the terminal ends its service. |
+| Camera | View a shared camera and record it with permission | Requires a compatible camera and decoder. The workbench does not offer desktop recording. |
+| System | Request privacy, locking, restart or shutdown where offered | The host reports screen and input protection separately. Scheduled power actions require a visible cancellation notice. |
 
-Desktop clipboard sync is unavailable in this version.
-
-Each computer decides what its paired computers may use. Turning on screen sharing allows both viewing and remote input and turns on system audio. You can turn system audio off independently. A viewer can choose a view-only session. Files, Terminal, Camera, recording and system actions have their own sharing settings. Allowing control in one direction never grants control in the other.
+Unless unattended access is enabled, the host approves each paired computer for active use and one minute afterwards. Background previews never extend approval. Home shows connected peers and active services. Disconnect ends that peer's approval. Turning off incoming connections ends all hosted sessions and approvals. Forgetting a device removes its pairing.
 
 ## How it works
 
-You pair two computers once. One makes an invitation, a small `.vnl` file you send by any means (AirDrop, a message, a USB stick); the other opens it and types the six digits shown on the first. After that, each computer knows the other by its key, and nothing else can stand in for it.
+One computer creates a signed `.vnl` invitation. Send it to the other computer and compare the six digits. The inviting computer also confirms the digits shown by the joining computer before remembering it. Each installation keeps its own identity and sharing choices.
 
 Connections are end-to-end encrypted with [iroh](https://www.iroh.computer). They go directly between the computers whenever the networks allow it, and through a relay otherwise, with no ports to open on a router. By default VniLink uses iroh's public relays; an installation can name its own relays instead. A relay only forwards encrypted traffic.
 
@@ -45,17 +47,16 @@ VniLink is written in Rust. Pairing, permissions, connections, the desktop strea
 
 ## Status
 
-VniLink is in development and has no published release yet. The desktop application is being rebuilt on GPUI: its window, Home, devices and settings pages run on the engine: it opens this computer's installation, lists the paired computers and their presence, turns accepting connections on and off, pairs another computer, and asks before a paired computer uses this one. Access & Security shows and changes what paired computers may use, and on macOS which permissions the system gives VniLink; a Mac hosts its main display for paired computers. On a Mac a computer's tab shows its desktop and takes the keyboard, pointer, scroll and input methods, with a session bar for the picture's size, the display, sound, privacy mode, locking or restarting the other computer and exporting diagnostics; files, terminal and camera are not built in it yet, nor the desktop on Windows and Linux. The settings pages also show and change what the engine keeps (this computer's name, relays, power and terminal limits) and the camera and sound this computer shares, VniLink can start when you sign in, and the titlebar's search finds computers, settings and commands. On a Mac, VniLink has a menu bar, opens `.vnl` invitations from Finder, and can keep running in the Dock when its window is closed. To try it, build it from source.
+VniLink is in development. There is no published release yet. The [product configuration](product.json) defines the targets below. A CI build exercises a particular environment. It cannot certify hardware, permissions or a desktop session.
 
-| Platform | Status |
+| Target | Automated coverage and limitations |
 | --- | --- |
-| macOS on Apple silicon | Supported |
-| Windows x64 | Supported |
-| Linux x64: Ubuntu and Fedora | Supported |
-| Linux arm64, and Linux desktops other than GNOME | Unverified |
-| macOS on Intel | Unsupported |
+| macOS 14.0 or newer on Apple silicon | Native Rust and GPUI tests, ad hoc bundles and channel-specific relink jobs on macOS 15. Intel and universal builds are unsupported. |
+| Windows 10.0.19045 or newer on x64 | GNU target with MSYS2. Native tests run in Windows CI. No installer yet. |
+| Ubuntu 24.04 or newer and Debian 13 or newer on x64 | GNOME with an X11 session or a Wayland screen-sharing portal. Linux CI also exercises Fedora 43. No installer yet. |
+| Linux arm64 and other desktop environments | Experimental. Test coverage on an individual machine does not establish release support. |
 
-Supported means the project develops and tests there.
+An existing unreadable settings file keeps hosting, cameras and audio off. Home can reveal the file for repair. Correct it and restart the app. A failed save when stopping hosting leaves it off for the current run. Check the saved choice before restarting.
 
 ## Build from source
 
@@ -69,6 +70,8 @@ cargo test --workspace --exclude vnilink-linux --exclude vnilink-windows    # on
 On Linux and Windows, exclude the other two systems' backends instead (`vnilink-macos` and one of `vnilink-linux`, `vnilink-windows`).
 
 On a Mac, `cargo xtask bundle` builds `target/bundle/macos/VniLink.app`, signed ad-hoc for this computer; `--dmg` adds a disk image, `--dev` makes a "VniLink Dev" that keeps a development build's installation instead of the release's, and `cargo xtask help` lists signing and notarization options. There are no installers for Windows and Linux yet.
+
+For a sample window without opening a real installation, pass `--devices list` and a temporary `--user-data` folder after Cargo's `--` separator. Using `--user-data` alone redirects only workbench settings. Identity, pairings and transfer storage still belong to the selected installation channel.
 
 ## Contributing
 

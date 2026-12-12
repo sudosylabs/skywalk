@@ -37,8 +37,8 @@
 //!   Give a `--devices` sample with it.
 //! - `--page <name>`: the Home page shown first, such as `general` (default `devices`).
 //! - `--scheme dark|light|contrast`: the palette, instead of the Theme setting.
-//! - `--user-data <folder>`: the profile whose settings.json is read and written, instead of
-//!   the product's own; give an empty folder to start from the defaults.
+//! - `--user-data <folder>`: redirect settings.json only. Identity, pairings and transfer
+//!   storage remain in the channel installation. Use `--devices` for an installation-free sample.
 //! - `--quit-after <seconds>`: quit on its own, for automated checks.
 //!
 //! A `.vnl` invitation named without an option is opened for pairing, as the system does when

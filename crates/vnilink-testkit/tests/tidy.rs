@@ -806,3 +806,126 @@ fn the_boundary_distinguishes_views_from_platform_adapters_and_tests() {
     );
     assert!(workbench_boundaries(&allowed, true).is_empty());
 }
+
+/// A process-long thread needs a name in thread dumps and a fallible start.
+/// Review still determines which task owns shutdown and concurrent cleanup.
+#[test]
+fn application_workers_have_a_named_fallible_start() -> TestResult {
+    struct Workers(bool);
+    impl<'ast> Visit<'ast> for Workers {
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            if !test_only(&module.attrs) {
+                visit::visit_item_mod(self, module);
+            }
+        }
+
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            if !function
+                .attrs
+                .iter()
+                .any(|attr| attr.path().is_ident("test"))
+                && !test_only(&function.attrs)
+            {
+                visit::visit_item_fn(self, function);
+            }
+        }
+
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let Expr::Path(path) = call.func.as_ref() {
+                let mut parts = path.path.segments.iter().rev();
+                if parts.next().is_some_and(|s| s.ident == "spawn")
+                    && parts.next().is_some_and(|s| s.ident == "thread")
+                {
+                    self.0 = true;
+                }
+            }
+            visit::visit_expr_call(self, call);
+        }
+
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method == "spawn" {
+                let mut receiver = call.receiver.as_ref();
+                let mut named = false;
+                while let Expr::MethodCall(step) = receiver {
+                    named |= step.method == "name";
+                    receiver = step.receiver.as_ref();
+                }
+                if let Expr::Call(builder) = receiver {
+                    if let Expr::Path(path) = builder.func.as_ref() {
+                        let mut parts = path.path.segments.iter().rev();
+                        if !named
+                            && parts.next().is_some_and(|s| s.ident == "new")
+                            && parts.next().is_some_and(|s| s.ident == "Builder")
+                            && parts.next().is_some_and(|s| s.ident == "thread")
+                        {
+                            self.0 = true;
+                        }
+                    }
+                }
+            }
+            visit::visit_expr_method_call(self, call);
+        }
+    }
+
+    let unnamed = |file: &syn::File| {
+        let mut workers = Workers(false);
+        workers.visit_file(file);
+        workers.0
+    };
+    assert!(unnamed(&parse("fn run() { std::thread::spawn(task); }")));
+    assert!(unnamed(&parse(
+        "fn run() { thread::Builder::new().spawn(task); }"
+    )));
+    assert!(!unnamed(&parse(
+        "fn run() { thread::Builder::new().name(name).spawn(task); }"
+    )));
+    for area in ["vnilink-app", "vnilink-workbench"] {
+        let source = workspace().join("crates").join(area).join("src");
+        for path in rust_files(&source)? {
+            let file = syn::parse_file(&fs::read_to_string(&path)?)?;
+            assert!(
+                !unnamed(&file),
+                "use a named thread builder in {}",
+                relative(&path)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn documented_release_targets_match_the_product() -> TestResult {
+    let product: serde_json::Value =
+        serde_json::from_slice(&fs::read(workspace().join("product.json"))?)?;
+    let platforms = &product["platforms"];
+    let readme = fs::read_to_string(workspace().join("README.md"))?;
+    for (platform, rust_target, title) in [
+        ("darwin", "aarch64-apple-darwin", "macOS"),
+        ("win32", "x86_64-pc-windows-gnu", "Windows"),
+        ("linux", "x86_64-unknown-linux-gnu", "Linux"),
+    ] {
+        let targets = platforms[platform]["targets"]
+            .as_array()
+            .expect("target list");
+        assert_eq!(targets.len(), 1, "review {title} support in README.md");
+        assert_eq!(targets[0]["rustTarget"], rust_target);
+    }
+    for (platform, title) in [("darwin", "macOS"), ("win32", "Windows")] {
+        let version = platforms[platform]["minimumSystemVersion"]
+            .as_str()
+            .expect("minimum system");
+        assert!(
+            readme.contains(&format!("{title} {version}")),
+            "missing {title} {version}"
+        );
+    }
+    for distro in platforms["linux"]["intendedDistributions"]
+        .as_array()
+        .expect("Linux targets")
+    {
+        let name = distro["id"].as_str().expect("distribution");
+        let version = distro["minimumVersion"].as_str().expect("version");
+        assert!(readme.to_lowercase().contains(&format!("{name} {version}")));
+    }
+    Ok(())
+}

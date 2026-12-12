@@ -265,7 +265,7 @@ impl VnilinkCore {
         let worker_stop = Arc::clone(&stop);
         let worker_error = Arc::clone(&error);
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::spawn(move || {
+        let run = move || {
             let opened = (|| {
                 let plan = mac_capture_plan(display_id, pixel_width, pixel_height)?;
                 let plan = vnilink_macos::ScreenPlan::from_capture(&plan).map_err(|_| {
@@ -441,7 +441,13 @@ impl VnilinkCore {
                     backoff.reset();
                 }
             }
-        });
+        };
+        let worker = std::thread::Builder::new()
+            .name("vnilink-macos-host".into())
+            .spawn(run)
+            .map_err(|_| FfiError::Unsupported {
+                message: "The screen capture worker could not start".into(),
+            })?;
         match ready_rx.recv_timeout(Duration::from_secs(15)) {
             Ok(Ok(())) => Ok(MacHost {
                 started,
