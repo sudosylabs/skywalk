@@ -18,7 +18,7 @@ use vnilink_app::FfiConflictChoice;
 
 use super::FilesTab;
 use crate::{
-    files::{Job, JobState, Side, size},
+    files::{Job, JobState, Phase, Side, size},
     language::Messages,
     theme::{Theme, inset_ring, space, text},
     ui::{ButtonKind, TextButton},
@@ -58,6 +58,7 @@ pub fn status(job: &Job, words: &Messages) -> String {
                 words.files_some_skipped(job.files_done as usize, &done, count)
             }
         }
+        JobState::Done if job.files_total == 0 => words.files_folders_complete(),
         JobState::Done => words.files_complete(job.files_done as usize, &done),
     }
 }
@@ -67,7 +68,7 @@ pub fn arrival(job: &Job, words: &Messages) -> String {
     match job.state {
         JobState::Moving { started: true } if job.error.is_none() => match job.files_total {
             0 | 1 => format!("{}%", (job.progress() * 100.).floor()),
-            total => words.files_of_files(job.files_done as usize, total as usize),
+            total => words.files_of_files(processed(job), total as usize),
         },
         _ => status(job, words),
     }
@@ -75,6 +76,11 @@ pub fn arrival(job: &Job, words: &Messages) -> String {
 
 /// "36 s left", "2 min left"; nothing without a rate.
 fn left(job: &Job, words: &Messages) -> Option<String> {
+    // The total includes skipped bytes. Without their individual sizes,
+    // a remaining time would count work the user already declined.
+    if job.skipped_files > 0 {
+        return None;
+    }
     let rate = job.rate.filter(|rate| *rate > 0.)?;
     let remaining = job
         .total_bytes
@@ -87,9 +93,49 @@ fn left(job: &Job, words: &Messages) -> Option<String> {
     })
 }
 
+fn processed(job: &Job) -> usize {
+    job.files_done.saturating_add(job.skipped_files) as usize
+}
+
+fn transfer_title(job: &Job, device: &str, words: &Messages) -> String {
+    let direction = match (job.state.is_active(), job.to) {
+        (true, Side::There) => words.files_copying_to(device),
+        (true, Side::Here) => words.files_copying_from(device),
+        (false, Side::There) => words.files_transfer_to(device),
+        (false, Side::Here) => words.files_transfer_from(device),
+    };
+    let item = job
+        .destination
+        .as_ref()
+        .and_then(|(_, names)| names.first())
+        .or(job.waiting_file.as_ref())
+        .or(job.current_file.as_ref());
+    let mut title = match item {
+        Some(name) => format!("{name} · {direction}"),
+        None => direction,
+    };
+    if job.files_total > 1 && job.state.is_active() {
+        let count = words.files_of_files(processed(job), job.files_total as usize);
+        title = format!("{title} · {count}");
+    }
+    title
+}
+
+fn retry_label(job: &Job, words: &Messages) -> Option<String> {
+    match job.state {
+        JobState::Stopped if job.error.is_none() => Some(words.files_resume()),
+        JobState::Stopped | JobState::Failed => Some(words.files_try_again()),
+        _ => None,
+    }
+}
+
 impl FilesTab {
     pub(super) fn render_transfers(&self, jobs: &[Job], cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<_> = jobs.iter().map(|job| self.transfer(job, cx)).collect();
+        let live = matches!(self.session.read(cx).phase(), Phase::Live);
+        let rows: Vec<_> = jobs
+            .iter()
+            .map(|job| self.transfer(job, live, cx))
+            .collect();
         let theme = Theme::get(cx);
         let colors = theme.colors.clone();
         let words = crate::language::messages(cx);
@@ -99,7 +145,7 @@ impl FilesTab {
             .count();
         let stopped = jobs
             .iter()
-            .filter(|job| job.state == JobState::Stopped)
+            .filter(|job| matches!(job.state, JobState::Stopped | JobState::Failed))
             .count();
         let summary = match (deciding, stopped) {
             (0, 0) => None,
@@ -147,6 +193,7 @@ impl FilesTab {
                                 words.files_clear_finished(),
                                 ButtonKind::Ghost,
                             )
+                            .disabled(!live)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.session
                                     .update(cx, |session, cx| session.clear_finished(cx))
@@ -167,23 +214,15 @@ impl FilesTab {
             .into_any_element()
     }
 
-    fn transfer(&self, job: &Job, cx: &mut Context<Self>) -> AnyElement {
+    fn transfer(&self, job: &Job, live: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx);
         let colors = theme.colors.clone();
         let words = crate::language::messages(cx);
-        let name = self.device.name.as_ref();
-        let mut title = match job.to {
-            Side::There => words.files_copying_to(name),
-            Side::Here => words.files_copying_from(name),
-        };
-        if job.files_total > 1 {
-            title = format!(
-                "{title} · {}",
-                words.files_of_files(job.files_done as usize, job.files_total as usize)
-            );
-        }
+        let title = transfer_title(job, self.device.name.as_ref(), words);
+        let summary = status(job, words);
+        let label = SharedString::from(format!("{title} · {summary}"));
         let id = job.id;
-        let stopped = job.state == JobState::Stopped;
+        let stopped = matches!(job.state, JobState::Stopped | JobState::Failed);
         let bar = match job.state {
             JobState::Stopped | JobState::Failed | JobState::Cancelled => colors.text_muted,
             _ => colors.ink,
@@ -199,8 +238,11 @@ impl FilesTab {
                     .flex()
                     .justify_between()
                     .gap(space::S3)
+                    .when(stopped || job.state == JobState::Done, |row| {
+                        row.flex_col().gap(space::S1)
+                    })
                     .text_size(text::SMALL)
-                    .child(div().truncate().child(title))
+                    .child(div().truncate().child(title.clone()))
                     .child(
                         div()
                             .flex_none()
@@ -208,7 +250,7 @@ impl FilesTab {
                                 true => colors.waiting,
                                 false => colors.text_muted,
                             })
-                            .child(status(job, words)),
+                            .child(summary),
                     ),
             )
             .child(
@@ -231,20 +273,24 @@ impl FilesTab {
             let file = job.waiting_file.clone().unwrap_or_default();
             let conflict = job.conflict;
             let choice = |label: String, kind, choice: FfiConflictChoice, key: &str| {
-                TextButton::new(SharedString::from(format!("{key}-{id}")), label, kind).on_click(
-                    cx.listener(move |this, click: &gpui_kit::ClickEvent, _, cx| {
-                        // A fast receiver can show the next question before
-                        // the second click of a double click lands.
-                        if click.click_count() > 1 {
-                            return;
-                        }
-                        if let Some(conflict) = conflict {
-                            this.session.update(cx, |session, cx| {
-                                session.resolve(id, conflict, choice, cx)
-                            });
-                        }
-                    }),
-                )
+                let spoken = format!("{label} · {file}");
+                TextButton::new(SharedString::from(format!("{key}-{id}")), label, kind)
+                    .accessibility_label(spoken)
+                    .disabled(!live || conflict.is_none())
+                    .on_click(
+                        cx.listener(move |this, click: &gpui_kit::ClickEvent, _, cx| {
+                            // A fast receiver can show the next question before
+                            // the second click of a double click lands.
+                            if click.click_count() > 1 {
+                                return;
+                            }
+                            if let Some(conflict) = conflict {
+                                this.session.update(cx, |session, cx| {
+                                    session.resolve(id, conflict, choice, cx)
+                                });
+                            }
+                        }),
+                    )
             };
             div()
                 .id(("decision", id as usize))
@@ -287,32 +333,39 @@ impl FilesTab {
                     "replace",
                 ))
         });
-        let action = match job.state {
-            JobState::Stopped => Some(
-                TextButton::new(
-                    SharedString::from(format!("resume-{id}")),
-                    words.files_resume(),
-                    ButtonKind::Primary,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let button = |key: &str, action: String, kind| {
+            let spoken = format!("{action} · {title}");
+            TextButton::new(SharedString::from(format!("{key}-{id}")), action, kind)
+                .accessibility_label(spoken)
+                .disabled(!live)
+        };
+        let action = match retry_label(job, words) {
+            Some(label) => Some(button("resume", label, ButtonKind::Primary).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.session
                         .update(cx, |session, cx| session.resume(id, cx))
-                })),
-            ),
-            JobState::Preparing | JobState::Moving { .. } => Some(
-                TextButton::new(
-                    SharedString::from(format!("cancel-{id}")),
-                    words.files_cancel_transfer(),
-                    ButtonKind::Ghost,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.session
-                        .update(cx, |session, cx| session.cancel(id, cx))
-                })),
+                }),
+            )),
+            None if matches!(job.state, JobState::Preparing | JobState::Moving { .. }) => Some(
+                button("cancel", words.files_cancel_transfer(), ButtonKind::Ghost).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.session
+                            .update(cx, |session, cx| session.cancel(id, cx))
+                    }),
+                ),
             ),
             _ => None,
         };
         div()
+            .id(("transfer", id as usize))
+            .role(gpui_kit::Role::Group)
+            .aria_label(label)
+            .when(!job.state.is_active(), |row| {
+                row.a11y_synthetic_children(|tree| {
+                    tree.parent_node()
+                        .set_live(gpui_kit::accesskit::Live::Polite)
+                })
+            })
             .flex()
             .items_center()
             .gap(space::S4)
@@ -359,12 +412,51 @@ mod tests {
         done.skipped_symlinks = 1;
         assert_eq!(
             plain(status(&done, &words)),
-            "2 files copied, 1.4 GB · 4 skipped"
+            "2 files copied and checked, 1.4 GB · 4 skipped"
         );
         done.skipped_files = 5;
         done.files_done = 0;
         done.done_bytes = 0;
         assert_eq!(plain(status(&done, &words)), "6 skipped · No files copied");
+    }
+
+    #[test]
+    fn a_recovery_failure_names_the_item_and_offers_another_attempt() {
+        let words = crate::language::english_catalog();
+        for state in [JobState::Stopped, JobState::Failed] {
+            let job = Job {
+                destination: Some((crate::files::Location::root(1), vec!["report".into()])),
+                error: Some("the other computer is busy".into()),
+                ..job(state)
+            };
+            assert_eq!(
+                plain(transfer_title(&job, "Studio", &words)),
+                "report · To Studio"
+            );
+            assert!(plain(status(&job, &words)).contains("the other computer is busy"));
+            assert_eq!(retry_label(&job, &words).as_deref(), Some("Try again"));
+        }
+        assert!(retry_label(&job(JobState::Done), &words).is_none());
+    }
+
+    #[test]
+    fn skipped_files_count_as_processed_without_inflating_the_estimate() {
+        let words = crate::language::english_catalog();
+        let moving = Job {
+            skipped_files: 1,
+            skipped_symlinks: 2,
+            ..job(JobState::Moving { started: true })
+        };
+        assert_eq!(plain(arrival(&moving, &words)), "3 of 5 files");
+        assert!(left(&moving, &words).is_none());
+        let folders = Job {
+            files_total: 0,
+            files_done: 0,
+            total_bytes: 0,
+            done_bytes: 0,
+            ..job(JobState::Done)
+        };
+        assert_eq!(plain(status(&folders, &words)), "Folders copied");
     }
 
     #[test]

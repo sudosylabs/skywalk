@@ -79,6 +79,8 @@ files-stopped-count = { $count } stopped
 files-clear-finished = Clear Finished
 files-copying-to = Copying to { $name }
 files-copying-from = Copying from { $name }
+files-transfer-to = To { $name }
+files-transfer-from = From { $name }
 files-of-files = { $done } of { $total } files
 files-preparing = Checking files…
 files-waiting-start = Waiting to start
@@ -99,10 +101,11 @@ files-complete = { $files ->
     [one] { $size }, checked
    *[other] { $files } files, { $size }, checked
     }
+files-folders-complete = Folders copied
 files-all-skipped = { $count } skipped · No files copied
 files-some-skipped = { $files ->
-    [one] 1 file copied, { $size } · { $count } skipped
-   *[other] { $files } files copied, { $size } · { $count } skipped
+    [one] 1 file copied and checked, { $size } · { $count } skipped
+   *[other] { $files } files copied and checked, { $size } · { $count } skipped
     }
 files-skip = Skip
 files-keep-both = Keep Both

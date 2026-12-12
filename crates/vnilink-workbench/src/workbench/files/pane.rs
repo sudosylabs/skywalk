@@ -1347,6 +1347,53 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn each_transfer_names_its_result_and_retry_in_the_accessibility_tree(cx: &mut TestAppContext) {
+        use crate::files::{FilesSession, JobState};
+
+        let (tab, cx) = tab(Sample::Still, cx);
+        cx.simulate_accessibility_activation();
+        tab.update(cx, |tab, cx| {
+            let mut jobs = super::super::sample::jobs();
+            jobs[0].state = JobState::Stopped;
+            jobs[0].error = Some("the drive changed".into());
+            jobs[1].state = JobState::Done;
+            jobs[1].waiting_file = None;
+            jobs[1].skipped_files = 1;
+            tab.session.update(cx, |session, _| {
+                *session = FilesSession::sample(tab.device.clone(), Phase::Live, jobs);
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().expect("a Files tree"));
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        for (role, item, result) in [
+            ("Group", "renders-proxy.mov", "the drive changed"),
+            ("Button", "renders-proxy.mov", "Try again"),
+            ("Group", "renders-final.mov", "1 skipped · No files copied"),
+        ] {
+            let node = nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == role
+                        && node["aria"]["label"].as_str().is_some_and(|label| {
+                            let label = label.replace(['\u{2068}', '\u{2069}'], "");
+                            label.contains(item) && label.contains(result)
+                        })
+                })
+                .unwrap_or_else(|| panic!("missing {role} for {item} and {result}"));
+            if role == "Button" {
+                assert!(
+                    node["aria"]["on_action"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+                );
+            }
+        }
+    }
+
+    #[gpui_kit::test]
     fn the_filter_keeps_matching_names_and_drops_the_selection(cx: &mut TestAppContext) {
         let (tab, cx) = tab(Sample::Still, cx);
         let filter = tab.read_with(cx, |tab, _| tab.pane(Side::Here).filter.clone());

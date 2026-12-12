@@ -514,7 +514,9 @@ struct Open {
     owner: FfiServiceInfo,
     closed: std::sync::Once,
     service: Arc<FilesService>,
-    recovered: Vec<FfiJobSnapshot>,
+    /// The jobs this service owns, plus failed claims it cannot list yet.
+    initial: Vec<FfiJobSnapshot>,
+    recovery: Vec<Job>,
 }
 
 // A successful background open may outlive the tab awaiting it. Normal
@@ -538,7 +540,12 @@ impl Open {
                 return Err(error);
             }
         };
-        let recovered = match service.resume_orphans() {
+        // A failed claim is absent from jobs(). Merge both results before
+        // the first frame so it immediately has a reason and a retry action.
+        let (initial, recovery) = match service.resume_orphans().and_then(|recovered| {
+            let initial = service.jobs()?;
+            Ok((initial, recovery_errors(recovered)))
+        }) {
             Ok(jobs) => jobs,
             Err(error) => {
                 service.close();
@@ -551,7 +558,8 @@ impl Open {
             owner,
             closed: std::sync::Once::new(),
             service,
-            recovered,
+            initial,
+            recovery,
         })
     }
 
@@ -760,6 +768,7 @@ impl FilesSession {
             .filter(|job| job.state.is_finished())
             .map(|job| job.id)
             .collect();
+        self.recovery.retain(|row| !finished.contains(&row.id));
         self.jobs.retain(|job| !job.state.is_finished());
         cx.notify();
         let Some(open) = self.open.clone() else {
@@ -799,11 +808,9 @@ impl FilesSession {
                 this.recovery.retain(|row| row.id != job);
                 if let Err(error) = done {
                     tracing::info!(%error, job, "the transfer did not take the answer");
-                    if let Some(row) = this
-                        .jobs
-                        .iter_mut()
-                        .find(|row| row.id == job && row.state == JobState::Stopped)
-                    {
+                    if let Some(row) = this.jobs.iter_mut().find(|row| {
+                        row.id == job && matches!(row.state, JobState::Stopped | JobState::Failed)
+                    }) {
                         row.error = Some(error.to_string().into());
                         this.recovery.push(row.clone());
                         cx.notify();
@@ -835,21 +842,13 @@ impl FilesSession {
     }
 
     fn go_live(&mut self, mut open: Open, cx: &mut Context<Self>) {
-        let recovered = std::mem::take(&mut open.recovered);
+        let initial = std::mem::take(&mut open.initial);
+        self.recovery = std::mem::take(&mut open.recovery);
         let open = Arc::new(open);
         self.open = Some(open);
         self.phase = Phase::Live;
         self.revision = None;
-        self.recovery.clear();
-        self.take_jobs(recovered, cx);
-        self.recovery.extend(
-            self.jobs
-                .iter()
-                .filter(|row| {
-                    matches!(row.state, JobState::Stopped | JobState::Failed) && row.error.is_some()
-                })
-                .cloned(),
-        );
+        self.take_jobs(initial, cx);
         cx.emit(FilesEvent::Opened);
         self.watching = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -971,11 +970,21 @@ impl FilesSession {
     }
 }
 
+fn recovery_errors(jobs: Vec<FfiJobSnapshot>) -> Vec<Job> {
+    jobs.into_iter()
+        .filter(|job| {
+            matches!(job.state, FfiJobState::Interrupted | FfiJobState::Failed)
+                && job.error.is_some()
+        })
+        .map(|job| Job::from(job, None))
+        .collect()
+}
+
 /// Keep a recovery error visible until the owner actually makes progress.
 fn include_recovery(recovery: &mut Vec<Job>, jobs: &mut Vec<Job>) {
     recovery.retain_mut(|pending| {
         if let Some(row) = jobs.iter_mut().find(|row| row.id == pending.id) {
-            if row.state != JobState::Stopped {
+            if row.state != pending.state {
                 return false;
             }
             row.error = pending.error.clone();
@@ -1066,27 +1075,38 @@ mod tests {
 
     #[test]
     fn failed_claim_survives_refresh_until_the_transfer_resumes() {
-        let pending = Job {
+        let recovered = FfiJobSnapshot {
             id: 8,
-            to: Side::Here,
-            state: JobState::Failed,
+            peer: "peer".into(),
+            label: "report".into(),
+            direction: FfiJobDirection::Download,
+            sender: false,
+            state: FfiJobState::Failed,
             total_bytes: 90,
             done_bytes: 15,
-            files_total: 1,
-            files_done: 0,
-            skipped_files: 0,
-            skipped_symlinks: 0,
+            files_total: 4,
+            files_done: 1,
+            resumed_files: 0,
+            skipped_files: 1,
+            skipped_symlinks: 2,
             waiting_file: None,
             conflict: None,
             current_file: None,
             error: Some("the transfer is busy".into()),
             destination: None,
-            rate: None,
         };
-        let mut recovery = vec![pending];
+        let mut active = recovered.clone();
+        active.id = 9;
+        active.state = FfiJobState::Transferring;
+        let mut recovery = recovery_errors(vec![recovered, active]);
+        assert_eq!(recovery.len(), 1);
         let mut rows = vec![];
         include_recovery(&mut recovery, &mut rows);
         assert_eq!(rows[0].state, JobState::Stopped);
+        assert_eq!(rows[0].error.as_deref(), Some("the transfer is busy"));
+        assert_eq!(rows[0].files_done, 1);
+        assert_eq!(rows[0].skipped_files, 1);
+        assert_eq!(rows[0].skipped_symlinks, 2);
         rows[0].error = Some("the owner went away".into());
         include_recovery(&mut recovery, &mut rows);
         assert_eq!(rows.len(), 1);
