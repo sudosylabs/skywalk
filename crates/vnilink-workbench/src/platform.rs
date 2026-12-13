@@ -114,35 +114,14 @@ pub fn high_contrast() -> bool {
 
 #[cfg(windows)]
 pub fn high_contrast() -> bool {
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        UI::{
-            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
-            WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW},
-        },
-    };
-
-    let mut contrast = HIGHCONTRASTW {
-        cbSize: size_of::<HIGHCONTRASTW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the aligned output structure stays live for this synchronous query.
-    let read = unsafe {
-        SystemParametersInfoW(
-            SPI_GETHIGHCONTRAST,
-            contrast.cbSize,
-            (&raw mut contrast).cast(),
-            0,
-        )
-    };
-    if read == 0 {
-        return false;
-    }
-    if !contrast.lpszDefaultScheme.is_null() {
-        // SAFETY: SPI_GETHIGHCONTRAST transfers the allocated scheme name to the caller.
-        unsafe { LocalFree(contrast.lpszDefaultScheme.cast()) };
-    }
-    contrast.dwFlags & HCF_HIGHCONTRASTON != 0
+    // Query only the flag. The Win32 scheme-name buffer was unsafe to release
+    // on some Windows builds, even when no theme name was requested.
+    windows::UI::ViewManagement::AccessibilitySettings::new()
+        .and_then(|settings| settings.HighContrast())
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read the Windows contrast preference");
+            false
+        })
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

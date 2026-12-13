@@ -38,7 +38,7 @@ objc2-service-management = { version = "=0.3.2", default-features = false, featu
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "=0.6.1"
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "=0.62.2", features = ["UI_ViewManagement"] }
 
 [build-dependencies]
 fluent-typed = { version = "=0.10.1", features = ["build"] }
