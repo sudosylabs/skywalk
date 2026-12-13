@@ -15,6 +15,7 @@ terminal-disconnect = Disconnect
 terminal-exited = The shell on { $name } exited with code { $code }.
 terminal-ended = The shell on { $name } ended.
 terminal-new-shell = Press Enter to start a new shell.
+terminal-input-refused = Some input was not sent. Check the command before pressing Enter.
 terminal-skipped = Some output was skipped because it came faster than it could be shown.
 terminal-size = { $columns } × { $rows }
 terminal-close-tab = Close Tab

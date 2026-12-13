@@ -35,8 +35,6 @@ use crate::{
 
 /// How often the connection under a live shell is looked at.
 const LIVE_CHECK: Duration = Duration::from_millis(300);
-/// The most bytes one input carries; the engine takes no more.
-const INPUT_CHUNK: usize = 16 * 1024;
 /// The most bytes typed while the connection is back held for it.
 const MOST_HELD: usize = 64 * 1024;
 /// The most events read before the screen is drawn again.
@@ -136,7 +134,10 @@ pub struct TerminalSession {
     held: Vec<u8>,
     /// Whether the engine skipped output the tab read too slowly.
     skipped: bool,
+    refused_input: bool,
+    resize_pending: bool,
     connecting: Option<Task<()>>,
+    redraw: Option<Task<()>>,
     reading: Option<Task<()>>,
     checking: Option<Task<()>>,
     _release: Option<Subscription>,
@@ -173,7 +174,10 @@ impl TerminalSession {
             shell: None,
             held: Vec::new(),
             skipped: false,
+            refused_input: false,
+            resize_pending: false,
             connecting: None,
+            redraw: None,
             reading: None,
             checking: None,
             _release: None,
@@ -201,6 +205,10 @@ impl TerminalSession {
         self.shell.as_deref()
     }
 
+    pub fn refused_input(&self) -> bool {
+        self.refused_input
+    }
+
     pub fn skipped(&self) -> bool {
         self.skipped
     }
@@ -216,23 +224,43 @@ impl TerminalSession {
             }
             Phase::Reconnecting => {
                 let room = MOST_HELD.saturating_sub(self.held.len());
-                self.held.extend(bytes.iter().take(room));
+                if bytes.len() <= room {
+                    self.held.extend_from_slice(bytes);
+                } else {
+                    self.refused_input = true;
+                    cx.notify();
+                }
             }
             Phase::Exited(_) if bytes.contains(&b'\r') => self.new_shell(cx),
             _ => {}
         }
     }
 
-    fn send(&self, bytes: &[u8]) {
+    fn send(&mut self, bytes: &[u8]) {
         let Some(open) = &self.open else {
             return;
         };
-        for chunk in bytes.chunks(INPUT_CHUNK) {
-            if let Err(error) = open.service.input(chunk.to_vec()) {
-                tracing::info!(%error, "the shell did not take what was typed");
-                return;
-            }
+        if bytes.is_empty() {
+            return;
         }
+        if let Err(error) = open.service.input_batch(bytes) {
+            tracing::info!(%error,"the shell did not take what was typed");
+            self.refused_input = true;
+        }
+    }
+
+    fn send_size(&mut self) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        self.resize_pending = match open.service.resize(ffi(self.screen.size())) {
+            Ok(()) => false,
+            Err(FfiError::Busy) => true,
+            Err(error) => {
+                tracing::debug!(%error,"the shell was not resized");
+                false
+            }
+        };
     }
 
     /// Gives the shell room for `size` cells.
@@ -240,11 +268,7 @@ impl TerminalSession {
         if !self.screen.resize(size) {
             return;
         }
-        if let Some(open) = &self.open
-            && let Err(error) = open.service.resize(ffi(self.screen.size()))
-        {
-            tracing::debug!(%error, "the shell was not resized");
-        }
+        self.send_size();
         cx.notify();
     }
 
@@ -311,9 +335,8 @@ impl TerminalSession {
         self.held.clear();
         self.connecting = None;
         // The shell may have started at an older size than the tab has now.
-        if let Err(error) = open.service.resize(ffi(self.screen.size())) {
-            tracing::debug!(%error, "the new shell was not resized");
-        }
+        self.refused_input = false;
+        self.send_size();
         self.reading = Some(cx.spawn({
             let open = open.clone();
             async move |this, cx| {
@@ -393,12 +416,13 @@ impl TerminalSession {
         let mut going = true;
         for event in events {
             match event {
-                FfiTerminalEvent::Output { bytes } => self.screen.feed(&bytes),
+                FfiTerminalEvent::Output { bytes } => self.screen.feed_part(&bytes),
                 FfiTerminalEvent::OutputGap { lost_bytes } => {
                     tracing::info!(
                         lost_bytes,
                         "the shell's output came faster than it was read"
                     );
+                    self.screen.interrupt();
                     self.skipped = true;
                 }
                 FfiTerminalEvent::Exited { code } => {
@@ -416,12 +440,50 @@ impl TerminalSession {
                 }
             }
         }
+        self.screen.refresh_find();
+        if going {
+            self.arm_redraw(cx);
+        }
         let replies = self.screen.replies();
         if going && !replies.is_empty() {
             self.send(&replies);
         }
         cx.notify();
         going
+    }
+
+    /// One cancellable deadline per open shell, renewed by the parser.
+    fn arm_redraw(&mut self, cx: &mut Context<Self>) {
+        self.redraw = None;
+        let (Some(deadline), Some(open)) = (self.screen.deadline(), self.open.clone()) else {
+            return;
+        };
+        self.redraw = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(deadline.saturating_duration_since(std::time::Instant::now()))
+                .await;
+            this.update(cx, |this, cx| {
+                if !this
+                    .open
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &open))
+                    || this.screen.deadline() != Some(deadline)
+                {
+                    return;
+                }
+                if std::time::Instant::now() < deadline {
+                    this.arm_redraw(cx);
+                    return;
+                }
+                this.screen.finish_update();
+                let replies = this.screen.replies();
+                if !replies.is_empty() {
+                    this.send(&replies);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Takes in how the connection is; `false` once it has ended.
@@ -446,6 +508,9 @@ impl TerminalSession {
                 false
             }
             Ok(_) => {
+                if self.resize_pending {
+                    self.send_size();
+                }
                 if self.phase == Phase::Reconnecting {
                     self.phase = Phase::Live;
                     let held = std::mem::take(&mut self.held);
@@ -460,6 +525,9 @@ impl TerminalSession {
     /// The shell ended; the connection stays for the next one.
     fn exited(&mut self, code: Option<u32>, cx: &mut Context<Self>) {
         self.phase = Phase::Exited(code);
+        self.redraw = None;
+        self.screen.interrupt();
+        self.screen.replies();
         self.reading = None;
         self.checking = None;
         self.held.clear();
@@ -475,6 +543,9 @@ impl TerminalSession {
         }
         self.phase = Phase::Ended(ending);
         self.connecting = None;
+        self.redraw = None;
+        self.screen.interrupt();
+        self.screen.replies();
         self.reading = None;
         self.checking = None;
         self.held.clear();

@@ -157,7 +157,7 @@ impl EventListener for Told {
 
 /// A find over the scrollback and the screen.
 struct Found {
-    query: String,
+    regex: RegexSearch,
     matches: Vec<Match>,
     current: usize,
 }
@@ -195,6 +195,29 @@ impl Screen {
 
     /// Reads output from the shell.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.feed_part(bytes);
+        self.refresh_find();
+    }
+
+    pub(super) fn deadline(&self) -> Option<std::time::Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    /// The parser buffers DEC 2026 output but does not run its own timer.
+    pub(super) fn finish_update(&mut self) {
+        if self.deadline().is_some() {
+            self.parser.stop_sync(&mut self.term);
+            self.feed_part(&[]);
+            self.refresh_find();
+        }
+    }
+
+    pub(super) fn interrupt(&mut self) {
+        self.finish_update();
+        self.parser = Processor::new();
+    }
+
+    pub(super) fn feed_part(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
         let told = std::mem::take(&mut *self.told.0.borrow_mut());
         for event in told {
@@ -209,11 +232,6 @@ impl Screen {
                 // The rest are about a window or a local process this terminal doesn't have.
                 _ => {}
             }
-        }
-        // What the shell wrote moves what was found; the person finds again to see it.
-        if let Some(found) = &self.found {
-            let query = found.query.clone();
-            self.find(&query);
         }
     }
 
@@ -332,7 +350,11 @@ impl Screen {
         (0..self.size.rows as i32).contains(&row).then_some(Cursor {
             row: row as u16,
             column: point.column.0 as u16,
-            character: cell.c,
+            character: if cell.flags.contains(Flags::HIDDEN) {
+                ' '
+            } else {
+                cell.c
+            },
             wide: cell.flags.contains(Flags::WIDE_CHAR),
         })
     }
@@ -452,6 +474,12 @@ impl Screen {
 
     /// What is picked out, as text.
     pub fn selected(&self) -> Option<String> {
+        let range = self.term.selection.as_ref()?.to_range(&self.term)?;
+        // Alacritty copies the underlying characters even when SGR 8 hid them.
+        // Never put a selection containing concealed text on the clipboard.
+        if self.concealed(range.start, range.end) {
+            return None;
+        }
         self.term
             .selection_to_string()
             .filter(|text| !text.is_empty())
@@ -466,25 +494,63 @@ impl Screen {
         }
         // The query is text, not a pattern: what the person types is what is found.
         let pattern = escape(&query.to_lowercase());
-        let Ok(mut regex) = RegexSearch::new(&pattern) else {
+        let Ok(regex) = RegexSearch::new(&pattern) else {
             self.found = None;
             return 0;
         };
+        self.found = Some(Found {
+            regex,
+            matches: Vec::new(),
+            current: 0,
+        });
+        self.refresh_find();
+        self.show_current();
+        self.found.as_ref().map_or(0, |f| f.matches.len())
+    }
+
+    fn concealed(&self, start: Point, end: Point) -> bool {
+        (start.line.0..=end.line.0).any(|line| {
+            let first = if line == start.line.0 {
+                start.column.0
+            } else {
+                0
+            };
+            let last = if line == end.line.0 {
+                end.column.0
+            } else {
+                self.term.last_column().0
+            };
+            (first..=last).any(|col| {
+                self.term.grid()[Point::new(GridLine(line), Column(col))]
+                    .flags
+                    .contains(Flags::HIDDEN)
+            })
+        })
+    }
+
+    /// Recompute once per batch. Do not scroll the viewport as output arrives.
+    pub(super) fn refresh_find(&mut self) {
+        let Some(mut found) = self.found.take() else {
+            return;
+        };
+        let current = found.matches.get(found.current).cloned();
         let start = Point::new(self.term.topmost_line(), Column(0));
         let end = Point::new(self.term.bottommost_line(), self.term.last_column());
-        let matches: Vec<Match> =
-            RegexIter::new(start, end, Direction::Right, &self.term, &mut regex)
-                .take(MOST_FOUND)
-                .collect();
-        let current = matches.len().saturating_sub(1);
-        let count = matches.len();
-        self.found = Some(Found {
-            query: query.to_owned(),
-            matches,
-            current,
-        });
-        self.show_current();
-        count
+        let mut matches = std::collections::VecDeque::with_capacity(MOST_FOUND);
+        for hit in RegexIter::new(start, end, Direction::Right, &self.term, &mut found.regex) {
+            if self.concealed(*hit.start(), *hit.end()) {
+                continue;
+            }
+            if matches.len() == MOST_FOUND {
+                matches.pop_front();
+            }
+            matches.push_back(hit);
+        }
+        found.current = current
+            .and_then(|selected| matches.iter().position(|m| *m == selected))
+            .unwrap_or_else(|| matches.len().saturating_sub(1));
+        found.matches = matches.into();
+        self.found = Some(found);
     }
 
     /// Goes to the next match, down when `forward`, wrapping around.
@@ -779,6 +845,42 @@ mod tests {
                 columns: 1024
             }
         );
+    }
+
+    #[test]
+    fn interrupted_redraw_flushes_and_replies_survive() {
+        let mut screen = screen(3, 30);
+        screen.feed(b"\x1b[?2026hhello\x1b[6n");
+        assert!(screen.deadline().is_some());
+        assert!(!screen.lines()[0].text().contains("hello"));
+        screen.finish_update();
+        assert!(screen.deadline().is_none());
+        assert!(screen.lines()[0].text().contains("hello"));
+        assert!(!screen.replies().is_empty());
+        screen.feed(b"\x1b[?2026h!\x1b[?2026l");
+        assert!(screen.deadline().is_none());
+        assert!(screen.lines()[0].text().contains("hello!"));
+    }
+
+    #[test]
+    fn concealment_covers_cursor_search_and_selection() {
+        let mut screen = screen(2, 30);
+        screen.feed(b"\x1b[8msecret\r");
+        assert_eq!(screen.cursor().unwrap().character, ' ');
+        screen.select_from(0, 0, 1);
+        screen.select_to(0, 5);
+        assert!(screen.selected().is_none());
+        assert_eq!(screen.find("secret"), 0);
+    }
+
+    #[test]
+    fn output_keeps_the_current_match_when_still_present() {
+        let mut screen = screen(3, 30);
+        screen.feed(b"cat cat");
+        screen.find("cat");
+        screen.find_next(true);
+        screen.feed(b" cat");
+        assert_eq!(screen.found(), Some((1, 3)));
     }
 
     #[test]

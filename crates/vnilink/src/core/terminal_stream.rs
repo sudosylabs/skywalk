@@ -72,10 +72,44 @@ pub(crate) fn decode_event(bytes: Vec<u8>) -> Result<TerminalEvent, Error> {
     }
 }
 
+fn enqueue_input(commands: &tokio::sync::mpsc::Sender<Vec<u8>>, bytes: &[u8]) -> Result<(), Error> {
+    if bytes.is_empty() || bytes.len() > TERMINAL_QUEUE * TERMINAL_CHUNK {
+        return Err(Error::InvalidSetting(
+            "terminal input batch is out of range",
+        ));
+    }
+    let frames = commands
+        .try_reserve_many(bytes.len().div_ceil(TERMINAL_CHUNK))
+        .map_err(|error| match error {
+            tokio::sync::mpsc::error::TrySendError::Full(_) => Error::Busy,
+            _ => Error::NoSession,
+        })?;
+    for (permit, chunk) in frames.zip(bytes.chunks(TERMINAL_CHUNK)) {
+        let mut frame = Vec::with_capacity(chunk.len() + 1);
+        frame.push(1);
+        frame.extend_from_slice(chunk);
+        permit.send(frame);
+    }
+    Ok(())
+}
+
+#[test]
+fn busy_paste_does_not_send_a_prefix() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    tx.try_send(vec![2]).unwrap();
+    let paste = vec![42; TERMINAL_CHUNK + 1];
+    assert!(matches!(enqueue_input(&tx, &paste), Err(Error::Busy)));
+    assert_eq!(rx.try_recv().unwrap(), [2]);
+    assert!(rx.try_recv().is_err());
+    enqueue_input(&tx, &paste).unwrap();
+    assert_eq!(rx.try_recv().unwrap()[1..], paste[..TERMINAL_CHUNK]);
+    assert_eq!(rx.try_recv().unwrap(), [1, 42]);
+}
+
 pub struct RemoteTerminalService {
     session: TerminalSessionInfo,
     lease: ServiceLease,
-    commands: tokio::sync::mpsc::Sender<Vec<u8>>,
+    commands: Mutex<tokio::sync::mpsc::Sender<Vec<u8>>>,
     events: Mutex<tokio::sync::mpsc::Receiver<TerminalEvent>>,
     stop: tokio::sync::watch::Sender<bool>,
 }
@@ -95,9 +129,16 @@ impl RemoteTerminalService {
                 "terminal input chunk is out of range",
             ));
         }
-        let mut frame = vec![1];
-        frame.extend(bytes);
-        self.send(frame)
+        self.input_batch(bytes)
+    }
+
+    /// Reserve an entire paste before exposing its first byte. Serialize
+    /// producers so a resize or another writer cannot split its framing.
+    pub fn input_batch(&self, bytes: &[u8]) -> Result<(), Error> {
+        if self.is_cancelled() {
+            return Err(Error::NoSession);
+        }
+        enqueue_input(&lock(&self.commands), bytes)
     }
     pub fn resize(&self, size: TerminalSize) -> Result<(), Error> {
         self.send(resize(size.validate()?))
@@ -106,7 +147,7 @@ impl RemoteTerminalService {
         if self.is_cancelled() {
             return Err(Error::NoSession);
         }
-        self.commands.try_send(bytes).map_err(|e| match e {
+        lock(&self.commands).try_send(bytes).map_err(|e| match e {
             tokio::sync::mpsc::error::TrySendError::Full(_) => Error::Busy,
             _ => Error::NoSession,
         })
@@ -446,7 +487,7 @@ impl Core {
         Ok(RemoteTerminalService {
             session,
             lease: handle_lease,
-            commands,
+            commands: Mutex::new(commands),
             events: Mutex::new(output),
             stop,
         })

@@ -55,6 +55,9 @@ impl TerminalService {
     pub fn input(&self, bytes: Vec<u8>) -> Result<(), FfiError> {
         self.inner.input(&bytes).map_err(map_error)
     }
+    pub fn input_batch(&self, bytes: &[u8]) -> Result<(), FfiError> {
+        self.inner.input_batch(bytes).map_err(map_error)
+    }
     pub fn resize(&self, size: FfiTerminalSize) -> Result<(), FfiError> {
         self.inner.resize(size.into()).map_err(map_error)
     }

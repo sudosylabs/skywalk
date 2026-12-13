@@ -433,7 +433,11 @@ impl TerminalTab {
             parts.push(shell.to_owned());
         }
         parts.push(words.terminal_size(screen_size.columns, screen_size.rows));
-        let skipped = session.skipped().then(|| words.terminal_skipped());
+        let skipped = if session.refused_input() {
+            Some(words.terminal_input_refused())
+        } else {
+            session.skipped().then(|| words.terminal_skipped())
+        };
         div()
             .flex()
             .flex_none()
