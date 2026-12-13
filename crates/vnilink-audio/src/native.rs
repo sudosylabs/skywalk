@@ -8,6 +8,7 @@
 //! Explicit-device native PCM I/O. Enumeration does not open a device. No
 //! fallback to the default microphone after unplug or failed authorization.
 use crate::pace::{Pace, PaceStep};
+use crate::playout::{Frame, PlaybackGate, Playout, MAX_AGE};
 use crate::{AudioEncoder, AudioPacket, AudioResampler, Error, Format, FRAME_SAMPLES, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
@@ -16,7 +17,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,13 +356,22 @@ impl NativeCapture {
     }
 }
 
+#[derive(Default)]
+struct OutputTiming {
+    gate: Arc<PlaybackGate>,
+    expired: AtomicU64,
+    age_us: AtomicU64,
+    device_us: AtomicU64,
+}
+
 /// Plays the ring's mono or stereo samples. A device with more channels
 /// gets them on front left and right, and silence on the others.
 fn output_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     played: Format,
-    mut consumer: rtrb::Consumer<f32>,
+    consumer: rtrb::Consumer<Frame>,
+    timing: Arc<OutputTiming>,
     buffer: Arc<Buffer>,
 ) -> Result<cpal::Stream, Error>
 where
@@ -372,31 +382,42 @@ where
     let played = played.channels();
     let mut config = config;
     config.buffer_size = cpal::BufferSize::Fixed(config.sample_rate / 100);
-    let mut priming = true;
+    let mut playout = Playout::new(consumer);
     device
         .build_output_stream(
             config,
-            move |data: &mut [T], _| {
+            move |data: &mut [T], info| {
                 data.fill(T::EQUILIBRIUM);
-                // Silence until enough is queued, so a start or a resume after
-                // running dry plays smoothly instead of in fragments.
-                if priming && consumer.slots() < buffer.prime.load(Ordering::Relaxed) {
+                if data.is_empty() {
                     return;
                 }
-                priming = false;
-                let mut missing = false;
-                for frame in data.chunks_exact_mut(device_channels) {
-                    for sample in &mut frame[..played] {
-                        if let Ok(value) = consumer.pop() {
-                            *sample = T::from_sample(value);
-                        } else {
-                            missing = true;
+                let stamp = info.timestamp();
+                let estimate = stamp.playback.checked_duration_since(stamp.callback);
+                timing.device_us.store(
+                    estimate.map_or(0, |v| v.as_micros() as u64 + 1),
+                    Ordering::Relaxed,
+                );
+                let result = playout.render(
+                    Instant::now(),
+                    timing.gate.boundary(),
+                    buffer.prime.load(Ordering::Relaxed),
+                    data.len() / device_channels,
+                    |index, frame| {
+                        for channel in 0..played {
+                            data[index * device_channels + channel] =
+                                T::from_sample(frame[channel]);
                         }
-                    }
+                    },
+                );
+                timing.age_us.store(
+                    result.age.map_or(0, |v| v.as_micros() as u64 + 1),
+                    Ordering::Relaxed,
+                );
+                if result.expired != 0 {
+                    timing.expired.fetch_add(result.expired, Ordering::Relaxed);
                 }
-                if missing {
+                if result.underrun {
                     buffer.underruns.fetch_add(1, Ordering::Relaxed);
-                    priming = true;
                 }
             },
             move |_| {
@@ -420,6 +441,11 @@ pub struct OutputHealth {
     pub underruns: u64,
     /// Blocks dropped to catch up.
     pub dropped: u64,
+    pub expired_frames: u64,
+    /// Age of the first frame rendered by the latest callback, from local receipt.
+    pub receiver_age_ms: Option<f64>,
+    /// Backend estimate, not a physical speaker measurement.
+    pub device_estimate_ms: Option<f64>,
 }
 
 /// Plays decoded blocks as they come, paced by the device's clock: one
@@ -428,7 +454,10 @@ pub struct NativeOutput {
     _stream: cpal::Stream,
     buffer: Arc<Buffer>,
     resampler: AudioResampler,
-    producer: rtrb::Producer<f32>,
+    producer: rtrb::Producer<Frame>,
+    staging: Vec<Frame>,
+    timing: Arc<OutputTiming>,
+    boundary: Option<Instant>,
     capacity: usize,
     input_format: Format,
     output_format: Format,
@@ -439,27 +468,49 @@ pub struct NativeOutput {
 }
 impl NativeOutput {
     pub fn open(id: &str, input: Format) -> Result<Self, Error> {
+        Self::open_with_gate(id, input, Arc::default())
+    }
+    pub fn open_with_gate(id: &str, input: Format, gate: Arc<PlaybackGate>) -> Result<Self, Error> {
+        let timing = Arc::new(OutputTiming {
+            gate,
+            ..Default::default()
+        });
         let device = device(id)?;
         let config = device.default_output_config().map_err(|_| Error::Device)?;
         let output = format(config.channels())?;
         let rate = config.sample_rate();
         let resampler = AudioResampler::new(SAMPLE_RATE, rate, output, FRAME_SAMPLES)?;
         // Room for the largest target and the margin above it.
-        let capacity = (rate / 5) as usize * output.channels();
+        let capacity = (rate / 5) as usize;
         let (producer, consumer) = rtrb::RingBuffer::new(capacity);
         let buffer = Buffer::new();
-        let pace = Pace::new(rate, output.channels());
+        let pace = Pace::new(rate, 1);
         buffer.prime.store(pace.target(), Ordering::Relaxed);
         let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => {
-                output_stream::<f32>(&device, config.config(), output, consumer, buffer.clone())?
-            }
-            cpal::SampleFormat::I16 => {
-                output_stream::<i16>(&device, config.config(), output, consumer, buffer.clone())?
-            }
-            cpal::SampleFormat::U16 => {
-                output_stream::<u16>(&device, config.config(), output, consumer, buffer.clone())?
-            }
+            cpal::SampleFormat::F32 => output_stream::<f32>(
+                &device,
+                config.config(),
+                output,
+                consumer,
+                timing.clone(),
+                buffer.clone(),
+            )?,
+            cpal::SampleFormat::I16 => output_stream::<i16>(
+                &device,
+                config.config(),
+                output,
+                consumer,
+                timing.clone(),
+                buffer.clone(),
+            )?,
+            cpal::SampleFormat::U16 => output_stream::<u16>(
+                &device,
+                config.config(),
+                output,
+                consumer,
+                timing.clone(),
+                buffer.clone(),
+            )?,
             _ => return Err(Error::InvalidFormat),
         };
         // The device plays silence until the first target is queued.
@@ -471,19 +522,25 @@ impl NativeOutput {
             buffer,
             resampler,
             producer,
+            staging: Vec::new(),
+            timing,
+            boundary: None,
             capacity,
             input_format: input,
             output_format: output,
             pace,
             ppm: 0.0,
             dropped: 0,
-            per_ms: f64::from(rate) * output.channels() as f64 / 1000.0,
+            per_ms: f64::from(rate) / 1000.0,
         })
     }
     /// One decoded 20 ms block, as soon as it is decoded. Muted blocks are
     /// zero samples supplied by the playback engine. A block that would
     /// leave the output too far behind is dropped instead.
     pub fn push(&mut self, samples: &[f32]) -> Result<(), Error> {
+        self.push_received(samples, Instant::now())
+    }
+    pub fn push_received(&mut self, samples: &[f32], received: Instant) -> Result<(), Error> {
         if self.buffer.failed.load(Ordering::Acquire) {
             return Err(Error::DeviceFailed);
         }
@@ -491,6 +548,15 @@ impl NativeOutput {
             || samples.iter().any(|v| !v.is_finite())
         {
             return Err(Error::InvalidFormat);
+        }
+        let boundary = self.timing.gate.boundary();
+        if self.boundary != boundary {
+            self.resampler.reset();
+            self.boundary = boundary;
+        }
+        if boundary.is_none_or(|since| received < since) || received.elapsed() >= MAX_AGE {
+            self.dropped += 1;
+            return Ok(());
         }
         let queued = self.capacity - self.producer.slots();
         let underruns = self.buffer.underruns.load(Ordering::Relaxed);
@@ -518,27 +584,36 @@ impl NativeOutput {
         self.ppm = ppm;
         self.resampler.set_drift_ppm(ppm)?;
         let out = self.resampler.process(&converted)?;
-        if out.len() > self.producer.slots() {
-            // Full: the device stopped taking sound. Losing this block keeps
-            // the next ones current.
+        self.staging.clear();
+        self.staging.extend(
+            out.chunks_exact(self.output_format.channels())
+                .map(|samples| Frame {
+                    received,
+                    channels: [samples[0], *samples.get(1).unwrap_or(&samples[0])],
+                }),
+        );
+        if self.producer.push_entire_slice(&self.staging).is_err() {
             self.dropped += 1;
-            return Ok(());
-        }
-        for sample in out {
-            self.producer
-                .push(sample)
-                .map_err(|_| Error::DeviceFailed)?;
         }
         Ok(())
     }
     pub fn queued_samples(&self) -> Result<usize, Error> {
-        Ok(self.capacity - self.producer.slots())
+        Ok((self.capacity - self.producer.slots()) * self.output_format.channels())
     }
     pub fn underruns(&self) -> u64 {
         self.buffer.underruns.load(Ordering::Relaxed)
     }
     pub fn health(&self) -> OutputHealth {
+        let milliseconds = |value: &AtomicU64| {
+            value
+                .load(Ordering::Relaxed)
+                .checked_sub(1)
+                .map(|us| us as f64 / 1000.)
+        };
         OutputHealth {
+            expired_frames: self.timing.expired.load(Ordering::Relaxed),
+            receiver_age_ms: milliseconds(&self.timing.age_us),
+            device_estimate_ms: milliseconds(&self.timing.device_us),
             queued_ms: (self.capacity - self.producer.slots()) as f64 / self.per_ms,
             target_ms: self.pace.target_ms(),
             ppm: self.ppm,

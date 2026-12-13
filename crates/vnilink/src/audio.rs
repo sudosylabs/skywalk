@@ -85,7 +85,7 @@ pub struct AudioSource {
     claimed: AtomicBool,
     stopped: AtomicBool,
     failed: AtomicBool,
-    queue: Mutex<VecDeque<AudioPacket>>,
+    queue: Mutex<VecDeque<(std::time::Instant, AudioPacket)>>,
     notify: tokio::sync::Notify,
     /// Wakes a thread waiting in [`Self::wait`] for a packet or the close.
     arrived: std::sync::Condvar,
@@ -115,7 +115,7 @@ impl AudioSource {
             // Loss is also observable through sequence gaps.
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
-        queue.push_back(packet);
+        queue.push_back((std::time::Instant::now(), packet));
         drop(queue);
         self.notify.notify_one();
         self.arrived.notify_all();
@@ -158,6 +158,9 @@ impl AudioSource {
         self.failed.load(Ordering::Acquire)
     }
     pub(crate) fn pop(&self) -> Option<AudioPacket> {
+        self.pop_timed().map(|(_, packet)| packet)
+    }
+    pub(crate) fn pop_timed(&self) -> Option<(std::time::Instant, AudioPacket)> {
         self.queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -186,7 +189,7 @@ impl AudioBackend {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .front()
-            .map(|p| p.format);
+            .map(|(_, p)| p.format);
         let admitted = match first {
             Some(format) => Some(format) == config.format().ok(),
             None => config.kind == AudioKind::System,

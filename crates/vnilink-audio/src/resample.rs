@@ -19,6 +19,11 @@ pub struct AudioResampler {
     chunk: usize,
 }
 impl AudioResampler {
+    #[cfg(feature = "native")]
+    pub(crate) fn reset(&mut self) {
+        self.inner.reset();
+    }
+
     pub fn new(
         input_rate: u32,
         output_rate: u32,

@@ -431,6 +431,9 @@ fn report_pace(output: &crate::audio_output::PlaybackOutput, player: &crate::Aud
         ppm = health.ppm.round(),
         underruns = health.underruns,
         dropped = health.dropped,
+        expired_frames = health.expired_frames,
+        receiver_age_ms = ?health.receiver_age_ms,
+        device_estimate_ms = ?health.device_estimate_ms,
         waiting = stats.queued,
         overflow = stats.overflow,
         "playback pace"
@@ -628,7 +631,7 @@ impl VnilinkCore {
                     }
                     let format = player.config().channels;
                     let mut output = crate::audio_output::PlaybackOutput::open(
-                        crate::audio_output::NativeOutputBackend,
+                        crate::audio_output::NativeOutputBackend(player.gate.clone()),
                         &output_id,
                         if format == 1 {
                             vnilink_audio::Format::Mono
@@ -654,7 +657,7 @@ impl VnilinkCore {
                             .poll_internal()
                             .map_err(|_| vnilink::Error::Unsupported("audio playback ended"))?
                         {
-                            output.push(&block.samples, || {
+                            output.push(&block.samples, block.received, || {
                                 worker_stop.load(Ordering::Acquire) || player.is_cancelled()
                             })?;
                         } else {

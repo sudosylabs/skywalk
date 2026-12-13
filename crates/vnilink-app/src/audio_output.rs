@@ -15,7 +15,7 @@ const DEFAULT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const OUTPUT_RECOVERY_LIMIT: Duration = Duration::from_secs(1);
 
 pub(crate) trait OutputDevice {
-    fn push(&mut self, samples: &[f32]) -> Result<(), Error>;
+    fn push(&mut self, samples: &[f32], received: Instant) -> Result<(), Error>;
     /// How the device is keeping up, where it can say.
     fn health(&self) -> Option<vnilink_audio::OutputHealth> {
         None
@@ -26,10 +26,10 @@ pub(crate) trait OutputBackend {
     fn default_id(&mut self) -> Result<String, Error>;
     fn open(&mut self, id: &str, format: Format) -> Result<Self::Device, Error>;
 }
-pub(crate) struct NativeOutputBackend;
+pub(crate) struct NativeOutputBackend(pub std::sync::Arc<vnilink_audio::PlaybackGate>);
 impl OutputDevice for vnilink_audio::NativeOutput {
-    fn push(&mut self, samples: &[f32]) -> Result<(), Error> {
-        vnilink_audio::NativeOutput::push(self, samples)
+    fn push(&mut self, samples: &[f32], received: Instant) -> Result<(), Error> {
+        vnilink_audio::NativeOutput::push_received(self, samples, received)
             .map_err(|_| Error::Unsupported("native audio output ended"))
     }
     fn health(&self) -> Option<vnilink_audio::OutputHealth> {
@@ -44,7 +44,7 @@ impl OutputBackend for NativeOutputBackend {
             .ok_or(Error::Unsupported("default audio output"))
     }
     fn open(&mut self, id: &str, format: Format) -> Result<Self::Device, Error> {
-        vnilink_audio::NativeOutput::open(id, format)
+        vnilink_audio::NativeOutput::open_with_gate(id, format, self.0.clone())
             .map_err(|_| Error::Unsupported("native audio playback"))
     }
 }
@@ -82,6 +82,7 @@ impl<B: OutputBackend> PlaybackOutput<B> {
     pub(crate) fn push(
         &mut self,
         samples: &[f32],
+        received: Instant,
         cancelled: impl Fn() -> bool,
     ) -> Result<(), Error> {
         if cancelled() {
@@ -97,19 +98,17 @@ impl<B: OutputBackend> PlaybackOutput<B> {
                 }
                 self.checked = Instant::now();
             }
-            self.output.as_mut().ok_or(Error::NoSession)?.push(samples)
+            self.output
+                .as_mut()
+                .ok_or(Error::NoSession)?
+                .push(samples, received)
         })();
         match result {
-            Err(error) if self.follows_default => self.recover(samples, error, cancelled),
+            Err(error) if self.follows_default => self.recover(error, cancelled),
             other => other,
         }
     }
-    fn recover(
-        &mut self,
-        samples: &[f32],
-        mut error: Error,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<(), Error> {
+    fn recover(&mut self, mut error: Error, cancelled: impl Fn() -> bool) -> Result<(), Error> {
         // A removed endpoint can fail before the OS publishes its replacement.
         // Bound this wait and keep cancellation responsive; explicit endpoints never retry.
         self.output.take();
@@ -121,11 +120,11 @@ impl<B: OutputBackend> PlaybackOutput<B> {
             if let Ok(next_id) = self.backend.default_id() {
                 if next_id != self.selected_id {
                     match self.backend.open(&next_id, self.format) {
-                        Ok(mut output) => {
+                        Ok(output) => {
                             if cancelled() {
                                 return Err(Error::NoSession);
                             }
-                            output.push(samples)?;
+                            // Resume with fresh input. This block belonged to the failed endpoint.
                             self.output = Some(output);
                             self.selected_id = next_id;
                             self.checked = Instant::now();
@@ -160,7 +159,7 @@ mod tests {
         id: String,
     }
     impl OutputDevice for Device {
-        fn push(&mut self, _: &[f32]) -> Result<(), Error> {
+        fn push(&mut self, _: &[f32], _: Instant) -> Result<(), Error> {
             let mut state = self.state.lock().unwrap();
             if self.id == "headset" && state.failed {
                 return Err(Error::Unsupported("unplugged"));
@@ -193,13 +192,15 @@ mod tests {
         let state = state();
         let mut output =
             PlaybackOutput::open(Backend(state.clone()), DEFAULT_OUTPUT, Format::Stereo).unwrap();
-        output.push(&[0.0; 1920], || false).unwrap();
+        output.push(&[0.0; 1920], Instant::now(), || false).unwrap();
         {
             let mut state = state.lock().unwrap();
             state.failed = true;
             state.default = "speakers".into();
         }
-        output.push(&[0.0; 1920], || false).unwrap();
+        output.push(&[0.0; 1920], Instant::now(), || false).unwrap();
+        assert_eq!(state.lock().unwrap().played, ["headset"]);
+        output.push(&[0.0; 1920], Instant::now(), || false).unwrap();
         let state = state.lock().unwrap();
         assert_eq!(state.opened, ["headset", "speakers"]);
         assert_eq!(state.played, ["headset", "speakers"]);
@@ -214,7 +215,7 @@ mod tests {
             state.failed = true;
             state.default = "speakers".into();
         }
-        assert!(output.push(&[], || false).is_err());
+        assert!(output.push(&[], Instant::now(), || false).is_err());
         assert_eq!(state.lock().unwrap().opened, ["headset"]);
     }
     #[test]
@@ -225,7 +226,7 @@ mod tests {
         state.lock().unwrap().failed = true;
         let checks = std::cell::Cell::new(0);
         assert!(matches!(
-            output.push(&[], || {
+            output.push(&[], Instant::now(), || {
                 checks.set(checks.get() + 1);
                 checks.get() > 1
             }),

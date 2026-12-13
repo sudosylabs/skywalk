@@ -39,6 +39,11 @@ impl RemoteAudioService {
         self.inbox.pop()
     }
 
+    /// Local monotonic arrival, independent of the sender's clock and packet sequence.
+    pub fn try_recv_timed(&self) -> Option<(std::time::Instant, AudioPacket)> {
+        self.inbox.pop_timed()
+    }
+
     /// Blocks until a packet has arrived, the service closes, or `limit`
     /// passes, so a playback thread sleeps between packets instead of
     /// polling for them.

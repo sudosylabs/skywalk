@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------------------------
 
 use crate::{AudioPacket, Error, Format, FRAME_SAMPLES, SAMPLE_RATE};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 /// Packets kept waiting to be decoded: 60 ms. Sound arrives on a reliable,
 /// ordered stream, so more waiting only ever means playback is behind.
@@ -28,6 +28,7 @@ pub struct PlaybackStats {
     pub queued: usize,
 }
 pub struct PlaybackBlock {
+    pub received: Instant,
     pub timestamp: u64,
     pub samples: Vec<f32>,
 }
@@ -37,7 +38,7 @@ pub struct PlaybackBlock {
 pub struct AudioPlayback {
     decoder: opus::Decoder,
     format: Format,
-    packets: BTreeMap<u64, AudioPacket>,
+    packets: BTreeMap<u64, (Instant, AudioPacket)>,
     /// The sequence after the last one decoded.
     next: Option<u64>,
     muted: bool,
@@ -65,6 +66,9 @@ impl AudioPlayback {
         }
     }
     pub fn push(&mut self, packet: AudioPacket) -> Result<(), Error> {
+        self.push_received(Instant::now(), packet)
+    }
+    pub fn push_received(&mut self, received: Instant, packet: AudioPacket) -> Result<(), Error> {
         packet.validate()?;
         if packet.format != self.format {
             return Err(Error::InvalidFormat);
@@ -85,7 +89,7 @@ impl AudioPlayback {
             return Ok(());
         }
         self.stats.received += 1;
-        self.packets.insert(packet.sequence, packet);
+        self.packets.insert(packet.sequence, (received, packet));
         while self.packets.len() > MAX_PACKETS {
             self.packets.pop_first();
             self.stats.overflow += 1;
@@ -94,7 +98,7 @@ impl AudioPlayback {
     }
     /// The oldest waiting packet, decoded; `None` while none waits.
     pub fn poll(&mut self) -> Result<Option<PlaybackBlock>, Error> {
-        let Some((sequence, packet)) = self.packets.pop_first() else {
+        let Some((sequence, (received, packet))) = self.packets.pop_first() else {
             return Ok(None);
         };
         if self.next.is_some_and(|next| sequence != next) {
@@ -112,6 +116,7 @@ impl AudioPlayback {
             samples.fill(0.0);
         }
         Ok(Some(PlaybackBlock {
+            received,
             timestamp: sequence
                 .checked_mul(FRAME_SAMPLES as u64)
                 .ok_or(Error::ClockExhausted)?,

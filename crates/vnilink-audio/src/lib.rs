@@ -14,6 +14,10 @@ mod jitter;
 #[cfg(feature = "native")]
 mod native;
 mod pace;
+#[cfg(feature = "native")]
+mod playout;
+#[cfg(feature = "native")]
+pub use playout::PlaybackGate;
 mod packet;
 mod resample;
 

@@ -51,6 +51,10 @@ A tab owns its pending admission while opening. Dropping that request ends its s
 - Clipboard text requires a separate grant, an active Desktop generation and an explicit action. The controller's Send Clipboard Text uses the host adapter and waits for acknowledgment. Home offers sending to a specific connected peer with one eligible desktop. The controller chooses Copy Text from Host to write incoming text locally. No background task monitors the OS clipboard. `core/desktop_clipboard.rs` bounds text and checks the grant. Events contain the service identity and omit the text.
 - Camera and the two audio sources have independent registration and consent. The admission path checks the decoder for the offered format. A recording segment waits for a new keyframe and reports a partial result when it cannot continue.
 
+## Sound and playback
+
+The receiver stamps packets on its own monotonic clock as they enter the service inbox. The decoder carries that stamp through reordering. The output callback alone advances the playout ring, so it can retire expired samples even when the producer has stopped. A short notification starts after at most the initial priming interval plus one callback when the device is running. Muting invalidates queued sound across device changes and resets resampler history. Recovering a default endpoint never replays the block that failed on its predecessor. Local age and the output device's timestamp estimate are separate measurements.
+
 ## Files
 
 - Files shares a whole disk or nothing: `Core::enable_filesystem_access` shares `/` or every drive, and remote access to it needs `Grant::Transfer` (`SharingPolicy.files`). A controller can send the files it selected or receive a download through its active Files service with its own disk sharing turned off. Withdrawing it closes hosted Files services and interrupts their jobs.

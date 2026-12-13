@@ -190,6 +190,7 @@ pub struct AudioService {
     inner: vnilink::RemoteAudioService,
     pub(crate) core: Arc<vnilink::Core>,
     pub(crate) playback_claimed: std::sync::atomic::AtomicBool,
+    pub(crate) gate: Arc<vnilink_audio::PlaybackGate>,
     playback: Mutex<vnilink_audio::AudioPlayback>,
 }
 
@@ -204,13 +205,13 @@ impl AudioService {
         self.inner.is_cancelled()
     }
     pub fn close(&self) {
+        self.gate.set_muted(true);
         self.inner.close();
     }
     pub fn set_muted(&self, muted: bool) {
-        self.playback
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_muted(muted);
+        let mut playback = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+        self.gate.set_muted(muted);
+        playback.set_muted(muted);
     }
     /// Called by an existing native playback worker, not a UI/render thread.
     /// The oldest 20 ms block that has arrived, decoded; the output paces
@@ -222,7 +223,12 @@ impl AudioService {
         {
             return Err(map_error(vnilink::Error::Busy));
         }
-        self.poll_internal()
+        self.poll_internal().map(|block| {
+            block.map(|b| FfiAudioBlock {
+                timestamp: b.timestamp,
+                samples: b.samples,
+            })
+        })
     }
     pub fn playback_stats(&self) -> FfiAudioPlaybackStats {
         let s = self
@@ -245,27 +251,21 @@ impl AudioService {
     pub(crate) fn wait_internal(&self, limit: std::time::Duration) {
         self.inner.wait(limit);
     }
-    pub(crate) fn poll_internal(&self) -> Result<Option<FfiAudioBlock>, FfiError> {
+    pub(crate) fn poll_internal(&self) -> Result<Option<vnilink_audio::PlaybackBlock>, FfiError> {
         if self.inner.is_cancelled() {
             return Err(map_error(vnilink::Error::NoSession));
         }
         let mut playback = self.playback.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..8 {
-            let Some(packet) = self.inner.try_recv() else {
+            let Some((received, packet)) = self.inner.try_recv_timed() else {
                 break;
             };
             playback
-                .push(packet)
+                .push_received(received, packet)
                 .map_err(|_| map_error(vnilink::Error::Malformed))?;
         }
         playback
             .poll()
-            .map(|block| {
-                block.map(|b| FfiAudioBlock {
-                    timestamp: b.timestamp,
-                    samples: b.samples,
-                })
-            })
             .map_err(|_| map_error(vnilink::Error::Malformed))
     }
 }
@@ -317,6 +317,7 @@ impl VnilinkCore {
             inner,
             core: self.inner.clone(),
             playback_claimed: std::sync::atomic::AtomicBool::new(false),
+            gate: Arc::default(),
             playback: Mutex::new(playback),
         }))
     }
