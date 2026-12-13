@@ -214,6 +214,8 @@ mod probe {
         let mut delivery = Vec::new();
         let mut age = Vec::new();
         let mut previous = None;
+        let mut underruns = 0;
+        let mut discontinuities = Vec::new();
 
         while started.elapsed() < RUN {
             if let Some(packet) = capture.next_packet()? {
@@ -244,7 +246,12 @@ mod probe {
                     render.push_received(&block.samples, block.received)?;
                 }
             }
-            if let Some(ms) = render.health().receiver_age_ms {
+            let health = render.health();
+            if health.underruns != underruns {
+                underruns = health.underruns;
+                discontinuities.push((started.elapsed(), sent.len()));
+            }
+            if let Some(ms) = health.receiver_age_ms {
                 age.push((ms * 1000.0) as u64);
             }
         }
@@ -255,6 +262,17 @@ mod probe {
             sent.len(), delivery.len(), capture.overruns(), health.underruns,
             health.expired_frames, health.dropped, health.device_estimate_ms
         );
+        for (elapsed, count) in discontinuities {
+            println!("output_underrun_ms={} sent={count}", elapsed.as_millis());
+        }
+        // Keep the cadence around a stall, without retaining any samples.
+        for (i, gap) in gaps.iter().enumerate().filter(|(_, us)| **us >= 30_000) {
+            println!(
+                "capture_gap_end_ms={} gap_us={gap} packet={}",
+                sent[i + 1].duration_since(started).as_millis(),
+                i + 1
+            );
+        }
         report("capture_gap_us", &mut gaps);
         report("publish_to_receive_us", &mut delivery);
         report("sampled_output_age_us", &mut age);
