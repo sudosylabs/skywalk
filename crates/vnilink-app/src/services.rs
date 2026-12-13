@@ -913,18 +913,36 @@ impl DesktopService {
             .submit_input(vnilink::InputEvent::pointer(x, y, display, revision))
             .map_err(map_error)
     }
-    pub fn submit_button(
+    pub fn press_at(
         &self,
         button: crate::FfiPointerButton,
-        down: bool,
+        x: i32,
+        y: i32,
+        display: u64,
+        revision: u64,
     ) -> Result<(), FfiError> {
-        let button = match button {
+        self.inner
+            .press_at(
+                Self::button(button),
+                vnilink::InputEvent::pointer(x, y, display, revision),
+            )
+            .map_err(map_error)
+    }
+    fn button(button: crate::FfiPointerButton) -> vnilink::PointerButton {
+        match button {
             crate::FfiPointerButton::Left => vnilink::PointerButton::Left,
             crate::FfiPointerButton::Right => vnilink::PointerButton::Right,
             crate::FfiPointerButton::Middle => vnilink::PointerButton::Middle,
             crate::FfiPointerButton::Back => vnilink::PointerButton::Back,
             crate::FfiPointerButton::Forward => vnilink::PointerButton::Forward,
-        };
+        }
+    }
+    pub fn submit_button(
+        &self,
+        button: crate::FfiPointerButton,
+        down: bool,
+    ) -> Result<(), FfiError> {
+        let button = Self::button(button);
         self.inner
             .submit_input(vnilink::InputEvent::Button { button, down })
             .map_err(map_error)

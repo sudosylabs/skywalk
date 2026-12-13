@@ -445,8 +445,7 @@ impl RemoteTab {
         }
     }
 
-    /// A button has no coordinates of its own. Only send it after the corresponding
-    /// pointer position was accepted, never at the last position after a click in a margin.
+    /// A move outside the painted picture never targets the remote desktop.
     fn point(&self, position: Point<Pixels>, cx: &App) -> bool {
         let Some(desktop) = self.controlled(cx) else {
             return false;
@@ -474,7 +473,12 @@ impl RemoteTab {
         true
     }
 
-    fn button(&mut self, button: MouseButton, down: bool, cx: &mut Context<Self>) {
+    fn button(
+        &mut self,
+        button: MouseButton,
+        position: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(desktop) = self.controlled(cx) else {
             return;
         };
@@ -487,15 +491,23 @@ impl RemoteTab {
             (MouseButton::Navigate(NavigationDirection::Forward), _) => FfiPointerButton::Forward,
         };
         let held = self.pressed.iter().position(|pressed| *pressed == button);
-        match (down, held) {
-            (true, None) => self.pressed.push(button),
-            (false, Some(index)) => {
-                self.pressed.remove(index);
+        match (position, held) {
+            (Some(at), None) => {
+                if self.position_pointer(at, |x, y, display, revision| {
+                    desktop.service.press_at(button, x, y, display, revision)
+                }) {
+                    self.pressed.push(button);
+                }
             }
-            _ => return,
-        }
-        if let Err(error) = desktop.service.submit_button(button, down) {
-            tracing::debug!(%error, "a button was not sent");
+            (None, Some(index)) => {
+                if let Err(error) = desktop.service.submit_button(button, false) {
+                    tracing::debug!(%error,"a button release was not sent");
+                    self.let_go(cx);
+                } else {
+                    self.pressed.remove(index);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -514,14 +526,12 @@ impl RemoteTab {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        if self.point(event.position, cx) {
-            self.button(event.button, true, cx);
-        }
+        self.button(event.button, Some(event.position), cx);
         cx.stop_propagation();
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.button(event.button, false, cx);
+        self.button(event.button, None, cx);
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {

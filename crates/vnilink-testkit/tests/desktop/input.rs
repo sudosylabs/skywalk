@@ -246,9 +246,9 @@ fn keyboard_and_pointer_events_are_applied_and_released() -> TestResult {
 
 /// A pointer dragged across the screen is sent as samples the network may
 /// lose or reorder: the host applies far fewer than were sent, and the last
-/// position lands. A click mid-drag goes down where the pointer was pressed, or past it, and never short of it.
+/// position lands. A click mid-drag goes down at the requested point.
 #[test]
-fn a_dragged_pointer_lands_on_its_last_position_and_a_click_not_short_of_where_it_was_pressed(
+fn a_dragged_pointer_lands_on_its_last_position_and_a_click_exactly_where_it_was_pressed(
 ) -> TestResult {
     let trace = traced();
     let pair = Pair::for_desktop();
@@ -261,7 +261,10 @@ fn a_dragged_pointer_lands_on_its_last_position_and_a_click_not_short_of_where_i
     for x in 1..=last {
         desktop.submit_input(InputEvent::pointer(x, 0, 1, 1))?;
         if x == pressed {
-            desktop.submit_input(InputEvent::button_down(PointerButton::Left))?;
+            desktop.press_at(
+                PointerButton::Left,
+                InputEvent::pointer(pressed, 0, DISPLAY, 1),
+            )?;
         }
     }
     let events = wait_for(
@@ -292,12 +295,42 @@ fn a_dragged_pointer_lands_on_its_last_position_and_a_click_not_short_of_where_i
         InputEvent::Pointer { x, .. } => Some(*x),
         _ => None,
     });
-    assert!(
-        at >= Some(pressed),
-        "the pointer is where it was pressed, or past it, when the button goes down: {at:?}"
-    );
+    assert_eq!(at, Some(pressed), "a later move cannot retarget the press");
     pair.host.core.stop_hosted_session()?;
     records_nothing_typed(&trace, &[]);
+    Ok(())
+}
+
+#[test]
+fn a_stale_press_is_rejected_without_blocking_a_release() -> TestResult {
+    let _trace = traced();
+    let pair = Pair::for_desktop();
+    let applied = InputLog::install(&pair.host, SCREEN)?;
+    publish_display(&pair)?;
+    let (_, desktop) = pair.open_desktop()?;
+    desktop.select_displays(&[DISPLAY])?;
+    wait_for("the input lease", DEFAULT_WAIT, || {
+        matches!(
+            desktop.control_state(),
+            Ok(vnilink::DesktopControlState::Controlling)
+        )
+        .then_some(())
+    });
+    let left = PointerButton::Left;
+    desktop.press_at(left, InputEvent::pointer(30, 0, DISPLAY, 1))?;
+    desktop.press_at(
+        PointerButton::Right,
+        InputEvent::pointer(31, 0, DISPLAY, 99),
+    )?;
+    desktop.submit_input(InputEvent::button_up(left))?;
+    let events = wait_for("release", DEFAULT_WAIT, || {
+        let events = applied.events();
+        events
+            .contains(&InputEvent::button_up(left))
+            .then_some(events)
+    });
+    assert!(events.contains(&InputEvent::button_down(left)));
+    assert!(!events.contains(&InputEvent::button_down(PointerButton::Right)));
     Ok(())
 }
 

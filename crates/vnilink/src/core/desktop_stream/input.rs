@@ -25,6 +25,7 @@ pub(super) const HOST_COMMAND_BATCH: usize = 64;
 
 /// One message from the viewer's control stream, decoded once.
 pub(in crate::core) struct HostCommand {
+    press_at: Option<crate::InputEvent>,
     pub(in crate::core) body: Vec<u8>,
     /// The command a `COMMAND` message holds; `None` for the lease actions.
     pub(in crate::core) command: Option<Result<ControlMessage, Error>>,
@@ -34,7 +35,33 @@ impl HostCommand {
     pub(in crate::core) fn new(body: Vec<u8>) -> Self {
         let command = (body.first() == Some(&COMMAND) && body.len() >= 9)
             .then(|| ControlMessage::decode(&body[9..]));
-        Self { body, command }
+        Self {
+            body,
+            command,
+            press_at: None,
+        }
+    }
+
+    /// Bind adjacent reliable messages even across read batches. Datagram
+    /// samples never enter this state. Any intervening command breaks the pair.
+    fn bind_press(
+        &mut self,
+        prior: &mut Option<(u64, crate::protocol::SessionStamp, crate::InputEvent)>,
+    ) {
+        let previous = prior.take();
+        if let Some(Ok(ControlMessage::Input { stamp, event })) = &self.command {
+            let epoch =
+                u64::from_be_bytes(self.body[1..9].try_into().expect("decoded command header"));
+            match event {
+                crate::InputEvent::Pointer { .. } => *prior = Some((epoch, *stamp, *event)),
+                crate::InputEvent::Button { down: true, .. } => {
+                    self.press_at = previous
+                        .filter(|(lease, owner, _)| (*lease, *owner) == (epoch, *stamp))
+                        .map(|(_, _, point)| point);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Whether applying it calls into the platform: lease actions, input
@@ -94,11 +121,15 @@ pub(super) async fn host_receive(
         }
     };
     let applier = async {
+        let mut prior = None;
         while let Some(first) = arrived.recv().await {
             let mut batch = vec![HostCommand::new(first)];
             while batch.len() < HOST_COMMAND_BATCH {
                 let Ok(body) = arrived.try_recv() else { break };
                 batch.push(HostCommand::new(body));
+            }
+            for command in &mut batch {
+                command.bind_press(&mut prior);
             }
             coalesce_pointer_moves(&mut batch);
             if batch.iter().any(HostCommand::native) {
@@ -123,8 +154,13 @@ pub(in crate::core) fn apply_host_batch(
     desktop: &DesktopRuntime,
     batch: Vec<HostCommand>,
 ) -> Result<(), Error> {
-    for HostCommand { body, command } in batch {
-        process_host_message(shared, desktop, &body, command)?;
+    for HostCommand {
+        body,
+        command,
+        press_at,
+    } in batch
+    {
+        process_host_message(shared, desktop, &body, command, press_at)?;
     }
     Ok(())
 }
@@ -260,6 +296,10 @@ pub(super) fn pointer_refusal(error: &Error) -> Refusal {
 
 /// One input a viewer sent on its desktop stream.
 pub(super) enum HostInput {
+    Press {
+        position: crate::InputEvent,
+        down: crate::InputEvent,
+    },
     Event(crate::InputEvent),
     Text(String),
     Chord(String),
@@ -269,6 +309,7 @@ impl HostInput {
     pub(super) fn kind(&self) -> &'static str {
         match self {
             Self::Event(event) => event.kind(),
+            Self::Press { down, .. } => down.kind(),
             Self::Text(_) | Self::Chord(_) => "typed text",
         }
     }
@@ -291,7 +332,10 @@ pub(super) fn admit_host_input(
         return Ok(Err(reason));
     }
     Ok(match input {
-        HostInput::Event(event) => {
+        HostInput::Event(event)
+        | HostInput::Press {
+            position: event, ..
+        } => {
             let selected = lock(&desktop.selected);
             match super::topology::accept_pointer(shared, *event, &selected) {
                 Ok(()) => Ok(Some(*event)),
@@ -341,7 +385,23 @@ pub(super) fn apply_host_input(
         super::keys::note_input_failure(shared, desktop.info.service.connection_id, error)
     };
     match input {
-        HostInput::Event(event) => {
+        HostInput::Event(event) | HostInput::Press { down: event, .. } => {
+            if let HostInput::Press { position, .. } = input {
+                // A later datagram can have moved the pointer between the
+                // two stream messages. Reposition under the same adapter guard.
+                if let Err(error) = adapter.apply(*position) {
+                    session.settle(holds(desktop, lease), adapter.as_mut(), failed);
+                    return refused(Refusal::of_backend(error)?);
+                }
+                if !holds(desktop, lease) {
+                    session.settle(false, adapter.as_mut(), failed);
+                    return refused(Refusal::ControlChanged);
+                }
+                let selected = lock(&desktop.selected);
+                if let Err(error) = super::topology::accept_pointer(shared, *position, &selected) {
+                    return refused(pointer_refusal(&error));
+                }
+            }
             if let Err(error) = adapter.apply(*event) {
                 session.settle(holds(desktop, lease), adapter.as_mut(), failed);
                 return refused(Refusal::of_backend(error)?);
@@ -379,7 +439,7 @@ pub(super) fn process_host_command(
     body: &[u8],
 ) -> Result<(), Error> {
     let HostCommand { command, .. } = HostCommand::new(body.to_vec());
-    process_host_message(shared, desktop, body, command)
+    process_host_message(shared, desktop, body, command, None)
 }
 
 /// [`process_host_command`] for a message whose command is already decoded.
@@ -388,6 +448,7 @@ pub(super) fn process_host_message(
     desktop: &DesktopRuntime,
     body: &[u8],
     command: Option<Result<ControlMessage, Error>>,
+    press_at: Option<crate::InputEvent>,
 ) -> Result<(), Error> {
     let mut state = lock(&shared.state);
     runtime(
@@ -429,7 +490,7 @@ pub(super) fn process_host_message(
         {
             drop(state);
             wait_input_cleanup(shared);
-            return process_host_message(shared, desktop, body, command);
+            return process_host_message(shared, desktop, body, command, None);
         }
         if !input_allowed {
             tracing::info!(
@@ -505,9 +566,13 @@ pub(super) fn process_host_message(
         true,
     )?;
     let input = match command {
-        ControlMessage::Input { stamp, event } if stamp == desktop.stamp => {
-            Some(HostInput::Event(event))
-        }
+        ControlMessage::Input { stamp, event } if stamp == desktop.stamp => Some(match press_at {
+            Some(position) => HostInput::Press {
+                position,
+                down: event,
+            },
+            None => HostInput::Event(event),
+        }),
         ControlMessage::Text { stamp, ref text } if stamp == desktop.stamp => {
             Some(HostInput::Text(text.0.clone()))
         }

@@ -1102,6 +1102,31 @@ impl RemoteDesktopService {
         keyboard.pointer = trial;
         Ok(())
     }
+    /// A press at the painted point, including when a previous move to
+    /// that point has already settled or the host moved its own pointer.
+    pub fn press_at(
+        &self,
+        button: crate::PointerButton,
+        position: crate::InputEvent,
+    ) -> Result<(), Error> {
+        let desktop = self.active_desktop()?;
+        let mut keyboard = lock(&desktop.keyboard);
+        if desktop.control_state.borrow().0 != DesktopControlState::Controlling {
+            return Err(Error::Unauthorized);
+        }
+        let mut trial = keyboard.pointer.clone();
+        let Some(event @ crate::InputEvent::Button { button, .. }) =
+            trial.apply(crate::InputEvent::button_down(button))?
+        else {
+            return Err(Error::Malformed);
+        };
+        desktop.input.press(position, button)?;
+        keyboard.held.observe(event);
+        keyboard.pointer = trial;
+        lock(&desktop.activity).input(event, std::time::Instant::now());
+        Ok(())
+    }
+
     pub fn pointer_settings(&self) -> Result<crate::PointerSettings, Error> {
         Ok(lock(&self.active_desktop()?.keyboard).pointer.settings)
     }

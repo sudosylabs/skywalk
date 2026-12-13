@@ -27,6 +27,7 @@ pub(super) async fn client_send(
     // Samples go as datagrams, numbered; the newest pointer sent that way
     // and not yet repeated on the stream is repeated before the next button.
     let mut sample_seq = 0u32;
+    let mut repeated_epoch = None;
     let mut unrepeated: Option<(crate::InputEvent, std::time::Instant)> = None;
     // A display selection is on the stream, so the pointer that follows it
     // goes there too, behind it: on a display not yet selected it is refused.
@@ -56,6 +57,10 @@ pub(super) async fn client_send(
             write(send, &bytes).await?;
         }
         let (release, commands, lease_epoch) = desktop.take_input_epoch();
+        if release || repeated_epoch != Some(lease_epoch) {
+            unrepeated = None;
+            repeated_epoch = Some(lease_epoch);
+        }
         if release {
             let mut bytes = vec![RELEASE];
             bytes.extend_from_slice(&lease_epoch.to_be_bytes());
@@ -124,12 +129,16 @@ pub(super) async fn client_send(
         for command in commands {
             let kind = match &command {
                 Outbound::Event(event) => Some(event.kind()),
+                Outbound::Press { .. } => Some("button"),
                 Outbound::Text(_) | Outbound::Chord(_) => Some("typed text"),
                 Outbound::Quality(_) | Outbound::Displays(_) => None,
             };
             if let Some(kind) = kind.filter(|_| dropped(shared, DropPoint::Outbox)) {
                 input_dropped(desktop.info.service.id, kind, DropPoint::Outbox);
                 continue;
+            }
+            if matches!(command, Outbound::Displays(_)) {
+                unrepeated = None;
             }
             if let Outbound::Event(event) = &command {
                 let pointer = matches!(event, crate::InputEvent::Pointer { .. });
@@ -153,7 +162,8 @@ pub(super) async fn client_send(
                         sample_seq = sample_seq.wrapping_add(1);
                         continue;
                     }
-                } else if pointer {
+                }
+                if pointer {
                     write(send, &command_bytes(lease_epoch, &message)).await?;
                     sample_seq = sample_seq.wrapping_add(1);
                     unrepeated = None;
@@ -175,6 +185,21 @@ pub(super) async fn client_send(
                 _ => after_selection,
             };
             let message = match command {
+                Outbound::Press { position, button } => {
+                    // A contiguous pair on the reliable stream keeps compatibility
+                    // with viewers and hosts that predate position binding.
+                    unrepeated = None;
+                    after_selection = false;
+                    let point = ControlMessage::Input {
+                        stamp: desktop.stamp,
+                        event: position,
+                    };
+                    write(send, &command_bytes(lease_epoch, &point)).await?;
+                    ControlMessage::Input {
+                        stamp: desktop.stamp,
+                        event: crate::InputEvent::button_down(button),
+                    }
+                }
                 Outbound::Event(event) => ControlMessage::Input {
                     stamp: desktop.stamp,
                     event,

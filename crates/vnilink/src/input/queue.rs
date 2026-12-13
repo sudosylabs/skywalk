@@ -116,6 +116,11 @@ impl InputFault {
 /// One queued control item. Text is ordered with keys and is not logged.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Outbound {
+    /// One queue item. Neither half may be coalesced or dropped separately.
+    Press {
+        position: InputEvent,
+        button: crate::PointerButton,
+    },
     Event(InputEvent),
     Text(String),
     /// Character the host must type with its own layout's chord.
@@ -130,6 +135,7 @@ pub(crate) enum Outbound {
 impl fmt::Debug for Outbound {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Press { .. } => formatter.write_str("Press"),
             Self::Event(event) => formatter.debug_tuple("Event").field(event).finish(),
             Self::Text(text) => formatter
                 .debug_struct("Text")
@@ -183,6 +189,18 @@ impl InputOutbox {
     pub(crate) fn push(&self, event: InputEvent) -> Result<(), Error> {
         event.validate()?;
         self.push_item(Outbound::Event(event))
+    }
+
+    pub(crate) fn press(
+        &self,
+        position: InputEvent,
+        button: crate::PointerButton,
+    ) -> Result<(), Error> {
+        position.validate()?;
+        if !matches!(position, InputEvent::Pointer { .. }) {
+            return Err(Error::Malformed);
+        }
+        self.push_item(Outbound::Press { position, button })
     }
 
     pub(crate) fn push_text(&self, text: String) -> Result<(), Error> {
@@ -303,7 +321,7 @@ impl InputOutbox {
             }
             return Err(Error::Busy);
         }
-        if matches!(item, Outbound::Displays(_)) {
+        if matches!(item, Outbound::Displays(_) | Outbound::Press { .. }) {
             // A previously refused point becomes meaningful after selecting a
             // source. It must be sent again even at unchanged coordinates.
             *self
@@ -550,7 +568,8 @@ mod tests {
             .into_iter()
             .map(|item| match item {
                 Outbound::Event(event) => event,
-                Outbound::Text(_)
+                Outbound::Press { .. }
+                | Outbound::Text(_)
                 | Outbound::Chord(_)
                 | Outbound::Quality(_)
                 | Outbound::Displays(_) => {
