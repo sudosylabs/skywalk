@@ -10814,6 +10814,7 @@ dependencies = [
  "tokio",
  "vnilink",
  "vnilink-audio",
+ "vnilink-linux",
  "vnilink-log",
  "vnilink-media",
  "vnilink-windows",

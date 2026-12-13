@@ -5,32 +5,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Local-only Windows measurements. Run the release example with the
+//! Local-only Linux and Windows measurements. Run the release example with the
 //! native-probes feature and one explicit choice: camera <exact name>,
-//! camera-gpu <exact name> for D3D11 output,
+//! camera-gpu <exact name> for Windows D3D11 output,
 //! microphone or system. Requires local approval and OS access. Camera
 //! pictures and audio stay in memory. All output to the speakers is silent.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     vnilink_log::install();
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [kind, name] if kind == "camera" => probe::camera(name, false),
+        #[cfg(windows)]
         [kind, name] if kind == "camera-gpu" => probe::camera(name, true),
         [kind] if kind == "microphone" => probe::audio(vnilink_audio::DeviceDirection::Input),
         [kind] if kind == "system" => probe::audio(vnilink_audio::DeviceDirection::Loopback),
-        _ => Err("choose camera or camera-gpu with an exact name, microphone or system".into()),
+        _ => Err("choose camera with an exact name, microphone or system".into()),
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("This example requires Windows.");
+    eprintln!("This example requires Linux or Windows.");
     std::process::exit(2);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod probe {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -38,8 +39,15 @@ mod probe {
     use vnilink_audio::{
         default_device_id, AudioPlayback, DeviceDirection, Format, NativeCapture, NativeOutput,
     };
+    #[cfg(target_os = "linux")]
+    use vnilink_linux::{
+        camera_devices, LinuxCameraFactory as CameraFactory, LinuxDecoder as Decoder,
+    };
     use vnilink_media::VideoDecoder;
-    use vnilink_windows::{WindowsCameraFactory, WindowsDecoder};
+    #[cfg(windows)]
+    use vnilink_windows::{
+        camera_devices, WindowsCameraFactory as CameraFactory, WindowsDecoder as Decoder,
+    };
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     const RUN: Duration = Duration::from_secs(10);
@@ -59,7 +67,8 @@ mod probe {
         );
     }
 
-    fn gpu_decoder() -> Result<WindowsDecoder> {
+    #[cfg(windows)]
+    fn gpu_decoder() -> Result<Decoder> {
         use windows::core::Interface;
         use windows::Win32::Foundation::HMODULE;
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -85,24 +94,23 @@ mod probe {
             let device = device.ok_or("no D3D11 device")?;
             let protected: ID3D11Multithread = device.cast()?;
             let _previous = protected.SetMultithreadProtected(true);
-            Ok(WindowsDecoder::on_device(device))
+            Ok(Decoder::on_device(device))
         }
     }
 
     pub(super) fn camera(name: &str, gpu: bool) -> Result<()> {
-        let devices = vnilink_windows::camera_devices()?;
+        let devices = camera_devices()?;
         let mut selected = devices.iter().filter(|d| d.name == name);
         let id = selected.next().ok_or("no matching camera")?.id.clone();
         if selected.next().is_some() {
             return Err("ambiguous camera name".into());
         }
-        let factory = WindowsCameraFactory::new(CameraApproval::Only(vec![id.clone()]))?;
+        let factory = CameraFactory::new(CameraApproval::Only(vec![id.clone()]))?;
         let (pair, connection) = vnilink_testkit::camera::connect(true, Arc::new(factory))?;
-        let mut decoder = if gpu {
-            gpu_decoder()?
-        } else {
-            WindowsDecoder::new()
-        };
+        #[cfg(target_os = "linux")]
+        let mut decoder = Decoder::new();
+        #[cfg(windows)]
+        let mut decoder = if gpu { gpu_decoder()? } else { Decoder::new() };
         let mut native = 0;
         let mut source_gaps = Vec::new();
         let mut previous_stamp = None;
@@ -169,8 +177,10 @@ mod probe {
         );
         // Preserve the full distribution as well as a steady-state view.
         // Skip the interval crossing the first second in both gap series.
+        let origin = if cfg!(windows) { "callback" } else { "dequeue" };
+        let host_metric = format!("{origin}_to_send_us");
         for (name, samples) in [
-            ("warm_callback_to_send_us", &host),
+            (format!("warm_{host_metric}").as_str(), &host),
             ("warm_receive_queue_us", &queue),
             ("warm_decode_us", &decode),
             ("warm_source_gap_us", &source_gaps),
@@ -183,7 +193,7 @@ mod probe {
                 .collect::<Vec<_>>();
             report(name, &mut warm);
         }
-        report("callback_to_send_us", &mut host);
+        report(&host_metric, &mut host);
         report("receive_queue_us", &mut queue);
         report("decode_us", &mut decode);
         report("source_gap_us", &mut source_gaps);

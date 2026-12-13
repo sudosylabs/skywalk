@@ -626,7 +626,7 @@ fn capture(
         let frame = decode_frame(
             bytes,
             &format,
-            start.elapsed().as_micros().min(u64::MAX as u128) as u64,
+            last.duration_since(start).as_micros().min(u64::MAX as u128) as u64,
         )?;
         let sample = encoder
             .encode(
@@ -639,11 +639,14 @@ fn capture(
                 },
             )
             .map_err(|_| Error::Unsupported("camera encoding"))?;
-        source.publish(vnilink::EncodedFrame::h264(
+        // The driver may already have buffered this picture. Measure from
+        // dequeue through conversion and encode, without assuming its clock.
+        let encoded = vnilink::EncodedFrame::h264(
             sample.keyframe(),
             frame.timestamp_us(),
             sample.bytes().to_vec(),
-        )?)?;
+        )?;
+        source.publish(encoded.with_captured_at(last))?;
         if !reported {
             ready
                 .try_send(Ok(config.clone()))

@@ -50,6 +50,9 @@ libc = "=0.2.189"
 # Each platform's own backends, where a suite runs the real one. The agent
 # counts a file's names, keeps a launched side in a job object and hears
 # Ctrl-C through Windows' own calls.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+vnilink-linux = { path = "../vnilink-linux" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 vnilink-windows = { path = "../vnilink-windows" }
