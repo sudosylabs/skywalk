@@ -246,6 +246,14 @@ impl NativeInput {
             .map(Self::Device)
             .map_err(|_| vnilink::Error::Unsupported("native audio capture"))
     }
+    fn wait_for_input(&self) {
+        match self {
+            Self::Device(capture) => capture.wait_for_input(Duration::from_millis(20)),
+            #[cfg(target_os = "macos")]
+            Self::System(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+
     fn next_packet(&mut self) -> Result<Option<vnilink_audio::AudioPacket>, vnilink::Error> {
         match self {
             Self::Device(capture) => capture
@@ -365,7 +373,7 @@ impl HostAudioFactory for NativeFactory {
                                         "system sound has been silent for ten seconds"
                                     );
                                 }
-                                std::thread::sleep(Duration::from_millis(2));
+                                capture.wait_for_input();
                             }
                         }
                     }

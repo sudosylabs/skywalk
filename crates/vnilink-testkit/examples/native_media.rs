@@ -158,7 +158,7 @@ mod probe {
                 source.publish(packet)?;
                 stream.wait(Duration::from_millis(5));
             } else {
-                std::thread::sleep(Duration::from_millis(2));
+                capture.wait_for_input(Duration::from_millis(20));
             }
             while let Some((at, packet)) = stream.try_recv_timed() {
                 let origin = sent

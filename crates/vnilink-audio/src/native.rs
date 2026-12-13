@@ -171,7 +171,45 @@ fn downmix(channels: usize, sample: impl Fn(usize) -> f32) -> (f32, f32) {
         }
     }
 }
+/// Single capture worker. Only the worker registers itself. The audio
+/// callback never locks a mutex, allocates a token or waits for the worker.
+#[derive(Default)]
+struct InputWake {
+    thread: std::sync::OnceLock<std::thread::Thread>,
+    waiting: AtomicBool,
+}
+
+impl InputWake {
+    fn signal(&self) {
+        if self.waiting.swap(false, Ordering::AcqRel) {
+            if let Some(thread) = self.thread.get() {
+                thread.unpark();
+            }
+        }
+    }
+
+    fn wait(&self, limit: Duration, ready: impl FnOnce() -> bool) {
+        let worker = self.thread.get_or_init(std::thread::current);
+        if worker.id() != std::thread::current().id() {
+            // A capture moved to another thread can still poll it.
+            if !ready() {
+                std::thread::sleep(limit);
+            }
+            return;
+        }
+        // Announce before checking the ring. A callback before this exchange
+        // is visible to the check. A later one leaves a token even if the
+        // thread has not reached park yet.
+        self.waiting.swap(true, Ordering::AcqRel);
+        if !ready() {
+            std::thread::park_timeout(limit);
+        }
+        self.waiting.store(false, Ordering::Release);
+    }
+}
+
 struct Buffer {
+    input: InputWake,
     failed: AtomicBool,
     failure_reason: AtomicU64,
     underruns: AtomicU64,
@@ -184,6 +222,7 @@ struct Buffer {
 impl Buffer {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            input: InputWake::default(),
             failed: AtomicBool::new(false),
             failure_reason: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
@@ -248,10 +287,12 @@ where
                         );
                     }
                 }
+                buffer.input.signal();
             },
             move |_| {
                 failure.failure_reason.store(1, Ordering::Relaxed);
                 failure.failed.store(true, Ordering::Release);
+                failure.input.signal();
             },
             Some(Duration::from_secs(5)),
         )
@@ -332,6 +373,16 @@ impl NativeCapture {
             format: output,
         })
     }
+    /// After an empty poll, wait on the dedicated capture worker for
+    /// another native callback. Wakeups can be spurious. The timeout keeps
+    /// cancellation and device failure observable even on a silent stream.
+    pub fn wait_for_input(&self, limit: Duration) {
+        self.buffer.input.wait(limit, || {
+            self.buffer.failed.load(Ordering::Acquire)
+                || self.consumer.slots() >= self.resampler.input_samples()
+        });
+    }
+
     pub fn next_packet(&mut self) -> Result<Option<AudioPacket>, Error> {
         if self.buffer.failed.load(Ordering::Acquire) {
             return Err(Error::DeviceStage(
@@ -626,6 +677,21 @@ impl NativeOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_wakes_cover_arrival_between_the_ring_check_and_parking() {
+        let wake = InputWake::default();
+        wake.wait(Duration::ZERO, || true);
+        assert!(!wake.waiting.load(Ordering::Acquire));
+        let start = Instant::now();
+        wake.wait(Duration::from_secs(5), || {
+            assert!(wake.waiting.load(Ordering::Acquire));
+            wake.signal();
+            false
+        });
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(!wake.waiting.load(Ordering::Acquire));
+    }
 
     #[test]
     fn any_channel_count_is_exchanged_as_mono_or_stereo() {
