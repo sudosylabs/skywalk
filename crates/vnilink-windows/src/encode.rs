@@ -820,8 +820,7 @@ impl WindowsEncoder {
             sample.SetSampleDuration(duration)?;
             Ok::<_, windows::core::Error>(sample)
         })();
-        let sample =
-            prepared.map_err(|_| Error::EncodeRejected("the encoder rejected the frame"))?;
+        let sample = prepared.map_err(|err| rejected("prepare NV12", err))?;
         self.submit(&sample, params)
     }
 
@@ -849,8 +848,7 @@ impl WindowsEncoder {
             sample.SetSampleDuration(10_000_000i64 / i64::from(params.frame_rate.max(1)))?;
             Ok::<_, windows::core::Error>(sample)
         })();
-        let sample =
-            prepared.map_err(|_| Error::EncodeRejected("the encoder rejected the frame"))?;
+        let sample = prepared.map_err(|err| rejected("prepare texture", err))?;
         self.submit(&sample, params)
     }
 
@@ -869,13 +867,14 @@ impl WindowsEncoder {
         }
         // SAFETY: `transform` and `sample` are live COM objects used on the thread that owns
         // this encoder.
-        let processed = (|| unsafe {
+        unsafe {
             if params.force_keyframe {
-                force_idr(&self.transform)?;
+                force_idr(&self.transform).map_err(|err| rejected("force IDR", err))?;
             }
-            self.transform.ProcessInput(0, sample, 0)
-        })();
-        processed.map_err(rejected)?;
+            self.transform
+                .ProcessInput(0, sample, 0)
+                .map_err(|err| rejected("ProcessInput", err))?;
+        }
         if let Some(events) = &mut self.events {
             match events.take_output(std::time::Instant::now() + EVENT_WAIT) {
                 Waited::Ready => {}
@@ -901,7 +900,7 @@ impl WindowsEncoder {
             })();
             if let Err(err) = prepared {
                 let _sample = std::mem::ManuallyDrop::take(&mut buffers[0].pSample);
-                return Err(rejected(err));
+                return Err(rejected("prepare output", err));
             }
         }
         let mut status = 0u32;
@@ -913,17 +912,25 @@ impl WindowsEncoder {
             Err(err) if err.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
                 return Err(Error::EncodeRejected("the encoder produced no frame"));
             }
-            Err(err) => return Err(rejected(err)),
+            Err(err) => return Err(rejected("ProcessOutput", err)),
         };
-        let bytes = sample_bytes(&sample).map_err(rejected)?;
+        let bytes = sample_bytes(&sample).map_err(|err| rejected("read output", err))?;
         let header = sequence_header(&self.transform).unwrap_or_default();
         Ok(MfSample { bytes, header })
     }
 }
 
 #[cfg(windows)]
-fn rejected(err: windows::core::Error) -> Error {
-    let _ = err;
+fn rejected(operation: &'static str, err: windows::core::Error) -> Error {
+    let hresult = err.code().0;
+    tracing::debug!(
+        target: vnilink::trace::ENCODE,
+        operation,
+        hresult = format_args!("{hresult:#010x}"),
+        "Media Foundation rejected a picture"
+    );
+    #[cfg(test)]
+    eprintln!("Media Foundation {operation} failed with HRESULT {hresult:#010x}");
     Error::EncodeRejected("the encoder rejected the frame")
 }
 

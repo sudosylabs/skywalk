@@ -248,6 +248,31 @@ impl Captured {
         }
         Ok(sample)
     }
+
+    /// Retire a failed hardware transform before opening software. The first
+    /// replacement picture must be decodable without any previous frames.
+    fn encode_with_recovery(
+        &self,
+        mut encoder: WindowsEncoder,
+        mut params: EncodeParams,
+        software: impl FnOnce() -> Result<Option<WindowsEncoder>, Error>,
+    ) -> Result<Option<(WindowsEncoder, vnilink_media::EncodedSample)>, Error> {
+        let sample = match self.encode(&mut encoder, &params) {
+            Ok(sample) => sample,
+            Err(error) if encoder.hardware() => {
+                drop(encoder);
+                let Some(replacement) = software()? else {
+                    return Ok(None);
+                };
+                tracing::warn!(target:vnilink::trace::CAMERA, %error, "camera switching to software H.264");
+                encoder = replacement;
+                params.force_keyframe = true;
+                self.encode(&mut encoder, &params)?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(Some((encoder, sample)))
+    }
 }
 
 #[implement(IMFSourceReaderCallback)]
@@ -684,29 +709,25 @@ fn run(
         }
         last_frame = Instant::now();
         let requested = source.take_keyframe_request();
-        let mut params = EncodeParams {
+        let params = EncodeParams {
             bitrate_bps: 4_000_000,
             frame_rate: config.fps as u8,
             force_keyframe: !announced || requested,
             recovery: false,
         };
-        let encoded = match frame.encode(&mut encoder, &params) {
-            Ok(encoded) => encoded,
-            Err(_) if encoder.hardware() => {
-                if !announced {
-                    startup.check()?;
-                }
-                if source.is_cancelled() {
-                    return Ok(());
-                }
-                tracing::warn!(target:vnilink::trace::CAMERA,"camera switching to software H.264");
-                drop(encoder);
-                encoder = open(false)?;
-                params.force_keyframe = true;
-                frame.encode(&mut encoder, &params)?
+        let Some((active, encoded)) = frame.encode_with_recovery(encoder, params, || {
+            if !announced {
+                startup.check()?;
             }
-            Err(error) => return Err(error),
+            if source.is_cancelled() {
+                return Ok(None);
+            }
+            open(false).map(Some)
+        })?
+        else {
+            return Ok(());
         };
+        encoder = active;
         if !announced {
             startup.check()?;
         }
@@ -819,7 +840,7 @@ mod tests {
                 .unwrap();
             let layout = nv12_layout(&media, 640, pixels).unwrap();
             let picture = copy_picture(&sample, Some(layout), 123).unwrap();
-            let frame = Captured {
+            let mut frame = Captured {
                 picture,
                 arrival: Instant::now(),
             };
@@ -827,15 +848,45 @@ mod tests {
             assert!(frame.encode(&mut software, &params).unwrap().keyframe());
             drop(software);
             let mut preferred = WindowsEncoder::open_camera(640, 480, 30, 4_000_000, true).unwrap();
-            let hardware = preferred.hardware();
-            let result = frame.encode(&mut preferred, &params);
-            eprintln!(
-                "camera candidate hardware={hardware} accepted={}",
-                result.is_ok()
-            );
-            if !hardware {
-                assert!(result.is_ok());
+            let candidate = preferred.hardware();
+            let mut params = params;
+            let mut costs = Vec::new();
+            for index in 0..90 {
+                let Picture::Nv12(bytes, timestamp) = &mut frame.picture else {
+                    panic!("expected NV12");
+                };
+                *timestamp = 123 + index * 1_000_000 / 30;
+                let x = (index as usize * 7) % 576;
+                for line in bytes[..pixels].chunks_exact_mut(640) {
+                    line.fill(72);
+                    line[x..x + 64].fill(180);
+                }
+                params.force_keyframe = index % 30 == 0;
+                let started = Instant::now();
+                let was_hardware = preferred.hardware();
+                let (active, sample) = frame
+                    .encode_with_recovery(preferred, params, || {
+                        eprintln!("camera candidate rejected at picture {index}");
+                        Ok(Some(
+                            WindowsEncoder::open_camera(640, 480, 30, 4_000_000, false).unwrap(),
+                        ))
+                    })
+                    .unwrap()
+                    .unwrap();
+                preferred = active;
+                if params.force_keyframe || (was_hardware && !preferred.hardware()) {
+                    assert!(sample.keyframe());
+                }
+                costs.push(started.elapsed().as_micros());
             }
+            costs.sort_unstable();
+            eprintln!(
+                "camera candidate hardware={candidate} final_hardware={} encode_us p50={} p95={} max={}",
+                preferred.hardware(),
+                costs[45],
+                costs[85],
+                costs[89]
+            );
         }
     }
 
