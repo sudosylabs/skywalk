@@ -88,25 +88,27 @@ impl MacEncoder {
     /// answer whether it uses hardware, and is not marked either way in the
     /// encoder list, so asking it read as software and every viewer was told
     /// this computer encoded in software while it did not. A session opened
-    /// without the requirement says what VideoToolbox answers, or software.
+    /// without the requirement reports only what VideoToolbox confirms.
     pub fn hardware(&self) -> bool {
+        self.hardware_evidence().unwrap_or(false)
+    }
+
+    fn hardware_evidence(&self) -> Option<bool> {
         #[cfg(target_os = "macos")]
         // SAFETY: `session` is the live compression session this encoder owns; the property copy returns a retained value or an error, and the CFBoolean calls only receive a value whose type id was just checked to be CFBoolean.
         unsafe {
-            self.required_hardware
-                || self
-                    .session
-                    .copy_property(videotoolbox::ffi::kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|value| {
-                        value.type_id() as u64 == apple_cf::raw::CFBooleanGetTypeID()
-                            && apple_cf::raw::CFBooleanGetValue(value.as_ptr().cast()) != 0
-                    })
+            if self.required_hardware {
+                return Some(true);
+            }
+            let value = self.session.copy_property(
+                videotoolbox::ffi::kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder
+            ).ok()??;
+            (value.type_id() as u64 == apple_cf::raw::CFBooleanGetTypeID())
+                .then(|| apple_cf::raw::CFBooleanGetValue(value.as_ptr().cast()) != 0)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            false
+            None
         }
     }
     pub fn open(
@@ -380,7 +382,7 @@ impl VideoEncoder for MacEncoder {
     fn implementation(&self) -> vnilink::EncoderImplementation {
         vnilink::EncoderImplementation {
             name: "videotoolbox",
-            hardware: Some(self.hardware()),
+            hardware: self.hardware_evidence(),
             input: None,
         }
     }

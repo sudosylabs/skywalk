@@ -47,7 +47,12 @@ fn videotoolbox_encodes_and_decodes_a_synthetic_picture() {
     assert!(parsed.has_sps() && parsed.has_pps() && parsed.has_idr());
     let encoded = EncodedFrame::h264(true, 0, sample.bytes().to_vec()).unwrap();
     let mut decoder = MacDecoder::new();
+    assert_eq!(decoder.hardware(encoded.codec), None);
     let picture = decoder.decode(&encoded).unwrap();
+    let evidence = decoder.hardware(encoded.codec);
+    eprintln!("VideoToolbox decoder hardware={evidence:?}");
+    assert_eq!(decoder.hardware(encoded.codec), evidence);
+    assert_eq!(decoder.hardware(vnilink::VideoCodec::Av1), None);
     assert_eq!((picture.width(), picture.height()), (64, 64));
     let pixel = &picture.row(32)[32 * 4..32 * 4 + 4];
     assert!(

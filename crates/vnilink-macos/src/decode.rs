@@ -27,6 +27,7 @@ const BGRA: u32 = 0x4247_5241;
 struct OpenDecoder {
     codec: vnilink::VideoCodec,
     session: DecompressionSession,
+    hardware: std::sync::OnceLock<Option<bool>>,
     slot: Arc<Mutex<Option<DecodedFrame>>>,
     parameter_sets: Vec<Vec<u8>>,
 }
@@ -52,11 +53,28 @@ impl Default for MacDecoder {
 }
 
 impl VideoDecoder for MacDecoder {
-    fn hardware(&self, _codec: vnilink::VideoCodec) -> Option<bool> {
-        self.software
+    fn hardware(&self, codec: vnilink::VideoCodec) -> Option<bool> {
+        if self
+            .software
             .as_ref()
-            .filter(|(codec, _)| *codec == _codec)
-            .map(|_| false)
+            .is_some_and(|(active, _)| *active == codec)
+        {
+            return Some(false);
+        }
+        let open = self.open.as_ref().filter(|open| open.codec == codec)?;
+        // Ask after the first successful decode. A replacement session owns
+        // a new cache, even when the stream continues with the same codec.
+        *open.hardware.get_or_init(|| {
+            // SAFETY: this live session owns the property query. The retained
+            // property stays alive and its type is checked before reading it.
+            unsafe {
+                let value = open.session.copy_property(
+                    videotoolbox::ffi::kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder
+                ).ok()??;
+                (value.type_id() as u64 == apple_cf::raw::CFBooleanGetTypeID())
+                    .then(|| apple_cf::raw::CFBooleanGetValue(value.as_ptr().cast()) != 0)
+            }
+        })
     }
 
     fn decode(&mut self, frame: &EncodedFrame) -> Result<RawFrame, Error> {
@@ -222,6 +240,7 @@ impl MacDecoder {
         )
         .map_err(|_| Error::Unsupported("VideoToolbox H.264"))?;
         self.open = Some(OpenDecoder {
+            hardware: Default::default(),
             codec,
             session,
             slot,
