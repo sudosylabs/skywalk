@@ -390,8 +390,44 @@ impl Drop for Session {
         self.close(true);
     }
 }
-/// Hands what the reader read on as output, gathering only pieces already
-/// waiting into chunks of up to `TERMINAL_CHUNK`. A full output
+/// ConPTY also produces small pieces during bulk output. Judge the
+/// burst by time, keeping a single character off the timed wait.
+const BUSY: Duration = Duration::from_millis(2);
+const GATHER: Duration = Duration::from_millis(1);
+
+fn output_chunk(
+    pieces: &Receiver<Vec<u8>>,
+    carried: &mut Option<Vec<u8>>,
+    previous: Option<std::time::Instant>,
+) -> Option<Vec<u8>> {
+    let mut chunk = carried.take().or_else(|| pieces.recv().ok())?;
+    let busy = previous.is_some_and(|at| at.elapsed() < BUSY);
+    let deadline = std::time::Instant::now() + GATHER;
+    while busy && chunk.len() < TERMINAL_CHUNK {
+        // A single UTF-8 scalar may be a key's echo. Combine it with
+        // already available output without waiting for a scheduler tick.
+        let single =
+            chunk.len() <= 4 && std::str::from_utf8(&chunk).is_ok_and(|s| s.chars().count() == 1);
+        let next = if single {
+            pieces.try_recv().ok()
+        } else {
+            pieces
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .ok()
+        };
+        let Some(piece) = next else { break };
+        let room = TERMINAL_CHUNK - chunk.len();
+        if piece.len() > room {
+            chunk.extend_from_slice(&piece[..room]);
+            *carried = Some(piece[room..].to_vec());
+        } else {
+            chunk.extend(piece);
+        }
+    }
+    Some(chunk)
+}
+
+/// Hands the reader's pieces on in chunks of up to `TERMINAL_CHUNK`. A full output
 /// queue holds it, and so the reader and the shell, until the consumer takes
 /// a chunk or goes away. It returns once output is discarded, leaving the
 /// reader to drain the pipe alone.
@@ -402,36 +438,14 @@ fn gather(
     _finished: Finished,
 ) {
     let mut carried = None;
-    loop {
-        let mut chunk = match carried.take() {
-            Some(chunk) => chunk,
-            None => match pieces.recv() {
-                Ok(piece) => piece,
-                Err(_) => return,
-            },
-        };
-        // A short timed wait can span an entire Windows scheduler tick.
-        // Drain the burst already available without delaying the last echo.
-        while chunk.len() < TERMINAL_CHUNK {
-            match pieces.try_recv() {
-                Ok(piece) => {
-                    let room = TERMINAL_CHUNK - chunk.len();
-                    if piece.len() > room {
-                        chunk.extend_from_slice(&piece[..room]);
-                        carried = Some(piece[room..].to_vec());
-                    } else {
-                        chunk.extend(piece);
-                    }
-                }
-                // The reader's end is seen at the next piece.
-                Err(_) => break,
-            }
-        }
+    let mut previous = None;
+    while let Some(chunk) = output_chunk(&pieces, &mut carried, previous) {
         if drain.load(Ordering::Acquire)
             || output.blocking_send(TerminalEvent::Output(chunk)).is_err()
         {
             return;
         }
+        previous = Some(std::time::Instant::now());
     }
 }
 impl HostTerminalFactory for WindowsTerminalFactory {
@@ -756,6 +770,25 @@ mod tests {
         rows: 24,
         columns: 80,
     };
+    #[test]
+    fn echoes_return_with_an_open_pipe_and_bursts_preserve_every_byte() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut carried = None;
+        tx.send(vec![b'x']).unwrap();
+        assert_eq!(
+            output_chunk(&rx, &mut carried, Some(std::time::Instant::now())).unwrap(),
+            b"x"
+        );
+        tx.send(vec![1; 512]).unwrap();
+        tx.send(vec![2; TERMINAL_CHUNK]).unwrap();
+        drop(tx);
+        let mut output = Vec::new();
+        while let Some(chunk) = output_chunk(&rx, &mut carried, Some(std::time::Instant::now())) {
+            assert!(chunk.len() <= TERMINAL_CHUNK);
+            output.extend(chunk);
+        }
+        assert_eq!(output, [vec![1; 512], vec![2; TERMINAL_CHUNK]].concat());
+    }
     #[test]
     fn already_cancelled_conpty_startup_does_not_open_a_console() {
         let factory = WindowsTerminalFactory::for_current_user().unwrap();
