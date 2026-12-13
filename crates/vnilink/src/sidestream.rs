@@ -24,6 +24,14 @@ pub(crate) async fn read_frame<F>(
     check_len: impl FnOnce(usize) -> Result<(), Error>,
     decode: impl FnOnce(&[u8]) -> Result<F, Error>,
 ) -> Result<F, Error> {
+    decode(&read_payload(recv, check_len).await?)
+}
+
+/// Transfer ownership to a consumer that needs the whole message.
+pub(crate) async fn read_payload(
+    recv: &mut (impl AsyncRead + Unpin + ?Sized),
+    check_len: impl FnOnce(usize) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
     let mut len_buf = [0u8; 4];
     recv.read_exact(&mut len_buf)
         .await
@@ -40,7 +48,7 @@ pub(crate) async fn read_frame<F>(
             .await
             .map_err(Error::network_debug)?;
     }
-    decode(&payload)
+    Ok(payload)
 }
 
 /// Bytes a frame's buffer grows by before more of the frame has arrived.

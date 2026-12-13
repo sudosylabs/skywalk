@@ -427,6 +427,7 @@ pub(super) async fn serve(
     mut parent: tokio::sync::watch::Receiver<bool>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), Error> {
+    super::service_stream::interactive(&send)?;
     let factory = lock(&shared.audio_factories)
         .get(kind)
         .cloned()

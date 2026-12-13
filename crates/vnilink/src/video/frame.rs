@@ -238,11 +238,27 @@ pub(crate) struct VideoBody {
 }
 
 pub(crate) fn encode_video_body(frame: &EncodedFrame, sequence: u32) -> Vec<u8> {
+    let mut body = Vec::with_capacity(VIDEO_HEADER + MAX_REGION_BYTES + frame.payload.len());
+    append_header(&mut body, frame, sequence);
+    body.extend_from_slice(&frame.payload);
+    body
+}
+
+/// Put only the header in the prefix buffer. QUIC takes ownership of the
+/// payload as a separate chunk, without copying it through a framed Vec.
+pub(crate) fn camera_chunks(frame: EncodedFrame, sequence: u32) -> [bytes::Bytes; 2] {
+    let mut header = vec![0; 4];
+    append_header(&mut header, &frame, sequence);
+    let len = (header.len() - 4 + frame.payload.len()) as u32;
+    header[..4].copy_from_slice(&len.to_be_bytes());
+    [header.into(), frame.payload.into()]
+}
+
+fn append_header(body: &mut Vec<u8>, frame: &EncodedFrame, sequence: u32) {
     let regions = frame
         .regions
         .as_ref()
         .filter(|regions| frame.role == FrameRole::Changed && regions.len() <= MAX_REGIONS);
-    let mut body = Vec::with_capacity(VIDEO_HEADER + MAX_REGION_BYTES + frame.payload.len());
     body.push(frame.codec.wire_id());
     body.push(
         if frame.keyframe { FLAG_KEYFRAME } else { 0 }
@@ -272,8 +288,6 @@ pub(crate) fn encode_video_body(frame: &EncodedFrame, sequence: u32) -> Vec<u8> 
             }
         }
     }
-    body.extend_from_slice(&frame.payload);
-    body
 }
 
 pub(crate) fn decode_video_body(body: &[u8]) -> Result<VideoBody, Error> {
@@ -416,6 +430,26 @@ mod tests {
         let mut body = encode(&frame);
         body[VIDEO_HEADER] = 2;
         assert!(matches!(decode(&body), Err(Error::Malformed)));
+    }
+
+    #[test]
+    fn camera_chunks_reuse_the_payload_and_match_service_framing() {
+        let frame = EncodedFrame::h264(true, 42, vec![7; 409_600]).unwrap();
+        let body = encode_video_body(&frame, u32::MAX);
+        let original = frame.payload.as_ptr();
+        let chunks = camera_chunks(frame, u32::MAX);
+        assert_eq!(
+            chunks[1].as_ptr(),
+            original,
+            "the encoder payload moves into QUIC"
+        );
+        let bytes = chunks.concat();
+        assert_eq!(
+            &bytes[..4],
+            &(body.len() as u32).to_be_bytes(),
+            "service length"
+        );
+        assert_eq!(&bytes[4..], body, "the wire format is unchanged");
     }
 
     #[test]

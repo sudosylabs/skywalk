@@ -210,7 +210,7 @@ impl Core {
             record.stream_open = true;
             record.stop.clone()
         };
-        let inbox = Arc::new(VideoInbox::new());
+        let inbox = Arc::new(VideoInbox::camera());
         let frames = inbox.clone();
         let end = Arc::new(std::sync::Mutex::new(None));
         let ended = end.clone();
@@ -226,6 +226,7 @@ impl Core {
                     tokio::time::timeout(TIMEOUT, async {
                         let (mut send, mut recv) =
                             link.open_bi().await.map_err(Error::network_debug)?;
+                        super::service_stream::interactive(&send)?;
                         write(&mut send, preamble(stamp, id, 1, 4)).await?;
                         write(
                             &mut send,
@@ -538,17 +539,18 @@ fn reserve_camera_device(shared: &Arc<Shared>, device: &str) -> Result<CameraDev
     })
 }
 async fn read_video(recv: &mut RecvStream) -> Result<Vec<u8>, Error> {
-    crate::sidestream::read_frame(
-        recv,
-        |len| {
-            if len == 0 || len > crate::video::MAX_VIDEO_FRAME + 10 {
-                Err(Error::Malformed)
-            } else {
-                Ok(())
-            }
-        },
-        |bytes| Ok(bytes.to_vec()),
-    )
+    crate::sidestream::read_payload(recv, |len| {
+        if len == 0
+            || len
+                > crate::video::MAX_VIDEO_FRAME
+                    + crate::video::VIDEO_HEADER
+                    + crate::video::MAX_REGION_BYTES
+        {
+            Err(Error::Malformed)
+        } else {
+            Ok(())
+        }
+    })
     .await
 }
 pub(super) async fn serve(
@@ -742,6 +744,7 @@ pub(super) async fn serve(
         };
         let sending = async {
             let mut timer = tokio::time::interval(Duration::from_millis(25));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut recording = None;
             let mut recording_read = None::<Instant>;
             loop {
@@ -785,13 +788,15 @@ pub(super) async fn serve(
                 // Camera pictures go in order on one stream: each is the next,
                 // its number wrapping. A picture waits while the link holds
                 // older ones; the queue drops what grows old meanwhile.
-                while lock(&in_flight).may_send(Instant::now()) {
+                while lock(&in_flight).camera_ready(Instant::now(), backend.config.fps) {
                     let Some(frame) = backend.source.frames.pop() else {
                         break;
                     };
                     let number = sent as u32;
-                    write(&mut send, crate::video::encode_video_body(&frame, number))
+                    let mut chunks = crate::video::camera_chunks(frame, number);
+                    send.write_all_chunks(&mut chunks)
                         .await
+                        .map_err(Error::network_debug)
                         .inspect_err(|_| ending.why(HostedEnd::ViewerClosed))?;
                     lock(&in_flight).sent(number, Instant::now());
                     sent += 1;

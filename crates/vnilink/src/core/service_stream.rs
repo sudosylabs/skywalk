@@ -47,32 +47,26 @@ fn patience(request: &fs::Request) -> Duration {
     }
 }
 
-fn encode(bytes: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut out = (bytes.len() as u32).to_be_bytes().to_vec();
-    out.extend_from_slice(bytes);
-    Ok(out)
+/// Only short, rate-limited media and feedback streams outrank normal traffic.
+/// In particular, keep bulk terminal output and video on the fair default tier.
+pub(super) fn interactive(send: &SendStream) -> Result<(), Error> {
+    send.set_priority(1).map_err(Error::network_debug)
 }
+
 pub(super) async fn write(send: &mut SendStream, bytes: Vec<u8>) -> Result<(), Error> {
-    crate::sidestream::write_frame(
-        send,
-        bytes.as_slice(),
-        encode,
-        "the service frame was not written",
-    )
-    .await
+    let len = u32::try_from(bytes.len()).map_err(|_| Error::Malformed)?;
+    send.write_all_chunks(&mut [len.to_be_bytes().to_vec().into(), bytes.into()])
+        .await
+        .map_err(|_| Error::network("the service frame was not written"))
 }
 pub(super) async fn read(recv: &mut RecvStream) -> Result<Vec<u8>, Error> {
-    crate::sidestream::read_frame(
-        recv,
-        |len| {
-            if len == 0 || len > MAX_FRAME {
-                Err(Error::Malformed)
-            } else {
-                Ok(())
-            }
-        },
-        |b| Ok(b.to_vec()),
-    )
+    crate::sidestream::read_payload(recv, |len| {
+        if len == 0 || len > MAX_FRAME {
+            Err(Error::Malformed)
+        } else {
+            Ok(())
+        }
+    })
     .await
 }
 pub(super) fn preamble(stamp: SessionStamp, id: u64, op: u8, kind: u8) -> Vec<u8> {

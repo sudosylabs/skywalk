@@ -120,7 +120,7 @@ impl CameraSource {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             claimed: AtomicBool::new(false),
-            frames: VideoOutbox::new(),
+            frames: VideoOutbox::camera(),
             stopped: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             keyframe: AtomicBool::new(true),

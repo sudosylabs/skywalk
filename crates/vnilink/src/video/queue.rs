@@ -48,6 +48,7 @@ pub(crate) struct VideoQueue {
     dropped: u64,
     /// Oldest a waiting frame may be before the queue drops to a keyframe.
     max_age: Option<Duration>,
+    camera: bool,
 }
 
 impl VideoQueue {
@@ -59,7 +60,13 @@ impl VideoQueue {
             needs_keyframe: false,
             dropped: 0,
             max_age: None,
+            camera: false,
         }
+    }
+
+    fn camera(mut self) -> Self {
+        self.camera = true;
+        self
     }
 
     /// Bounds the queue by the age of its oldest frame as well as its depth.
@@ -86,6 +93,18 @@ impl VideoQueue {
             return VideoPush::Queued;
         }
         if frame.keyframe {
+            // Periodic camera refreshes should not erase a short burst of
+            // decodable pictures. Recovery and old or full queues still reset.
+            if self.camera
+                && !self.needs_keyframe
+                && self.frames.len() < VIDEO_QUEUE
+                && self.frames.front().is_some_and(|(_, at)| {
+                    now.saturating_duration_since(*at) <= super::in_flight::PICTURE_LAG
+                })
+            {
+                self.frames.push_back((frame, now));
+                return VideoPush::Queued;
+            }
             let replaced = self
                 .frames
                 .iter()
@@ -184,6 +203,13 @@ fn lock(queue: &Mutex<VideoQueue>) -> std::sync::MutexGuard<'_, VideoQueue> {
 }
 
 impl VideoOutbox {
+    pub(crate) fn camera() -> Self {
+        Self {
+            queue: Mutex::new(VideoQueue::new().camera()),
+            notify: Notify::new(),
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             queue: Mutex::new(VideoQueue::new()),
@@ -235,6 +261,13 @@ fn inbox_queue() -> VideoQueue {
 }
 
 impl VideoInbox {
+    pub(crate) fn camera() -> Self {
+        Self {
+            queue: Mutex::new(inbox_queue().camera()),
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             queue: Mutex::new(inbox_queue()),
@@ -622,6 +655,26 @@ mod recording_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camera_refresh_preserves_fresh_pictures_but_supersedes_stalled_ones() {
+        let start = Instant::now();
+        let mut queue = VideoQueue::new().camera();
+        queue.push(frame(true, 1), start);
+        queue.push(frame(false, 2), start);
+        queue.push(frame(true, 3), start + Duration::from_millis(100));
+        assert_eq!(
+            queue.pop().unwrap().timestamp_us,
+            1,
+            "preserve a fresh burst"
+        );
+        queue.push(frame(true, 4), start + Duration::from_millis(101));
+        assert_eq!(queue.pop().unwrap().timestamp_us, 4, "skip a stale burst");
+        queue.push(frame(true, 5), start);
+        queue.lost();
+        queue.push(frame(true, 6), start);
+        assert_eq!(queue.pop().unwrap().timestamp_us, 6, "recover immediately");
+    }
 
     #[test]
     fn a_still_waits_in_turn_and_owes_nothing() {

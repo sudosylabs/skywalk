@@ -57,6 +57,14 @@ impl LinkRate {
         *self = Self::default();
     }
 
+    /// Instantaneous budget for live traffic. Avoid sorting the loaded
+    /// history in the per-picture send path.
+    pub(crate) fn live_kbps(&self) -> Option<u32> {
+        let micros = self.rtts.back()?.1.as_micros().max(1);
+        let rate = u128::from(self.window) * 8_000 / micros;
+        Some(rate.min(u128::from(u32::MAX)) as u32)
+    }
+
     /// Bits per second the link carries, `None` before any reading.
     pub(crate) fn bits_per_second(&self) -> Option<u64> {
         let mut rtts: Vec<Duration> = self.rtts.iter().map(|(_, rtt)| *rtt).collect();
@@ -73,6 +81,22 @@ impl LinkRate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_rate_tracks_window_and_rtt_and_forgets_the_old_path() {
+        let mut rate = LinkRate::default();
+        let now = Instant::now();
+        rate.observe(120_000, Duration::from_millis(10), now);
+        assert_eq!(
+            rate.live_kbps(),
+            Some(96_000),
+            "bytes and microseconds to kbps"
+        );
+        rate.observe(120_000, Duration::from_millis(100), now);
+        assert_eq!(rate.live_kbps(), Some(9_600), "a loaded link budgets less");
+        rate.reset();
+        assert_eq!(rate.live_kbps(), None, "fresh estimate on another path");
+    }
 
     /// An idle link's round trip is its floor while its window is still sized
     /// for the loaded link: the rate is the window over the round trip the link

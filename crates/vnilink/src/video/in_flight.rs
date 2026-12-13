@@ -41,6 +41,14 @@ impl InFlight {
         })
     }
 
+    /// Allow a camera one round trip of pictures plus two for jitter. On a
+    /// short path a sender catching up cannot flush the whole queue into QUIC.
+    pub(crate) fn camera_ready(&self, now: Instant, fps: u16) -> bool {
+        let flight = self.fastest.unwrap_or_default().as_nanos() * u128::from(fps);
+        let limit = flight.div_ceil(1_000_000_000) + 2;
+        (self.sent.len() as u128) < limit && self.may_send(now)
+    }
+
     /// Picture `number` was written at `now`.
     pub(crate) fn sent(&mut self, number: u32, now: Instant) {
         self.sent.push_back((number, now));
@@ -50,6 +58,9 @@ impl InFlight {
     /// `now`. Numbers wrap; one not sent, or already acknowledged, changes
     /// nothing.
     pub(crate) fn acknowledged(&mut self, number: u32, now: Instant) {
+        if !self.sent.iter().any(|(sent, _)| *sent == number) {
+            return;
+        }
         let mut newest = None;
         while let Some(&(sent, at)) = self.sent.front() {
             // At or before `number`, in wrapping order.
@@ -139,6 +150,31 @@ mod tests {
         assert!(
             !flight.may_send(start + PICTURE_LAG + ms(1)),
             "an acknowledgement that freed nothing teaches no round trip"
+        );
+    }
+
+    #[test]
+    fn camera_bursts_wait_for_real_feedback_and_expand_over_long_paths() {
+        let now = Instant::now();
+        let mut flight = InFlight::default();
+        flight.sent(7, now);
+        flight.sent(8, now);
+        flight.acknowledged(9, now + ms(2));
+        assert!(
+            !flight.camera_ready(now + ms(3), 30),
+            "future feedback cannot open the gate"
+        );
+        flight.acknowledged(7, now + ms(80));
+        for n in 9..13 {
+            assert!(
+                flight.camera_ready(now + ms(81), 30),
+                "allow the measured round trip"
+            );
+            flight.sent(n, now + ms(81));
+        }
+        assert!(
+            !flight.camera_ready(now + ms(82), 30),
+            "stop after five pictures"
         );
     }
 

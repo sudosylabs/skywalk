@@ -1313,6 +1313,7 @@ pub(super) fn open(core: &Core, id: u64, generation: u64) -> Result<RemoteDeskto
                     loop {
                         let (mut send, mut recv) =
                             link.open_bi().await.map_err(Error::network_debug)?;
+                        super::service_stream::interactive(&send)?;
                         write(&mut send, &request).await?;
                         let response = read(&mut recv).await?;
                         if response.len() < 2 || response[0] != VERSION {

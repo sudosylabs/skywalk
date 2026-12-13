@@ -146,7 +146,15 @@ pub(super) fn host_flags(shared: &Shared, desktop: &DesktopRuntime) -> u8 {
 /// The video send backlog allowed at the agreed quality.
 pub(super) fn send_budget(desktop: &DesktopRuntime) -> usize {
     let quality = *lock(&desktop.quality);
-    backlog_budget(quality.max_bitrate_kbps, quality.max_frame_rate)
+    // Datagrams are scheduled before stream data. When the measured path
+    // falls below the requested quality, budget against what it can drain.
+    let carried = lock(&desktop.link_rate)
+        .live_kbps()
+        .unwrap_or(quality.max_bitrate_kbps);
+    backlog_budget(
+        quality.max_bitrate_kbps.min(carried),
+        quality.max_frame_rate,
+    )
 }
 
 /// The interval between frames at the agreed frame rate.
