@@ -134,6 +134,12 @@ impl std::fmt::Debug for EncodedSample {
 pub trait VideoEncoder: Send {
     fn encode(&mut self, frame: &RawFrame, params: &EncodeParams) -> Result<EncodedSample, Error>;
 
+    /// A rate increase needs a replacement that can open while this
+    /// encoder is still serving. Other encoders use the normal retune path.
+    fn prepare_rate_increase(&self) -> bool {
+        false
+    }
+
     /// Takes a new bitrate and frame rate while running, with no keyframe.
     /// `Ok(false)` means this encoder cannot, and is opened again instead.
     fn retune(&mut self, bitrate_bps: u32, frame_rate: u8) -> Result<bool, Error> {
@@ -407,6 +413,10 @@ impl<E: VideoEncoder> HostVideo<E> {
     /// See [`VideoEncoder::implementation`].
     pub fn implementation(&self) -> vnilink::EncoderImplementation {
         self.encoder.implementation()
+    }
+
+    pub(crate) fn prepare_rate_increase(&self) -> bool {
+        self.encoder.prepare_rate_increase()
     }
 
     /// The running encoder takes a new bitrate and frame rate; see

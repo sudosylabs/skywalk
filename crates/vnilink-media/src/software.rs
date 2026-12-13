@@ -740,6 +740,10 @@ impl<N: VideoEncoder> CodecEncoder<N> {
     }
 }
 impl<N: VideoEncoder> VideoEncoder for CodecEncoder<N> {
+    fn prepare_rate_increase(&self) -> bool {
+        matches!(self, Self::Native(encoder) if encoder.prepare_rate_increase())
+    }
+
     fn encode(&mut self, frame: &RawFrame, params: &EncodeParams) -> Result<EncodedSample, Error> {
         match self {
             Self::Native(encoder) => encoder.encode(frame, params),

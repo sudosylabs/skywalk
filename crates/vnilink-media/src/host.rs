@@ -103,8 +103,29 @@ pub trait FrameSource {
 /// encoder at the new size. Both platform encoders satisfy it as a function.
 pub type OpenEncoder<E> = Box<dyn Fn(u16, u16, u8, u32) -> Result<E, Error> + Send>;
 
+/// One speculative open per stream. Its worker owns only the factory and
+/// encoder settings, never a captured picture. Join on teardown as well as
+/// success so no native device outlives the capture's workers.
+struct Upgrade<E> {
+    requested: Option<Quality>,
+    worker: Option<std::thread::JoinHandle<Result<E, Error>>>,
+}
+
+impl<E> Drop for Upgrade<E> {
+    fn drop(&mut self) {
+        if self
+            .worker
+            .take()
+            .is_some_and(|worker| worker.join().is_err())
+        {
+            tracing::warn!(target: vnilink::trace::ENCODE, "encoder preparation panicked");
+        }
+    }
+}
+
 /// Encoder for one captured monitor.
 pub struct HostSession<E> {
+    upgrade: Option<Upgrade<E>>,
     control: RateController,
     open_encoder: OpenEncoder<E>,
     video: HostVideo<E>,
@@ -138,6 +159,7 @@ impl<E: VideoEncoder> HostSession<E> {
             )?,
         );
         Ok(Self {
+            upgrade: None,
             control,
             open_encoder: Box::new(open_encoder),
             video,
@@ -178,6 +200,85 @@ impl<E: VideoEncoder> HostSession<E> {
     /// The viewer lost pictures: the next one is a recovery keyframe.
     pub fn request_recovery_keyframe(&mut self) {
         self.video.request_recovery_keyframe();
+    }
+
+    /// Poll the viewer's limits on the stream worker. A higher bitrate
+    /// permits the old stream to continue until the new encoder is ready.
+    /// A lower limit or geometry change must apply before the next picture.
+    pub(crate) fn follow_quality(
+        &mut self,
+        quality: Quality,
+        open: impl FnOnce(u16, u16, u8, u32) -> Result<E, Error> + Send + 'static,
+    ) -> Result<Quality, Error>
+    where
+        E: 'static,
+    {
+        let active = self.control.quality();
+        if let Some(pending) = &mut self.upgrade {
+            if pending.requested != Some(quality) || self.capped_bps.is_some() {
+                pending.requested = None;
+            }
+            if pending
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.is_finished())
+            {
+                let mut finished = self.upgrade.take().expect("completed upgrade");
+                if finished.requested.is_some() {
+                    let worker = finished.worker.take().expect("completed encoder");
+                    match worker.join() {
+                        Ok(Ok(encoder)) => {
+                            self.control.update(quality)?;
+                            self.video = HostVideo::new(quality, encoder);
+                            self.reopens += 1;
+                        }
+                        _ => {
+                            tracing::warn!(target: vnilink::trace::ENCODE, "preparing an encoder failed, retrying on the stream worker");
+                            self.set_quality(quality)?;
+                        }
+                    }
+                    return Ok(quality);
+                }
+            } else if pending.requested.is_some() {
+                return Ok(active);
+            }
+        }
+        if quality == active {
+            return Ok(active);
+        }
+        if quality.max_bitrate_kbps > active.max_bitrate_kbps
+            && (Quality {
+                max_bitrate_kbps: quality.max_bitrate_kbps,
+                ..active
+            }) == quality
+            && self.upgrade.is_none()
+            && self.capped_bps.is_none()
+            && self.video.prepare_rate_increase()
+        {
+            let (width, height) = self.encoded_size();
+            let rate = quality.max_frame_rate;
+            let bps = quality
+                .max_bitrate_kbps
+                .checked_mul(1000)
+                .ok_or(Error::InvalidSetting("bitrate is out of range"))?;
+            match std::thread::Builder::new()
+                .name("vnilink-encoder-open".into())
+                .spawn(move || open(width, height, rate, bps))
+            {
+                Ok(worker) => {
+                    self.upgrade = Some(Upgrade {
+                        requested: Some(quality),
+                        worker: Some(worker),
+                    });
+                    return Ok(active);
+                }
+                Err(_) => {
+                    tracing::warn!(target: vnilink::trace::ENCODE, "no encoder worker, opening on the stream worker")
+                }
+            }
+        }
+        self.set_quality(quality)?;
+        Ok(quality)
     }
 
     /// Follows the viewer's new limits. A change at the same size retunes

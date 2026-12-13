@@ -122,7 +122,7 @@ fn consume<E, F>(
     control: &Control,
     open_encoder: Arc<F>,
 ) where
-    E: VideoEncoder,
+    E: VideoEncoder + 'static,
     F: Fn(&VideoTarget, u16, u16, u8, u32) -> Result<E, Error> + Send + Sync + 'static,
 {
     let Capture {
@@ -172,16 +172,20 @@ fn consume<E, F>(
         "a report about an ended service is not needed",
         core.report_desktop_encoder(target.id, target.generation, reported)
     );
-    let mut applied_quality = target.quality;
+
     let mut seen = 0u64;
     let mut stills = Stills::new(target.id, Instant::now());
     while !control.cancel.load(Ordering::Acquire) {
         let reopens = session.reopens();
-        match core.hosted_desktop_info(target.id, target.generation) {
+        let applied_quality = match core.hosted_desktop_info(target.id, target.generation) {
             Ok(info) => {
                 stills.agreed = info.stills;
-                if info.quality != applied_quality {
-                    if let Err(error) = session.set_quality(info.quality) {
+                let factory = Arc::clone(&open_encoder);
+                match session.follow_quality(info.quality, move |w, h, fps, bps| {
+                    factory(&target_for_open, w, h, fps, bps)
+                }) {
+                    Ok(applied) => applied,
+                    Err(error) => {
                         fail_target(
                             core,
                             &target,
@@ -191,12 +195,11 @@ fn consume<E, F>(
                         );
                         return;
                     }
-                    applied_quality = info.quality;
                 }
             }
             // The owner ended, or the core shut down: nobody to tell.
             Err(_) => return,
-        }
+        };
         if core
             .take_desktop_keyframe_request(target.id, target.generation)
             .unwrap_or(false)

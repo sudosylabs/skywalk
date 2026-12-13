@@ -512,6 +512,17 @@ impl WindowsEncoder {
 }
 
 impl VideoEncoder for WindowsEncoder {
+    fn prepare_rate_increase(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.hardware && self.vendor == Vendor::Intel && self.codec == vnilink::VideoCodec::H264
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     /// The Media Foundation transform that opened, by vendor.
     fn implementation(&self) -> vnilink::EncoderImplementation {
         #[cfg(windows)]

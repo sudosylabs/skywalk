@@ -50,6 +50,10 @@ impl Fake {
 }
 
 impl VideoEncoder for Fake {
+    fn prepare_rate_increase(&self) -> bool {
+        self.retunes.is_none()
+    }
+
     fn encode(&mut self, frame: &RawFrame, params: &EncodeParams) -> Result<EncodedSample, Error> {
         if frame.width() != self.width || frame.height() != self.height {
             return Err(Error::InvalidFrame(
@@ -466,6 +470,71 @@ fn a_frame_too_large_is_dropped_and_the_encoder_aims_lower() {
         .set_quality(Quality::new(600, 30, 64, 64).unwrap())
         .unwrap();
     assert_eq!(retunes.lock().unwrap().last(), Some(&600_000));
+}
+
+#[test]
+fn an_increase_keeps_serving_until_the_new_encoder_can_start_with_a_keyframe() {
+    let opens = Arc::new(Mutex::new(0));
+    let initial = Quality::new(500, 30, 32, 32).unwrap();
+    let higher = Quality::new(900, 30, 32, 32).unwrap();
+    let mut session = session((32, 32), initial, &opens);
+    let mut sink = MemorySink::default();
+    session.publish(&solid(32, 32, 0), &mut sink, 7).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let count = opens.clone();
+    let active = session
+        .follow_quality(higher, move |w, h, rate, bps| {
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert_eq!((w, h, rate, bps), (32, 32, 30, 900_000));
+            Fake::open(&count, w, h, rate, bps)
+        })
+        .unwrap();
+    assert_eq!(active, initial);
+    let no_open = |_, _, _, _| panic!("only one open per increase");
+    assert_eq!(session.follow_quality(higher, no_open).unwrap(), initial);
+    session
+        .publish(&solid(32, 32, 100_000), &mut sink, 7)
+        .unwrap();
+    assert!(!sink.frames[1].keyframe);
+    release.send(()).unwrap();
+    wait_until("the encoder to be ready", || {
+        session.follow_quality(higher, no_open).unwrap() == higher
+    });
+    assert_eq!(session.reopens(), 1);
+    assert_eq!(*opens.lock().unwrap(), 2);
+    session
+        .publish(&solid(32, 32, 200_000), &mut sink, 7)
+        .unwrap();
+    assert!(sink.frames[2].keyframe);
+}
+
+#[test]
+fn a_new_limit_supersedes_an_unfinished_rate_increase() {
+    let opens = Arc::new(Mutex::new(0));
+    let initial = Quality::new(500, 30, 32, 32).unwrap();
+    let higher = Quality::new(900, 30, 32, 32).unwrap();
+    let lower = Quality::new(250, 30, 16, 16).unwrap();
+    let mut session = session((32, 32), initial, &opens);
+    let (release, wait) = std::sync::mpsc::channel();
+    let count = opens.clone();
+    session
+        .follow_quality(higher, move |w, h, rate, bps| {
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            Fake::open(&count, w, h, rate, bps)
+        })
+        .unwrap();
+    let no_open = |_, _, _, _| panic!("a reduction takes effect synchronously");
+    assert_eq!(session.follow_quality(lower, no_open).unwrap(), lower);
+    assert_eq!(session.encoded_size(), (16, 16));
+    release.send(()).unwrap();
+    drop(session);
+    assert_eq!(
+        *opens.lock().unwrap(),
+        3,
+        "shutdown joined the obsolete open"
+    );
 }
 
 #[test]
