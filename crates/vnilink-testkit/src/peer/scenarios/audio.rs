@@ -24,10 +24,11 @@ use vnilink::{audio::AudioKind, Grants, ServiceKind};
 #[derive(Default)]
 pub(super) struct AudioHost {
     audio: Option<Arc<StandInAudio>>,
+    motion: Option<super::desktop::DesktopHost>,
 }
 
 impl Scenario for AudioHost {
-    fn start(&mut self, host: &Engine, _params: &Value) -> Result<Value, String> {
+    fn start(&mut self, host: &Engine, params: &Value) -> Result<Value, String> {
         released(host, Duration::from_secs(10))?;
         let audio = Arc::new(StandInAudio::default());
         host.core
@@ -42,6 +43,13 @@ impl Scenario for AudioHost {
                 ..NOTHING
             })
             .map_err(|e| e.to_string())?;
+        if params["motion"] == true {
+            let desktop = self.motion.insert(Default::default());
+            desktop.start(
+                host,
+                &json!({"script":"ticking","every_ms":33,"share_percent":80}),
+            )?;
+        }
         self.audio = Some(audio);
         Ok(json!({}))
     }
@@ -75,6 +83,9 @@ impl Scenario for AudioHost {
     }
 
     fn stop(&mut self, host: &Engine) {
+        if let Some(mut desktop) = self.motion.take() {
+            desktop.stop(host);
+        }
         self.audio = None;
         for result in [
             host.core.set_desktop_sharing(NOTHING),

@@ -20,12 +20,15 @@ const PACKETS: u64 = 250;
 const PACE: Duration = Duration::from_millis(20);
 
 fn main() {
-    let mut report = Report::new("audio");
+    let motion = std::env::var("VNILINK_BENCH_MOTION").as_deref() == Ok("1");
     if let Some(mut remote) = vnilink_testkit::peer::Remote::from_env() {
-        peer(&mut remote, &mut report);
+        let mut report = Report::new(if motion { "audio-motion" } else { "audio" });
+        peer(&mut remote, &mut report, motion);
         report.finish();
         return;
     }
+    assert!(!motion, "motion needs a synthetic peer");
+    let mut report = Report::new("audio");
     let host =
         AudioHost::start(&[ServiceKind::SystemAudio]).expect("a host sharing its system sound");
     let system = host.open(AudioKind::System).unwrap();
@@ -74,10 +77,13 @@ fn main() {
     }
 }
 
-fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report) {
+fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion: bool) {
     use vnilink_testkit::peer::clock;
     let before = remote.host.clock_offset(12).unwrap();
-    remote.host.start("audio", serde_json::Value::Null).unwrap();
+    remote
+        .host
+        .start("audio", serde_json::json!({"motion":motion}))
+        .unwrap();
     let connection = remote
         .suite
         .connect_services_to(remote.host.endpoint())
@@ -97,21 +103,39 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report) {
             vnilink_testkit::audio::config(AudioKind::System),
         )
         .unwrap();
-    let monitor = remote.monitor(connection.id, "system audio");
-    let (sent, mut arrivals) = std::thread::scope(|scope| {
+    // Keep both services on one connection and verify video really flowed.
+    let desktop = motion.then(|| remote.suite.open_desktop(&connection).unwrap());
+    let video = desktop
+        .as_ref()
+        .map(|desktop| desktop.subscribe_video().unwrap());
+    let monitor = remote.monitor(
+        connection.id,
+        if motion {
+            "system audio with scripted desktop"
+        } else {
+            "system audio"
+        },
+    );
+    let (sent, (mut arrivals, pictures)) = std::thread::scope(|scope| {
         let receiving = scope.spawn(|| {
             let end = Instant::now() + Duration::from_secs(7);
             let mut arrivals = std::collections::BTreeMap::new();
+            let mut pictures = Vec::new();
             while arrivals.len() < PACKETS as usize
                 && Instant::now() < end
                 && !system.is_cancelled()
             {
                 system.wait(PACE);
+                if let Some(video) = &video {
+                    while let Some(frame) = video.recv_timeout(Duration::ZERO) {
+                        pictures.push((clock::now_us(), frame.timing.queued_us));
+                    }
+                }
                 while let Some((at, packet)) = system.try_recv_timed() {
                     arrivals.entry(packet.sequence).or_insert(clock::us_at(at));
                 }
             }
-            arrivals
+            (arrivals, pictures)
         });
         let stamps = remote
             .host
@@ -121,6 +145,18 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report) {
         (sent, receiving.join().unwrap())
     });
     remote.measured(monitor);
+    drop(video);
+    if let Some(desktop) = desktop {
+        desktop.close();
+        assert!(pictures.len() > 1, "no concurrent motion recorded");
+        report.observe(serde_json::json!({"scripted_video_read_us_and_queue_us":pictures}));
+        report.record(
+            "concurrent desktop pictures",
+            pictures.len() as f64,
+            "pictures",
+            Better::Higher,
+        );
+    }
     system.close();
     remote.suite.core.disconnect_session(connection.id).unwrap();
     remote.host.stop().unwrap();

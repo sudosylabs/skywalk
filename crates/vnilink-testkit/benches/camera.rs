@@ -73,7 +73,13 @@ fn stream(host: &CameraHost, bytes: usize) -> (Vec<Duration>, usize) {
 /// Opens the agent's camera, which sends `PICTURES` of `bytes` each at 30
 /// a second stamped with its clock; their latencies on this computer's
 /// clock and how many arrived.
-fn stream_from(remote: &mut Remote, offset: &ClockOffset, bytes: usize) -> (Vec<f64>, usize) {
+fn stream_from(
+    remote: &mut Remote,
+    offset: &ClockOffset,
+    bytes: usize,
+    report: &mut Report,
+    name: &str,
+) -> (Vec<f64>, usize) {
     remote
         .host
         .start(
@@ -86,6 +92,7 @@ fn stream_from(remote: &mut Remote, offset: &ClockOffset, bytes: usize) -> (Vec<
         .suite
         .connect_services_to(&endpoint)
         .expect("a services connection to the agent");
+    let opening = Instant::now();
     let owner = remote
         .suite
         .core
@@ -103,24 +110,27 @@ fn stream_from(remote: &mut Remote, offset: &ClockOffset, bytes: usize) -> (Vec<
         let (camera, done, offset) = (Arc::clone(&camera), Arc::clone(&done), *offset);
         std::thread::spawn(move || {
             let mut latency = Vec::new();
+            let mut read_ms = Vec::new();
             while !done.load(Ordering::Acquire) {
                 if let Some(frame) = camera.recv_timeout(Duration::from_millis(20)) {
                     // The stamp is the agent's clock when it sent the picture.
                     // Signed: within the clock's error a time may come out
                     // below zero, and is kept as it came out.
-                    let arrived = clock::now_us() as f64;
+                    let at = Instant::now();
+                    let arrived = clock::us_at(at) as f64;
+                    read_ms.push(at.duration_since(opening).as_secs_f64() * 1e3);
                     let sent = offset.suite_us(frame.timestamp_us) as f64;
                     latency.push((arrived - sent) / 1e3);
                 }
             }
-            latency
+            (latency, read_ms)
         })
     };
     let sent = remote.host.wait("sent", SEND_WAIT);
     // The last pictures are on their way.
     std::thread::sleep(Duration::from_millis(500));
     done.store(true, Ordering::Release);
-    let latency = receiving.join().expect("the receiving thread");
+    let (latency, read_ms) = receiving.join().expect("the receiving thread");
     remote.measured(monitor);
     camera.close();
     remote
@@ -139,6 +149,27 @@ fn stream_from(remote: &mut Remote, offset: &ClockOffset, bytes: usize) -> (Vec<
         sent["sent"], PICTURES,
         "the agent sent every picture: {sent}"
     );
+    if let Some(first) = read_ms.first() {
+        report.record(
+            &format!("{name} attach to first read"),
+            *first,
+            "ms",
+            Better::Lower,
+        );
+        if let Some(gap) = read_ms
+            .windows(2)
+            .map(|p| p[1] - p[0])
+            .max_by(f64::total_cmp)
+        {
+            report.record(
+                &format!("{name} longest read gap"),
+                gap,
+                "ms",
+                Better::Lower,
+            );
+        }
+        report.observe(json!({"picture_bytes":bytes,"read_since_attach_ms":read_ms}));
+    }
     let arrived = latency.len();
     (latency, arrived)
 }
@@ -164,7 +195,7 @@ fn main() {
         let (mut latency, arrived) = match (remote.as_mut(), host.as_ref()) {
             (Some(remote), _) => {
                 let offset = remote.host.clock_offset(PINGS).expect("the agent's clock");
-                let streamed = stream_from(remote, &offset, bytes);
+                let streamed = stream_from(remote, &offset, bytes, &mut report, name);
                 // Estimated again after the run: the clocks drift apart meanwhile.
                 let after = remote.host.clock_offset(PINGS).expect("the agent's clock");
                 let bound = offset.bound_us(&after);
