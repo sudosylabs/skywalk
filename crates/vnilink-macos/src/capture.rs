@@ -242,7 +242,7 @@ impl SCStreamOutputTrait for Handler {
         // the pixels and when the display showed them.
         let captured_at = sample
             .display_time()
-            .and_then(crate::clock::host_time_instant);
+            .and_then(crate::clock::display_time_instant);
         // The picture stays in its IOSurface: VideoToolbox encodes it there,
         // and whatever else reads it copies it out once.
         match crate::pixels::MacPicture::new(pixel_buffer) {

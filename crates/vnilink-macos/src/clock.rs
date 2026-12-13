@@ -20,6 +20,31 @@ pub fn host_time_instant(host_time: u64) -> Option<Instant> {
     now.checked_sub(age)
 }
 
+/// ScreenCaptureKit can deliver a surface before its display time. Keep
+/// that time for frame spacing and measurement. The stream still bounds
+/// capture age separately when attributing elapsed work to the host.
+pub(crate) fn display_time_instant(stamp: u64) -> Option<Instant> {
+    let ticks = host_time_now();
+    display_time(stamp, ticks, Instant::now(), timebase())
+}
+
+pub(crate) fn display_time(
+    stamp: u64,
+    ticks: u64,
+    now: Instant,
+    scale: (u32, u32),
+) -> Option<Instant> {
+    if stamp <= ticks {
+        return now.checked_sub(ticks_to_duration(ticks - stamp, scale));
+    }
+    // Allow one refresh at 30 Hz, without accepting unrelated clock domains.
+    let lead = ticks_to_duration(stamp - ticks, scale);
+    if lead > Duration::from_secs(1) / 30 {
+        return None;
+    }
+    now.checked_add(lead)
+}
+
 /// The current host time, for tests and measurement tools that compare
 /// against ScreenCaptureKit's stamps.
 pub fn host_time_now() -> u64 {

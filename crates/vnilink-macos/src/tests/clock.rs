@@ -35,3 +35,13 @@ fn a_host_time_maps_to_the_instant_it_names_and_the_future_is_refused() {
     assert!(earlier < before);
     assert!(host_time_instant(host_time_now() + 24_000_000).is_none());
 }
+
+#[test]
+fn a_surface_delivered_before_scanout_keeps_its_display_time() {
+    let now = Instant::now();
+    let convert = |stamp| crate::clock::display_time(stamp, 24_000_000, now, (125, 3));
+    assert_eq!(convert(23_760_000), Some(now - Duration::from_millis(10)));
+    assert_eq!(convert(24_240_000), Some(now + Duration::from_millis(10)));
+    assert_eq!(convert(25_200_000), None);
+    assert_eq!(convert(u64::MAX), None);
+}
