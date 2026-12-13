@@ -143,6 +143,11 @@ pub(crate) fn open(token: &str, now: SystemTime) -> Result<(Invitation, [u8; 16]
     }
     let bytes = decode_hex(&token[PREFIX.len()..])?;
     let (invitation, nonce, signature) = parse(&bytes)?;
+    let key = PublicKey::from_bytes(&invitation.endpoint_id)
+        .map_err(|_| Error::InvalidInvitation("endpoint id is not a valid key"))?;
+    let signed = signing_bytes(&invitation, nonce);
+    key.verify(&signed, &signature)
+        .map_err(|_| Error::InvalidInvitation("signature does not match"))?;
     let now_ms = unix_ms(now)?;
     let skew = CLOCK_SKEW.as_millis() as u64;
     if now_ms >= invitation.expires_at_ms.saturating_add(skew) {
@@ -150,13 +155,8 @@ pub(crate) fn open(token: &str, now: SystemTime) -> Result<(Invitation, [u8; 16]
     }
     let furthest = now_ms.saturating_add((MAX_TTL + CLOCK_SKEW).as_millis() as u64);
     if invitation.expires_at_ms > furthest {
-        return Err(Error::InvalidInvitation("lifetime is longer than allowed"));
+        return Err(Error::InvitationTooFarAhead);
     }
-    let key = PublicKey::from_bytes(&invitation.endpoint_id)
-        .map_err(|_| Error::InvalidInvitation("endpoint id is not a valid key"))?;
-    let signed = signing_bytes(&invitation, nonce);
-    key.verify(&signed, &signature)
-        .map_err(|_| Error::InvalidInvitation("signature does not match"))?;
     Ok((invitation, nonce))
 }
 
@@ -462,7 +462,7 @@ mod tests {
         );
         assert!(matches!(
             open(&token, issued_at() - CLOCK_SKEW - ms(1)),
-            Err(Error::InvalidInvitation("lifetime is longer than allowed"))
+            Err(Error::InvitationTooFarAhead)
         ));
     }
 

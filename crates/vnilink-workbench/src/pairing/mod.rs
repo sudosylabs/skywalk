@@ -117,6 +117,7 @@ pub enum Problem {
     FileTooLarge,
     NotAnInvitation,
     FileExpired,
+    ClockMismatch,
     OwnInvitation,
     AlreadyUsed,
     /// The engine refused for a reason the person cannot act on.
@@ -133,6 +134,7 @@ impl Problem {
             Self::TurnedAway => words.pair_error_turned_away(),
             Self::NotSaved => words.pair_error_not_saved(),
             Self::FileTooLarge | Self::NotAnInvitation => words.pair_error_invalid_file(),
+            Self::ClockMismatch => words.pair_error_clock_mismatch(),
             Self::FileExpired => words.pair_error_file_expired(),
             Self::OwnInvitation => words.pair_error_own_invitation(),
             Self::AlreadyUsed => words.pair_error_already_used(),
@@ -603,6 +605,7 @@ impl Pairing {
                 self.step = Step::Confirming { with, check };
             }
             Err(Error::PairingCheckMismatch) => self.problem = Some(Problem::WrongDigits),
+            Err(Error::InvitationTooFarAhead) => self.problem = Some(Problem::ClockMismatch),
             Err(Error::InvitationExpired) => self.problem = Some(Problem::FileExpired),
             Err(Error::InvitationReplayed) => self.problem = Some(Problem::AlreadyUsed),
             Err(error) => {
@@ -808,6 +811,7 @@ fn read_invitation(core: &VnilinkCore, path: &Path) -> Result<PairingPreview, Pr
     let bytes = std::fs::read(path).map_err(|_| Problem::NotAnInvitation)?;
     core.preview_invitation(&bytes).map_err(|error| match error {
         Error::InvitationExpired => Problem::FileExpired,
+        Error::InvitationTooFarAhead => Problem::ClockMismatch,
         Error::InvitationReplayed => Problem::AlreadyUsed,
         Error::OwnInvitation => Problem::OwnInvitation,
         Error::InvalidPairingFile | Error::InvalidInvitation(_) => Problem::NotAnInvitation,

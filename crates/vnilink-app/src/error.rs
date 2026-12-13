@@ -26,6 +26,8 @@ pub enum FfiError {
     InvalidInvitation { message: String },
     #[error("invitation has expired")]
     InvitationExpired,
+    #[error("invitation expiry is too far ahead. Check the date and time on both computers")]
+    InvitationTooFarAhead,
     #[error("invitation was already used")]
     InvitationReplayed,
     #[error("invitation is this installation's own")]
@@ -122,6 +124,7 @@ pub(crate) fn map_error(error: Error) -> FfiError {
         Error::InvalidInvitation(message) => FfiError::InvalidInvitation {
             message: message.to_string(),
         },
+        Error::InvitationTooFarAhead => FfiError::InvitationTooFarAhead,
         Error::InvitationExpired => FfiError::InvitationExpired,
         Error::InvitationReplayed => FfiError::InvitationReplayed,
         Error::OwnInvitation => FfiError::OwnInvitation,

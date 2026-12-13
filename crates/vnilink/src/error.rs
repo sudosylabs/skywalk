@@ -22,6 +22,8 @@ pub enum Error {
     InvalidInvitation(&'static str),
     #[error("invitation has expired")]
     InvitationExpired,
+    #[error("invitation expiry is too far ahead. Check the date and time on both computers")]
+    InvitationTooFarAhead,
     #[error("invitation was already used")]
     InvitationReplayed,
     #[error("invitation is this installation's own")]
@@ -140,6 +142,7 @@ impl Error {
             Self::InvalidRelay(_) | Self::InvalidRelayUrl { .. } => "invalid relay",
             Self::InvalidSetting(_) => "invalid setting",
             Self::InvalidInvitation(_) => "invalid invitation",
+            Self::InvitationTooFarAhead => "invitation expiry too far ahead",
             Self::InvitationExpired => "invitation expired",
             Self::InvitationReplayed => "invitation replayed",
             Self::OwnInvitation => "own invitation",
