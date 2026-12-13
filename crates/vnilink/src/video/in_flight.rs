@@ -28,6 +28,9 @@ pub(crate) struct InFlight {
     sent: VecDeque<(u32, Instant)>,
     /// The fastest acknowledgement seen: the link's round trip at best.
     fastest: Option<Duration>,
+    /// Current smoothed transport RTT for camera streams. The age gate
+    /// stays independent, so a growing queue cannot extend its deadline.
+    camera_rtt: Option<Duration>,
 }
 
 impl InFlight {
@@ -41,10 +44,26 @@ impl InFlight {
         })
     }
 
+    /// A large picture's acknowledgement includes its transmission time.
+    /// Count a round trip at the selected path's current rate. Its idle
+    /// minimum can starve the link under load. Preserve outstanding sequence
+    /// numbers across path migration, but forget the old route's timings.
+    pub(crate) fn camera_path(&mut self, rtt: Duration, changed: bool) {
+        if changed {
+            self.fastest = None;
+        }
+        self.camera_rtt = (!rtt.is_zero()).then_some(rtt);
+    }
+
     /// Allow a camera one round trip of pictures plus two for jitter. On a
     /// short path a sender catching up cannot flush the whole queue into QUIC.
     pub(crate) fn camera_ready(&self, now: Instant, fps: u16) -> bool {
-        let flight = self.fastest.unwrap_or_default().as_nanos() * u128::from(fps);
+        let baseline = self.fastest.unwrap_or_default();
+        let trip = self
+            .camera_rtt
+            .unwrap_or(baseline)
+            .min(baseline + PICTURE_LAG);
+        let flight = trip.as_nanos() * u128::from(fps);
         let limit = flight.div_ceil(1_000_000_000) + 2;
         (self.sent.len() as u128) < limit && self.may_send(now)
     }
@@ -176,6 +195,43 @@ mod tests {
             !flight.camera_ready(now + ms(82), 30),
             "stop after five pictures"
         );
+    }
+
+    #[test]
+    fn a_slow_first_picture_does_not_inflate_a_short_camera_path() {
+        let start = Instant::now();
+        let mut flight = InFlight::default();
+        flight.camera_path(ms(10), true);
+        flight.sent(0, start);
+        let now = start + ms(120);
+        flight.acknowledged(0, now);
+        for sequence in 1..=3 {
+            assert!(flight.camera_ready(now, 30));
+            flight.sent(sequence, now);
+        }
+        assert!(
+            !flight.camera_ready(now, 30),
+            "a slow first picture alone does not enlarge the window"
+        );
+        flight.camera_path(ms(70), false);
+        assert!(
+            flight.camera_ready(now, 30),
+            "the loaded route needs more in flight"
+        );
+        flight.sent(4, now);
+        flight.sent(5, now);
+        assert!(!flight.camera_ready(now, 30), "only two pictures of slack");
+        assert!(
+            !flight.camera_ready(now + ms(221), 1_000),
+            "a load spike cannot extend the age deadline"
+        );
+        flight.acknowledged(2, now + ms(10));
+        flight.camera_path(ms(10), true);
+        assert!(
+            !flight.camera_ready(now + ms(11), 30),
+            "shrink on the new route"
+        );
+        assert_eq!(flight.len(), 3, "migration preserves outstanding pictures");
     }
 
     #[test]

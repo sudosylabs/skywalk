@@ -1276,8 +1276,20 @@ pub(super) async fn serve(
         .await;
     }
     if kind == 4 {
-        return super::camera_stream::serve(shared, id, send, recv, parent_stop, service_stop)
-            .await;
+        let link = live_session(&lock(&shared.state), true, connection_id)?
+            .link
+            .clone()
+            .ok_or(Error::NoSession)?;
+        return super::camera_stream::serve(
+            shared,
+            id,
+            link,
+            send,
+            recv,
+            parent_stop,
+            service_stop,
+        )
+        .await;
     }
     if kind == 3 {
         return super::terminal_stream::serve(shared, id, send, recv, parent_stop, service_stop)

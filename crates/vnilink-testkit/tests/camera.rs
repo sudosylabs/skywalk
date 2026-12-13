@@ -55,7 +55,7 @@ fn pictures_start_at_a_keyframe_and_arrive_whole() -> TestResult {
         camera.recv_timeout(Duration::from_millis(100)).is_none(),
         "a delta before the keyframe was shown"
     );
-    let large = keyframe(2, vec![7; 512 * 1024]);
+    let large = keyframe(2, vec![7; 1024 * 1024]);
     source.publish(large.clone())?;
     assert_eq!(
         camera.recv_timeout(Duration::from_secs(5)),

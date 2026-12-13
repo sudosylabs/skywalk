@@ -553,9 +553,11 @@ async fn read_video(recv: &mut RecvStream) -> Result<Vec<u8>, Error> {
     })
     .await
 }
+
 pub(super) async fn serve(
     shared: Arc<Shared>,
     id: u64,
+    link: iroh::endpoint::Connection,
     mut send: SendStream,
     mut recv: RecvStream,
     mut parent: tokio::sync::watch::Receiver<bool>,
@@ -578,6 +580,7 @@ pub(super) async fn serve(
             "camera stream ended"
         );
     });
+    let mut writing_picture = false;
     let run = async {
         if *startup_parent.borrow() || *startup_stop.borrow() {
             return Err(Error::NoSession);
@@ -743,6 +746,7 @@ pub(super) async fn serve(
             }
         };
         let sending = async {
+            let mut path = None;
             let mut timer = tokio::time::interval(Duration::from_millis(25));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut recording = None;
@@ -788,16 +792,23 @@ pub(super) async fn serve(
                 // Camera pictures go in order on one stream: each is the next,
                 // its number wrapping. A picture waits while the link holds
                 // older ones; the queue drops what grows old meanwhile.
+                if let Some(selected) = link.paths().iter().find(|p| p.is_selected()) {
+                    let id = selected.id();
+                    let changed = path.replace(id) != Some(id);
+                    lock(&in_flight).camera_path(selected.stats().rtt, changed);
+                }
                 while lock(&in_flight).camera_ready(Instant::now(), backend.config.fps) {
                     let Some(frame) = backend.source.frames.pop() else {
                         break;
                     };
                     let number = sent as u32;
                     let mut chunks = crate::video::camera_chunks(frame, number);
+                    writing_picture = true;
                     send.write_all_chunks(&mut chunks)
                         .await
                         .map_err(Error::network_debug)
                         .inspect_err(|_| ending.why(HostedEnd::ViewerClosed))?;
+                    writing_picture = false;
                     lock(&in_flight).sent(number, Instant::now());
                     sent += 1;
                 }
@@ -834,6 +845,15 @@ pub(super) async fn serve(
     let withdrawn =
         *stop.borrow() && HostedEnd::service_closed(&shared, id) == HostedEnd::ServiceClosed;
     ending.close(result.as_ref().err().map(Error::name));
+    if writing_picture {
+        // A terminal message here would be parsed as the rest of the picture.
+        crate::ignored!(
+            crate::trace::CAMERA,
+            "the viewer may have closed first",
+            send.reset(0u32.into())
+        );
+        return result;
+    }
     if withdrawn {
         // Tell the viewer why the picture stopped; it may already be gone.
         crate::ignored!(

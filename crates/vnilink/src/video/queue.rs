@@ -120,6 +120,20 @@ impl VideoQueue {
             self.dropped = self.dropped.saturating_add(1);
             return VideoPush::StillNeedsKeyframe;
         }
+        // A camera may have crossed a periodic refresh during a short stall.
+        // Once the queue fills or lags, discard just the obsolete prefix.
+        // The newer keyframe and everything after it still decode together.
+        if self.camera
+            && (self.frames.len() >= VIDEO_QUEUE
+                || self.frames.front().is_some_and(|(_, at)| {
+                    now.saturating_duration_since(*at) > super::in_flight::PICTURE_LAG
+                }))
+        {
+            if let Some(prefix) = self.frames.iter().rposition(|(frame, _)| frame.keyframe) {
+                self.frames.drain(..prefix);
+                self.dropped = self.dropped.saturating_add(prefix as u64);
+            }
+        }
         let stale = self.max_age.is_some_and(|max_age| {
             self.frames
                 .front()
@@ -674,6 +688,37 @@ mod tests {
         queue.lost();
         queue.push(frame(true, 6), start);
         assert_eq!(queue.pop().unwrap().timestamp_us, 6, "recover immediately");
+    }
+
+    #[test]
+    fn a_camera_keeps_the_decodable_tail_when_a_refresh_is_already_queued() {
+        let start = Instant::now();
+        for (depth, elapsed) in [(VIDEO_QUEUE, 50), (4, 101)] {
+            let mut queue = VideoQueue::new().camera();
+            for index in 0..depth {
+                let keyframe = index == 0 || index == 2;
+                let at = start + Duration::from_millis(index as u64 * 5);
+                assert_eq!(
+                    queue.push(frame(keyframe, index as u64), at),
+                    VideoPush::Queued
+                );
+            }
+            assert_eq!(
+                queue.push(
+                    frame(false, depth as u64),
+                    start + Duration::from_millis(elapsed)
+                ),
+                VideoPush::Queued,
+                "no replacement keyframe needed"
+            );
+            assert_eq!(queue.telemetry(start).dropped, 2);
+            for index in 2..=depth {
+                let picture = queue.pop().unwrap();
+                assert_eq!(picture.timestamp_us, index as u64);
+                assert_eq!(picture.keyframe, index == 2);
+            }
+            assert!(queue.pop().is_none());
+        }
     }
 
     #[test]
