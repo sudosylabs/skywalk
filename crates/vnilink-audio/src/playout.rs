@@ -57,6 +57,8 @@ pub(crate) struct Frame {
 pub(crate) struct Playout {
     frames: rtrb::Consumer<Frame>,
     priming: bool,
+    /// Occupancy and time at the last increase while waiting for the target.
+    filling: Option<(usize, Instant)>,
 }
 
 #[derive(Default)]
@@ -71,6 +73,7 @@ impl Playout {
         Self {
             frames,
             priming: true,
+            filling: None,
         }
     }
 
@@ -83,6 +86,9 @@ impl Playout {
         mut write: impl FnMut(usize, [f32; 2]),
     ) -> Rendered {
         let mut result = Rendered::default();
+        if count == 0 {
+            return result;
+        }
         // Bound callback work even when a producer is running concurrently.
         let available = self.frames.slots();
         let mut written = 0;
@@ -92,14 +98,29 @@ impl Playout {
             if boundary.is_none_or(|since| frame.received < since) || age >= MAX_AGE {
                 let _ = self.frames.pop();
                 self.priming = true;
+                self.filling = None;
                 result.expired += 1;
                 continue;
             }
-            // One short notification may never fill the target.
-            if self.priming && self.frames.slots() < target && age < crate::MIN_TARGET {
-                break;
+            // A short alert can end before the target fills. Give it a
+            // deadline after the last increase, without truncating a raised
+            // jitter target while the ring is still filling.
+            if self.priming {
+                let queued = self.frames.slots();
+                let (previous, changed) = self.filling.get_or_insert((queued, frame.received));
+                if queued != *previous {
+                    *previous = queued;
+                    *changed = now;
+                }
+                if queued < target
+                    && now.saturating_duration_since(*changed) < crate::MIN_TARGET
+                    && age < crate::MAX_TARGET
+                {
+                    break;
+                }
+                self.filling = None;
+                self.priming = false;
             }
-            self.priming = false;
             result.age.get_or_insert(age);
             write(written, frame.channels);
             let _ = self.frames.pop();
@@ -151,6 +172,23 @@ mod tests {
         let result = out.render(now, Some(start), 1, 1, |_, _| {});
         assert_eq!(result.expired, 1);
         assert_eq!(result.age, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_raised_target_survives_the_short_alert_deadline_while_filling() {
+        let (mut tx, rx) = rtrb::RingBuffer::new(8);
+        let mut out = Playout::new(rx);
+        let start = Instant::now();
+        for index in 0..5 {
+            let now = start + Duration::from_millis(index * 20);
+            tx.push(Frame {
+                received: now,
+                channels: [0.2; 2],
+            })
+            .unwrap();
+            let rendered = out.render(now, Some(start), 5, 1, |_, _| {});
+            assert_eq!(rendered.age.is_some(), index == 4);
+        }
     }
 
     #[test]
