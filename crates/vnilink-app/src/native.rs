@@ -83,6 +83,23 @@ impl VnilinkCore {
         // The window draws the other computer's pointer itself, so a host
         // that can report it leaves it out of the picture.
         self.inner.set_cursor_receiver(true).map_err(map_error)?;
+        // The native probes still decide which live codecs work. Do not
+        // infer hardware decoding from a codec's encoder probe.
+        let stills = vnilink_media::supports_stills();
+        self.inner
+            .set_window_decoders(
+                vnilink::VideoCodec::ALL
+                    .iter()
+                    .copied()
+                    .map(|codec| vnilink::WindowDecoder {
+                        codec,
+                        hardware: false,
+                        bt601: false,
+                        chroma444: stills && codec == vnilink::VideoCodec::Av1,
+                    })
+                    .collect(),
+            )
+            .map_err(map_error)?;
         #[cfg(target_os = "macos")]
         {
             self.prepare_mac_video()

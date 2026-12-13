@@ -40,7 +40,7 @@ pub use pixels::{NativePicture, Pixels};
 mod pump;
 mod rate;
 mod still;
-pub use still::{StillEncoder, STILL_AFTER};
+pub use still::{supports_stills, StillEncoder, STILL_AFTER};
 mod recording;
 mod recording_format;
 mod recording_segments;

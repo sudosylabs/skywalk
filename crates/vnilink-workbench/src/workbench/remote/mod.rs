@@ -373,6 +373,7 @@ impl RemoteTab {
         self.pending = Pending::default();
         self.painted.set(false);
         window.refresh();
+        desktop.viewer.uploaded(&frame);
         let (id, revision) = frame.display();
         self.session
             .update(cx, |session, cx| session.show_arriving(id, cx));

@@ -297,14 +297,23 @@ fn drain(encoder: &mut aom::Encoder, picture: &mut Vec<u8>) -> Result<(), Error>
 
 /// One AV1 4:4:4 picture back to BGRA in the stream's colour, as a viewer
 /// shows it.
-fn decode_i444(picture: &[u8]) -> Result<RawFrame, Error> {
-    let rejected = |_| Error::EncodeRejected("libaom could not decode its still picture");
+pub(crate) fn decode_i444(picture: &[u8]) -> Result<RawFrame, Error> {
+    let rejected = |_| Error::DecodeRejected("invalid AV1 still picture");
     let mut decoder = aom::Decoder::new(aom::DecoderConfig::new()).map_err(rejected)?;
     decoder.decode(picture).map_err(rejected)?;
     let decoded = decoder
         .next_frame()
-        .ok_or(Error::EncodeRejected("libaom decoded no still picture"))?;
+        .ok_or(Error::DecodeRejected("libaom decoded no still picture"))?;
     let (width, height) = (decoded.width(), decoded.height());
+    if decoded.is_high_depth()
+        || decoded.format().map_err(rejected)? != aom::ImageFormat::I444
+        || decoded.full_range()
+        || decoded.matrix_coefficients() != u32::from(STILL_SIGNAL.matrix)
+        || !(1..=4096).contains(&width)
+        || !(1..=4096).contains(&height)
+    {
+        return Err(Error::DecodeRejected("unsupported still format"));
+    }
     let planes = (
         decoded.y_plane().map_err(rejected)?,
         decoded.u_plane().map_err(rejected)?,
@@ -315,6 +324,20 @@ fn decode_i444(picture: &[u8]) -> Result<RawFrame, Error> {
         decoded.u_stride().map_err(rejected)?,
         decoded.v_stride().map_err(rejected)?,
     );
+    for (plane, stride) in [
+        (planes.0, strides.0),
+        (planes.1, strides.1),
+        (planes.2, strides.2),
+    ] {
+        if stride < width
+            || stride
+                .checked_mul(height - 1)
+                .and_then(|offset| offset.checked_add(width))
+                .is_none_or(|required| required > plane.len())
+        {
+            return Err(Error::DecodeRejected("short still plane"));
+        }
+    }
     let to_rgb = ToRgb::of(STILL_SIGNAL);
     let clamp = |value: i32| (value >> 8).clamp(0, 255) as u8;
     let mut bgra = Vec::with_capacity(width * height * 4);
@@ -330,6 +353,9 @@ fn decode_i444(picture: &[u8]) -> Result<RawFrame, Error> {
                 255,
             ]);
         }
+    }
+    if decoder.next_frame().is_some() {
+        return Err(Error::DecodeRejected("multiple still pictures"));
     }
     RawFrame::bgra(width as u16, height as u16, 0, bgra)
 }
@@ -393,4 +419,18 @@ fn bgra_to_i444(frame: &RawFrame) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         }
     }
     (y, u, v)
+}
+
+/// A synthetic AV1 High round trip before the window offers chroma refinement.
+pub fn supports_stills() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        probe_picture()
+            .and_then(|bytes| decode_i444(&bytes))
+            .is_ok_and(|picture| picture.width() == 64 && picture.height() == 64)
+    })
+}
+
+pub(crate) fn probe_picture() -> Result<Vec<u8>, Error> {
+    StillEncoder::new().encode_at(64, 64, &[100; 4096], &[80; 4096], &[160; 4096], 28)
 }

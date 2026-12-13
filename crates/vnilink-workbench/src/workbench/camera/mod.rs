@@ -305,6 +305,7 @@ impl CameraTab {
             self.pending = Default::default();
             self.painted.set(false);
             self.picture_size = Some(size);
+            frame.record_upload();
             self.shown = Some(frame);
             window.refresh();
         }

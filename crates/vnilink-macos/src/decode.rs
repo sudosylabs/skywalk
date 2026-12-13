@@ -52,6 +52,13 @@ impl Default for MacDecoder {
 }
 
 impl VideoDecoder for MacDecoder {
+    fn hardware(&self, _codec: vnilink::VideoCodec) -> Option<bool> {
+        self.software
+            .as_ref()
+            .filter(|(codec, _)| *codec == _codec)
+            .map(|_| false)
+    }
+
     fn decode(&mut self, frame: &EncodedFrame) -> Result<RawFrame, Error> {
         if frame.codec == vnilink::VideoCodec::H265
             && self

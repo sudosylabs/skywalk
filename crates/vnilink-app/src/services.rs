@@ -1073,6 +1073,7 @@ impl From<vnilink::Condition> for FfiCondition {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfiDesktopMediaStatus {
+    pub decoder_hardware: Option<bool>,
     pub reason: FfiAdaptationReason,
     pub received_kbps: u32,
     pub received_fps: u16,
@@ -1101,6 +1102,7 @@ impl From<vnilink::DesktopMediaStatus> for FfiDesktopMediaStatus {
                 Reason::Recovering => FfiAdaptationReason::Recovering,
                 Reason::Idle => FfiAdaptationReason::Idle,
             },
+            decoder_hardware: status.decoder_hardware,
             received_kbps: status.received_kbps,
             received_fps: status.received_fps,
             receiver_queue_ms: status.receiver_queue_ms,

@@ -159,6 +159,10 @@ impl Drop for LinuxDecoder {
 }
 
 impl VideoDecoder for LinuxDecoder {
+    fn hardware(&self, _codec: vnilink::VideoCodec) -> Option<bool> {
+        Some(_codec == vnilink::VideoCodec::H264)
+    }
+
     fn decode(&mut self, frame: &EncodedFrame) -> Result<RawFrame, Error> {
         if let Some(result) = self.software.decode(frame) {
             return result;

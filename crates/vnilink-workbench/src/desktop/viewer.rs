@@ -33,6 +33,9 @@ pub struct CursorImage {
 pub struct Viewer(DesktopViewer);
 
 impl Viewer {
+    pub fn uploaded(&self, frame: &Frame) {
+        self.0.uploaded(&frame.0);
+    }
     pub fn open(core: &VnilinkCore, service: Arc<DesktopService>) -> Result<Self, FfiError> {
         core.desktop_viewer(service).map(Self)
     }
@@ -73,6 +76,9 @@ impl Viewer {
 pub struct Frame(Arc<Picture>);
 
 impl Frame {
+    pub fn record_upload(&self) {
+        self.0.record_upload();
+    }
     pub(crate) fn new(picture: Arc<Picture>) -> Self {
         Self(picture)
     }

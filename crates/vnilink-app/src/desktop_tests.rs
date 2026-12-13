@@ -1707,6 +1707,7 @@ fn file_resource_admission_policy_crosses_ffi_with_exact_values_and_bounds() {
 #[test]
 fn measured_media_status_crosses_ffi_without_losing_counters_or_reason() {
     let status = vnilink::DesktopMediaStatus {
+        decoder_hardware: Some(false),
         reason: vnilink::AdaptationReason::NetworkPressure,
         received_kbps: 12345,
         received_fps: 57,
@@ -1723,6 +1724,7 @@ fn measured_media_status_crosses_ffi_without_losing_counters_or_reason() {
             .collect(),
     };
     let ffi: FfiDesktopMediaStatus = status.into();
+    assert_eq!(ffi.decoder_hardware, Some(false));
     // From the most severe, whatever order they were held in.
     assert_eq!(
         ffi.conditions,

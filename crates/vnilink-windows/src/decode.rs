@@ -92,6 +92,10 @@ impl Default for WindowsDecoder {
 }
 
 impl VideoDecoder for WindowsDecoder {
+    fn hardware(&self, _codec: vnilink::VideoCodec) -> Option<bool> {
+        Some(false)
+    }
+
     fn decode(&mut self, frame: &EncodedFrame) -> Result<RawFrame, Error> {
         if let Some(result) = self.software.decode(frame) {
             return result;

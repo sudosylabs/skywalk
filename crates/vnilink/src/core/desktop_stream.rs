@@ -1033,13 +1033,24 @@ impl RemoteDesktopService {
         recoveries: u64,
         stills_shown: u64,
     ) -> Result<(), Error> {
+        self.report_presentation(Some(software), recoveries, stills_shown)
+    }
+
+    /// The window can count successful uploads even on backends that do
+    /// not expose whether a particular decoder is hardware accelerated.
+    pub fn report_presentation(
+        &self,
+        software: Option<bool>,
+        recoveries: u64,
+        stills_shown: u64,
+    ) -> Result<(), Error> {
         let desktop = self.active_desktop()?;
         let mut decoder = lock(&desktop.decoder);
         if recoveries < decoder.recoveries || stills_shown < decoder.stills_shown {
             return Err(Error::InvalidSetting("decoder counts went back"));
         }
         *decoder = DecoderState {
-            software: Some(software),
+            software,
             recoveries,
             stills_shown,
         };
@@ -1048,6 +1059,7 @@ impl RemoteDesktopService {
     pub fn media_status(&self) -> Result<crate::DesktopMediaStatus, Error> {
         let desktop = self.active_desktop()?;
         let mut status = lock(&desktop.adaptive).status;
+        status.decoder_hardware = lock(&desktop.decoder).software.map(|software| !software);
         status.conditions = lock(&desktop.conditions).active();
         Ok(status)
     }

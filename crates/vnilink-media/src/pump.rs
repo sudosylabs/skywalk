@@ -164,6 +164,11 @@ pub trait VideoEncoder: Send {
 
 /// Platform video decoder. The returned picture is what the UI paints.
 pub trait VideoDecoder: Send {
+    /// Acceleration of the last successful decode, when the backend can
+    /// establish it. Codec support alone cannot establish acceleration.
+    fn hardware(&self, _codec: vnilink::VideoCodec) -> Option<bool> {
+        None
+    }
     fn decode(&mut self, frame: &EncodedFrame) -> Result<RawFrame, Error>;
 }
 

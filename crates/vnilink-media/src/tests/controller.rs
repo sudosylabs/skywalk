@@ -93,3 +93,42 @@ fn serve_controller_paints_in_order_and_stops_on_request() {
     serve_controller(&mut |_| frames.next(), &mut video, &stop, |_| painted += 1).unwrap();
     assert_eq!(painted, 0);
 }
+
+#[test]
+fn refinement_never_enters_the_live_decoder_or_survives_a_change() {
+    let mut controller = ControllerVideo::new(CopyDecoder {
+        fail_unsupported: false,
+    });
+    assert!(crate::supports_stills());
+    let still = EncodedFrame::still(12, crate::still::probe_picture().unwrap()).unwrap();
+    assert!(matches!(
+        controller.push(&still),
+        Ok(ControllerOutput::Skipped)
+    ));
+    controller.push(&good(10)).unwrap();
+    assert!(
+        matches!(controller.push(&still),Ok(ControllerOutput::Decoded(p)) if p.frame.width()==64 && p.frame.timestamp_us()==12)
+    );
+    assert!(matches!(
+        controller.push(&good(15).unchanged()),
+        Ok(ControllerOutput::Skipped)
+    ));
+    assert_eq!(controller.decoded(), 3);
+    assert!(matches!(
+        controller.push(&good(20)),
+        Ok(ControllerOutput::Decoded(_))
+    ));
+    assert!(matches!(
+        controller.push(&still),
+        Ok(ControllerOutput::Skipped)
+    ));
+    let corrupt = EncodedFrame::still(24, vec![1, 2, 3]).unwrap();
+    assert!(matches!(
+        controller.push(&corrupt),
+        Ok(ControllerOutput::Skipped)
+    ));
+    assert!(matches!(
+        controller.push(&good(25)),
+        Ok(ControllerOutput::Decoded(_))
+    ));
+}

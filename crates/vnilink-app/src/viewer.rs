@@ -38,9 +38,23 @@ pub struct Picture {
     picture: RawFrame,
     display_id: u64,
     revision: u64,
+    role: vnilink::FrameRole,
+    timing: vnilink::FrameTiming,
+    decoded: std::time::Instant,
+    decode_us: u64,
+    hardware: Option<bool>,
+    recoveries: u64,
 }
 
 impl Picture {
+    /// Diagnostic boundary only. GPU upload is earlier than physical scanout.
+    pub fn record_upload(&self) {
+        tracing::trace!(target:vnilink::trace::DECODE,
+            role=?self.role, host_us=self.timing.host_us, queue_us=self.timing.queued_us,
+            decode_us=self.decode_us, decode_to_upload_us=self.decoded.elapsed().as_micros() as u64,
+            "picture uploaded");
+    }
+
     /// The picture's size in pixels.
     pub fn size(&self) -> (u16, u16) {
         (self.picture.width(), self.picture.height())
@@ -125,8 +139,13 @@ impl Worker {
                     };
                     let began = std::time::Instant::now();
                     let result = decoder.push(&frame);
-                    if matches!(&result, Ok(ControllerOutput::Decoded(_))) {
-                        report(began.elapsed().as_micros().min(5_000_000) as u64);
+                    let finished = std::time::Instant::now();
+                    let decode_us =
+                        finished.duration_since(began).as_micros().min(5_000_000) as u64;
+                    if frame.role != vnilink::FrameRole::Still
+                        && matches!(&result, Ok(ControllerOutput::Decoded(_)))
+                    {
+                        report(decode_us);
                     }
                     match result {
                         Ok(ControllerOutput::Decoded(decoded)) => {
@@ -137,6 +156,12 @@ impl Worker {
                                 picture: decoded.frame,
                                 display_id: decoded.display_id,
                                 revision: decoded.revision,
+                                role: decoded.role,
+                                timing: decoded.timing,
+                                decode_us,
+                                decoded: finished,
+                                hardware: decoded.hardware,
+                                recoveries: decoded.recoveries,
                             }));
                         }
                         Ok(ControllerOutput::Skipped) => {}
@@ -205,12 +230,34 @@ impl Drop for Worker {
 
 /// Decodes one desktop service's pictures, and follows the cursor it sends apart from them.
 pub struct DesktopViewer {
+    presentation: Mutex<(Option<bool>, u64, u64)>,
     worker: Worker,
     desktop: Arc<vnilink::RemoteDesktopService>,
     cursor: Mutex<Option<Arc<vnilink::CursorState>>>,
 }
 
 impl DesktopViewer {
+    pub fn uploaded(&self, picture: &Picture) {
+        picture.record_upload();
+        let mut last = lock(&self.presentation);
+        let sample = (
+            picture.hardware,
+            picture.recoveries,
+            last.2 + u64::from(picture.role == vnilink::FrameRole::Still),
+        );
+        if *last != sample {
+            if let Err(error) = self.desktop.report_presentation(
+                sample.0.map(|hardware| !hardware),
+                sample.1,
+                sample.2,
+            ) {
+                tracing::debug!(target:vnilink::trace::DECODE,%error,"viewer feedback unavailable");
+            } else {
+                *last = sample;
+            }
+        }
+    }
+
     pub fn separate_cursor(&self) -> bool {
         self.desktop
             .desktop_info()
@@ -339,6 +386,7 @@ impl VnilinkCore {
             },
         )?;
         Ok(DesktopViewer {
+            presentation: Mutex::default(),
             worker,
             desktop,
             cursor: Mutex::new(None),

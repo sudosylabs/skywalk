@@ -24,6 +24,7 @@ pub enum AdaptationReason {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DesktopMediaStatus {
+    pub decoder_hardware: Option<bool>,
     pub reason: AdaptationReason,
     pub received_kbps: u32,
     pub received_fps: u16,
@@ -503,6 +504,7 @@ impl Adaptive {
             }
         }
         self.status = DesktopMediaStatus {
+            decoder_hardware: None,
             reason: AdaptationReason::Stable,
             received_kbps: bytes
                 .saturating_mul(8)

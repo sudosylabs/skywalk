@@ -44,10 +44,11 @@ impl PictureStatus {
             Some(VideoCodec::Av1) => "AV1".to_owned(),
             None => words.picture_unknown(),
         };
-        let decoder = if software {
-            words.picture_software()
-        } else {
-            words.picture_hardware()
+        let decoder = match media.decoder_hardware {
+            Some(true) => words.picture_hardware(),
+            Some(false) => words.picture_software(),
+            None if software => words.picture_software(),
+            None => words.picture_unknown(),
         };
         let mut rows = vec![
             (
@@ -130,6 +131,7 @@ fn condition_text(condition: FfiCondition, name: &str, words: &Messages) -> Stri
 pub fn sample() -> PictureStatus {
     PictureStatus {
         media: FfiDesktopMediaStatus {
+            decoder_hardware: None,
             reason: FfiAdaptationReason::Stable,
             received_kbps: 12_400,
             received_fps: 60,

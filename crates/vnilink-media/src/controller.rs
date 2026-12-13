@@ -21,7 +21,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use vnilink::EncodedFrame;
+use vnilink::{EncodedFrame, FrameRole, FrameTiming};
 
 use crate::error::Error;
 use crate::frame::RawFrame;
@@ -42,6 +42,10 @@ pub struct DecodedFrame {
     pub frame: RawFrame,
     pub display_id: u64,
     pub revision: u64,
+    pub role: FrameRole,
+    pub timing: FrameTiming,
+    pub hardware: Option<bool>,
+    pub recoveries: u64,
 }
 
 /// Decoder for one controlling session.
@@ -49,6 +53,11 @@ pub struct ControllerVideo<D> {
     decoder: D,
     decoded: u64,
     skipped: u64,
+    live: Option<(u64, u64, u64)>,
+    refined: bool,
+    hardware: Option<bool>,
+    recovering: bool,
+    recoveries: u64,
 }
 
 impl<D: VideoDecoder> ControllerVideo<D> {
@@ -57,22 +66,76 @@ impl<D: VideoDecoder> ControllerVideo<D> {
             decoder,
             decoded: 0,
             skipped: 0,
+            live: None,
+            refined: false,
+            hardware: None,
+            recovering: false,
+            recoveries: 0,
         }
     }
 
     /// Decodes one frame. `DecodeRejected` becomes `Skipped`; any other
     /// error is returned so the caller can report it.
     pub fn push(&mut self, frame: &EncodedFrame) -> Result<ControllerOutput, Error> {
-        match self.decoder.decode(frame) {
+        let source = (frame.display_id, frame.revision);
+        let still = frame.role == FrameRole::Still;
+        let result = if still {
+            // A refinement is independently decodable, even on a live AV1 stream.
+            if frame.codec != vnilink::VideoCodec::Av1
+                || !frame.keyframe
+                || !self.live.is_some_and(|(id, revision, changed)| {
+                    source == (id, revision) && frame.timestamp_us >= changed
+                })
+            {
+                self.skipped += 1;
+                return Ok(ControllerOutput::Skipped);
+            }
+            crate::still::decode_i444(&frame.payload)
+                .map(|decoded| decoded.with_timestamp(frame.timestamp_us))
+        } else {
+            self.decoder.decode(frame)
+        };
+        match result {
             Ok(picture) => {
                 self.decoded += 1;
+                if still {
+                    self.refined = true;
+                } else {
+                    self.hardware = self.decoder.hardware(frame.codec);
+                    if self.recovering && frame.keyframe {
+                        self.recoveries += 1;
+                        self.recovering = false;
+                    }
+                    if frame.role == FrameRole::Changed
+                        || self
+                            .live
+                            .is_none_or(|(id, revision, _)| source != (id, revision))
+                    {
+                        self.live = Some((source.0, source.1, frame.timestamp_us));
+                        self.refined = false;
+                    } else if self.refined {
+                        // Advance codec references without replacing sharper text.
+                        return Ok(ControllerOutput::Skipped);
+                    }
+                }
                 Ok(ControllerOutput::Decoded(DecodedFrame {
                     frame: picture,
                     display_id: frame.display_id,
                     revision: frame.revision,
+                    role: frame.role,
+                    timing: frame.timing,
+                    hardware: self.hardware,
+                    recoveries: self.recoveries,
                 }))
             }
             Err(Error::DecodeRejected(reason)) => {
+                if !still {
+                    self.recovering = true;
+                    if frame.role == FrameRole::Changed {
+                        self.live = None;
+                        self.refined = false;
+                    }
+                }
                 self.skipped += 1;
                 tracing::debug!(
                     target: vnilink::trace::DECODE,
