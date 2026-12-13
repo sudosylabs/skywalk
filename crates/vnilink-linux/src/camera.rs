@@ -585,7 +585,11 @@ fn capture(
         vnilink::YuvMatrix::Bt709,
     )
     .map_err(|_| Error::Unsupported("camera H.264 encoder"))?;
-    let mut stream = Stream::with_buffers(&device, Type::VideoCapture, 2)
+    // next() holds one buffer until the following poll succeeds. Leave
+    // two queued so the driver can start the next picture while it signals
+    // completion of the current one. With only two buffers in total some
+    // USB cameras skip every other picture.
+    let mut stream = Stream::with_buffers(&device, Type::VideoCapture, 3)
         .map_err(|_| Error::Unsupported("camera buffers"))?;
     // `v4l` queues the last buffer again at the start of every `next`, so a
     // `next` that timed out leaves it queued twice and the driver refuses it
@@ -654,7 +658,7 @@ fn capture(
             reported = true;
         }
     }
-    // Stream Drop issues STREAMOFF and unmaps its two buffers; Device closes.
+    // Stream Drop issues STREAMOFF and unmaps the buffers; Device closes.
     Ok(())
 }
 #[cfg(target_os = "linux")]
