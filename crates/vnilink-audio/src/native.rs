@@ -316,7 +316,8 @@ impl NativeCapture {
     }
 
     /// Caller must check local source approval and OS microphone authorization
-    /// before calling. Loopback is WASAPI render capture on Windows only.
+    /// before calling. Loopback uses the selected PulseAudio sink monitor on
+    /// Linux or the WASAPI render endpoint on Windows.
     pub fn open(
         id: &str,
         direction: DeviceDirection,
@@ -354,6 +355,9 @@ impl NativeCapture {
             }
             cpal::SampleFormat::I16 => {
                 capture_stream::<i16>(&device, config.config(), output, producer, buffer.clone())?
+            }
+            cpal::SampleFormat::I32 => {
+                capture_stream::<i32>(&device, config.config(), output, producer, buffer.clone())?
             }
             cpal::SampleFormat::U16 => {
                 capture_stream::<u16>(&device, config.config(), output, producer, buffer.clone())?
@@ -547,6 +551,14 @@ impl NativeOutput {
                 buffer.clone(),
             )?,
             cpal::SampleFormat::I16 => output_stream::<i16>(
+                &device,
+                config.config(),
+                output,
+                consumer,
+                timing.clone(),
+                buffer.clone(),
+            )?,
+            cpal::SampleFormat::I32 => output_stream::<i32>(
                 &device,
                 config.config(),
                 output,
