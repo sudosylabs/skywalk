@@ -21,11 +21,11 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::Receiver,
         Arc,
     },
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use vnilink::terminal::{
     HostTerminalFactory, ShellChoice, TerminalBackend, TerminalCommand, TerminalEvent,
@@ -64,13 +64,6 @@ const STOP_CHECK: Duration = Duration::from_millis(20);
 /// How long a shell that refuses to be terminated is given to finish exiting.
 const EXITING: Duration = Duration::from_secs(1);
 const CANCEL_RETRY: Duration = Duration::from_millis(5);
-/// Output that follows other output this closely is a busy shell's.
-const BUSY: Duration = Duration::from_millis(2);
-/// How long a busy shell's output may gather into one chunk, as on Unix:
-/// each chunk crosses the network on its own, while output after a pause,
-/// such as a typed key's echo, goes at once.
-const GATHER: Duration = Duration::from_millis(1);
-
 pub struct WindowsTerminalFactory {
     program: PathBuf,
     directory: PathBuf,
@@ -397,8 +390,8 @@ impl Drop for Session {
         self.close(true);
     }
 }
-/// Hands what the reader read on as output, gathering a busy shell's pieces
-/// into chunks of up to `TERMINAL_CHUNK` for at most `GATHER`. A full output
+/// Hands what the reader read on as output, gathering only pieces already
+/// waiting into chunks of up to `TERMINAL_CHUNK`. A full output
 /// queue holds it, and so the reader and the shell, until the consumer takes
 /// a chunk or goes away. It returns once output is discarded, leaving the
 /// reader to drain the pipe alone.
@@ -409,7 +402,6 @@ fn gather(
     _finished: Finished,
 ) {
     let mut carried = None;
-    let mut last_output: Option<Instant> = None;
     loop {
         let mut chunk = match carried.take() {
             Some(chunk) => chunk,
@@ -418,11 +410,10 @@ fn gather(
                 Err(_) => return,
             },
         };
-        let busy = last_output.is_some_and(|at| at.elapsed() < BUSY);
-        let gathered = Instant::now() + GATHER;
-        while busy && chunk.len() < TERMINAL_CHUNK {
-            let left = gathered.saturating_duration_since(Instant::now());
-            match pieces.recv_timeout(left) {
+        // A short timed wait can span an entire Windows scheduler tick.
+        // Drain the burst already available without delaying the last echo.
+        while chunk.len() < TERMINAL_CHUNK {
+            match pieces.try_recv() {
                 Ok(piece) => {
                     let room = TERMINAL_CHUNK - chunk.len();
                     if piece.len() > room {
@@ -433,7 +424,7 @@ fn gather(
                     }
                 }
                 // The reader's end is seen at the next piece.
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+                Err(_) => break,
             }
         }
         if drain.load(Ordering::Acquire)
@@ -441,7 +432,6 @@ fn gather(
         {
             return;
         }
-        last_output = Some(Instant::now());
     }
 }
 impl HostTerminalFactory for WindowsTerminalFactory {
@@ -920,7 +910,7 @@ mod tests {
             unsafe { WaitForSingleObject(handle(&process), 500) },
             WAIT_TIMEOUT
         );
-        let closed = Instant::now();
+        let closed = std::time::Instant::now();
         drop(backend);
         assert_eq!(
             // SAFETY: `process` is an open handle owned by this test.
