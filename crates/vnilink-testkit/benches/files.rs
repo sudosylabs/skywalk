@@ -191,6 +191,7 @@ fn upload_to(remote: &mut Remote, files: &[(&str, usize)]) -> Duration {
         .suite
         .files_at(remote.host.endpoint())
         .expect("the agent's Files");
+    let monitor = remote.monitor(service.connection.id, format!("files-{}", files.len()));
     let here = remote.suite.location();
     let (folder, names) = files::source(&here.path("set"));
     let started = Instant::now();
@@ -209,6 +210,7 @@ fn upload_to(remote: &mut Remote, files: &[(&str, usize)]) -> Duration {
         .expect("the upload");
     let done = remote.host.wait("received", UPLOAD_WAIT);
     let took = started.elapsed();
+    remote.measured(monitor);
     remote
         .suite
         .core

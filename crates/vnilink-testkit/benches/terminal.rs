@@ -181,7 +181,9 @@ fn measure_peer(remote: &mut Remote, report: &mut Report) {
             },
         )
         .expect("the agent's shell");
+    let monitor = remote.monitor(connection.id, "terminal");
     measure(&terminal, shell, report);
+    remote.measured(monitor);
     terminal.close();
     remote
         .suite

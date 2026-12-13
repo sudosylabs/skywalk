@@ -21,6 +21,11 @@ const PACE: Duration = Duration::from_millis(20);
 
 fn main() {
     let mut report = Report::new("audio");
+    if let Some(mut remote) = vnilink_testkit::peer::Remote::from_env() {
+        peer(&mut remote, &mut report);
+        report.finish();
+        return;
+    }
     let host =
         AudioHost::start(&[ServiceKind::SystemAudio]).expect("a host sharing its system sound");
     let system = host.open(AudioKind::System).unwrap();
@@ -67,4 +72,85 @@ fn main() {
         eprintln!("regressed: {}", regressed.join(", "));
         std::process::exit(1);
     }
+}
+
+fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report) {
+    use vnilink_testkit::peer::clock;
+    let before = remote.host.clock_offset(12).unwrap();
+    remote.host.start("audio", serde_json::Value::Null).unwrap();
+    let connection = remote
+        .suite
+        .connect_services_to(remote.host.endpoint())
+        .unwrap();
+    let core = &remote.suite.core;
+    let owner = core
+        .attach_controller_service(
+            connection.id,
+            connection.generation,
+            ServiceKind::SystemAudio,
+        )
+        .unwrap();
+    let system = core
+        .open_audio_service(
+            owner.id,
+            owner.generation,
+            vnilink_testkit::audio::config(AudioKind::System),
+        )
+        .unwrap();
+    let monitor = remote.monitor(connection.id, "system audio");
+    let (sent, mut arrivals) = std::thread::scope(|scope| {
+        let receiving = scope.spawn(|| {
+            let end = Instant::now() + Duration::from_secs(7);
+            let mut arrivals = std::collections::BTreeMap::new();
+            while arrivals.len() < PACKETS as usize
+                && Instant::now() < end
+                && !system.is_cancelled()
+            {
+                system.wait(PACE);
+                while let Some((at, packet)) = system.try_recv_timed() {
+                    arrivals.entry(packet.sequence).or_insert(clock::us_at(at));
+                }
+            }
+            arrivals
+        });
+        let stamps = remote
+            .host
+            .wait("packets", Duration::from_secs(10))
+            .unwrap();
+        let sent: Vec<(u64, u64)> = serde_json::from_value(stamps).unwrap();
+        (sent, receiving.join().unwrap())
+    });
+    remote.measured(monitor);
+    system.close();
+    remote.suite.core.disconnect_session(connection.id).unwrap();
+    remote.host.stop().unwrap();
+    let after = remote.host.clock_offset(12).unwrap();
+    report.against(remote.bench_peer_timed(before.bound_us(&after)));
+    assert_eq!(sent.len(), PACKETS as usize);
+    let mut samples = Vec::new();
+    for (sequence, at) in sent {
+        let delay = arrivals
+            .remove(&sequence)
+            .map(|received| (received as f64 - before.suite_us(at) as f64) / 1000.);
+        report.observe(serde_json::json!({"sequence":sequence,"arrival_ms":delay}));
+        if let Some(ms) = delay {
+            samples.push(ms);
+        }
+    }
+    assert!(!samples.is_empty(), "no audio packets arrived");
+    samples.sort_by(f64::total_cmp);
+    for percentile in [50, 95, 100] {
+        report.record(
+            &format!("publish to receiver p{percentile}"),
+            samples[(samples.len() * percentile / 100).min(samples.len() - 1)],
+            "ms",
+            Better::Lower,
+        );
+    }
+    report.record(
+        "packets lost",
+        100. * (PACKETS as usize - samples.len()) as f64 / PACKETS as f64,
+        "%",
+        Better::Lower,
+    );
 }

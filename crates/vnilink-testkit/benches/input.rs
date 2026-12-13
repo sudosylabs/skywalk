@@ -42,6 +42,11 @@ fn milliseconds(duration: Duration) -> f64 {
 
 fn main() {
     let mut report = Report::new("input");
+    if let Some(mut remote) = vnilink_testkit::peer::Remote::from_env() {
+        peer(&mut remote, &mut report);
+        report.finish();
+        return;
+    }
     let session = DesktopSession::prepared(ScriptedScreen::new(Script::Still), false, |_| {});
     session.service.select_displays(&[DISPLAY]).unwrap();
 
@@ -62,10 +67,12 @@ fn main() {
             .then_some(applied)
     });
     let mut delays = Vec::new();
-    let mut taken = 0;
+    let mut taken = std::collections::BTreeSet::new();
     for (at, event) in &applied {
         if let InputEvent::Pointer { x, y, .. } = event {
-            taken += 1;
+            if !taken.insert((*x, *y)) {
+                continue;
+            }
             if let Some(sent) = usize::try_from(index_of(*x, *y))
                 .ok()
                 .and_then(|at| sent.get(at))
@@ -88,9 +95,9 @@ fn main() {
     );
     report.record(
         "pointer positions applied",
-        f64::from(taken) / f64::from(MOVES),
+        taken.len() as f64 / f64::from(MOVES),
         "of sent",
-        Better::Lower,
+        Better::Higher,
     );
 
     let mut key_delays = Vec::new();
@@ -103,15 +110,21 @@ fn main() {
             .unwrap();
         let applied = wait_for("the key", Duration::from_secs(10), || {
             let applied = session.applied.lock().unwrap().clone();
-            (applied.len() > before).then_some(applied)
+            applied[before..]
+                .iter()
+                .find(|(_, event)| *event == InputEvent::key_down(usage::A))
+                .map(|(at, _)| *at)
         });
-        key_delays.push(applied[before].0.saturating_duration_since(sent));
+        key_delays.push(applied.saturating_duration_since(sent));
         session
             .service
             .submit_input(InputEvent::key_up(usage::A))
             .unwrap();
         wait_for("the key up", Duration::from_secs(10), || {
-            (session.applied.lock().unwrap().len() > before + 1).then_some(())
+            session.applied.lock().unwrap()[before..]
+                .iter()
+                .any(|(_, event)| *event == InputEvent::key_up(usage::A))
+                .then_some(())
         });
     }
     report.record(
@@ -131,5 +144,92 @@ fn main() {
     if !regressed.is_empty() {
         eprintln!("regressed: {}", regressed.join(", "));
         std::process::exit(1);
+    }
+}
+
+fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report) {
+    use vnilink_testkit::peer::clock;
+    let offset = remote.host.clock_offset(12).unwrap();
+    remote
+        .host
+        .start(
+            "desktop",
+            serde_json::json!({"script":"still","synthetic_input":true}),
+        )
+        .unwrap();
+    let connection = remote
+        .suite
+        .connect_services_to(remote.host.endpoint())
+        .unwrap();
+    let service = remote.suite.open_desktop(&connection).unwrap();
+    service.select_displays(&[DISPLAY]).unwrap();
+    wait_for("the fake input lease", Duration::from_secs(8), || {
+        matches!(
+            service.control_state(),
+            Ok(vnilink::DesktopControlState::Controlling)
+        )
+        .then_some(())
+    });
+    let monitor = remote.monitor(connection.id, "synthetic input");
+    let mut sent = Vec::new();
+    for index in 0..128 {
+        sent.push(clock::now_us());
+        service.submit_input(position(index)).unwrap();
+        std::thread::sleep(MOUSE_PERIOD);
+    }
+    let mut keys = Vec::new();
+    for _ in 0..32 {
+        keys.push(clock::now_us());
+        service
+            .submit_input(InputEvent::key_down(usage::A))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        service.submit_input(InputEvent::key_up(usage::A)).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let data = remote.host.wait("input", Duration::from_secs(5)).unwrap();
+    remote.measured(monitor);
+    service.close();
+    remote.suite.core.disconnect_session(connection.id).unwrap();
+    remote.host.stop().unwrap();
+    let after = remote.host.clock_offset(12).unwrap();
+    report.against(remote.bench_peer_timed(offset.bound_us(&after)));
+    let pointers: Vec<(i32, i32, u64)> = serde_json::from_value(data["pointers"].clone()).unwrap();
+    let presses: Vec<u64> = serde_json::from_value(data["presses"].clone()).unwrap();
+    assert_eq!(presses.len(), keys.len());
+    let latency = |at, sent: u64| (offset.suite_us(at) as f64 - sent as f64) / 1000.;
+    let mut unique = std::collections::BTreeMap::new();
+    for (x, y, at) in pointers {
+        let index = index_of(x, y) as usize;
+        if let Some(&sent) = sent.get(index) {
+            unique.entry(index).or_insert_with(|| latency(at, sent));
+        }
+    }
+    assert!(unique.contains_key(&127), "last pointer position was lost");
+    report.record(
+        "distinct pointer positions",
+        unique.len() as f64 / 128.,
+        "of sent",
+        Better::Higher,
+    );
+    let presses: Vec<f64> = presses
+        .into_iter()
+        .zip(keys)
+        .map(|(at, sent)| latency(at, sent))
+        .collect();
+    report.observe(serde_json::json!({"pointer_ms":unique,"key_down_ms":presses}));
+    for (kind, mut samples) in [
+        ("pointer", unique.into_values().collect::<Vec<_>>()),
+        ("key", presses),
+    ] {
+        samples.sort_by(f64::total_cmp);
+        for p in [50, 95, 100] {
+            report.record(
+                &format!("{kind} to fake adapter p{p}"),
+                samples[(samples.len() * p / 100).min(samples.len() - 1)],
+                "ms",
+                Better::Lower,
+            );
+        }
     }
 }

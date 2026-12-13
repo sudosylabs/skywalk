@@ -16,6 +16,7 @@
 //! engine. A scenario that reaches beyond the agent's engine runs only with its
 //! owner's allowance ([`needs`]).
 
+mod audio;
 mod camera;
 mod desktop;
 mod terminal;
@@ -30,7 +31,7 @@ use super::agent::Allowance;
 use crate::Engine;
 
 /// Every scenario's name, for the agent's refusal of another.
-pub(crate) const NAMES: [&str; 4] = ["files", "desktop", "camera", "terminal"];
+pub(crate) const NAMES: [&str; 5] = ["audio", "files", "desktop", "camera", "terminal"];
 
 /// The host half of one scenario, run by the agent between Start and Stop.
 pub(crate) trait Scenario: Send {
@@ -58,6 +59,7 @@ pub(crate) fn named(name: &str) -> Option<Box<dyn Scenario>> {
     match name {
         "files" => Some(Box::new(FilesHost::default())),
         "desktop" => Some(Box::new(desktop::DesktopHost::default())),
+        "audio" => Some(Box::new(audio::AudioHost::default())),
         "camera" => Some(Box::new(camera::CameraHost::default())),
         "terminal" => Some(Box::new(terminal::TerminalHost::default())),
         _ => None,

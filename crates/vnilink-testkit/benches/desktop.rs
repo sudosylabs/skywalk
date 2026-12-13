@@ -109,7 +109,7 @@ fn watch_peer(
 ) -> Watched {
     let facts = remote
         .host
-        .start("desktop", params)
+        .start("desktop", params.clone())
         .expect("the desktop scenario");
     let started_us = facts["started_us"]
         .as_u64()
@@ -129,8 +129,10 @@ fn watch_peer(
         .open_desktop(&connection)
         .expect("the agent's desktop");
     let pictures = service.subscribe_video().expect("its pictures");
+    let monitor = remote.monitor(connection.id, params.to_string());
     let watching = Instant::now();
     let frames = watch_pictures(&pictures, watch);
+    remote.measured(monitor);
     drop(pictures);
     service.close();
     drop(service);
@@ -180,6 +182,11 @@ fn main() {
         every,
     )
     .expect("a watch with measurable changes");
+    report.observe(json!({"pictures":watched.frames.iter().map(|(at,frame)| json!({
+        "received_us": at.saturating_duration_since(watched.watching).as_micros(),
+        "capture_us": frame.timestamp_us, "host_us": frame.timing.host_us, "queued_us": frame.timing.queued_us,
+        "role": format!("{:?}",frame.role),
+    })).collect::<Vec<_>>() }));
     let mut arrival = samples.arrivals;
     let mut on_host = samples.on_host;
     report.record(

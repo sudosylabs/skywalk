@@ -169,12 +169,14 @@ impl From<vnilink::Error> for PeerError {
 /// each other instead of misreading each other. Line endings are ignored, as a
 /// Windows checkout writes them differently.
 pub fn revision() -> String {
-    const SOURCES: [&str; 9] = [
+    const SOURCES: [&str; 11] = [
         include_str!("peer.rs"),
         include_str!("peer/agent.rs"),
         include_str!("peer/clock.rs"),
         include_str!("peer/processes.rs"),
         include_str!("peer/scenarios.rs"),
+        include_str!("peer/scenarios/audio.rs"),
+        include_str!("audio.rs"),
         include_str!("peer/scenarios/camera.rs"),
         include_str!("peer/scenarios/desktop.rs"),
         include_str!("peer/scenarios/terminal.rs"),
@@ -207,6 +209,31 @@ fn receive<T: for<'de> Deserialize<'de>>(
 pub struct Remote {
     pub suite: Engine,
     pub host: RemoteHost,
+    paths: Vec<crate::bench::PathSample>,
+}
+
+pub struct PathMonitor {
+    stop: std::sync::mpsc::Sender<()>,
+    worker: Option<std::thread::JoinHandle<Vec<crate::bench::PathSample>>>,
+}
+
+impl PathMonitor {
+    fn finish(&mut self) -> Vec<crate::bench::PathSample> {
+        let _ = self.stop.send(());
+        self.worker
+            .take()
+            .map(|w| w.join().expect("path sampler"))
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for PathMonitor {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = self.stop.send(());
+            let _ = worker.join();
+        }
+    }
 }
 
 impl Remote {
@@ -221,16 +248,55 @@ impl Remote {
             Ok(host) => host,
             Err(error) => panic!("the agent named by --peer could not be reached: {error}"),
         };
-        Some(Self { suite, host })
+        Some(Self {
+            suite,
+            host,
+            paths: Vec::new(),
+        })
+    }
+
+    /// Sample before disconnecting. No polling on a latency-sensitive
+    /// worker, and no detached sampler keeping the engine alive on unwind.
+    pub fn monitor(&self, session: u64, workload: impl Into<String>) -> PathMonitor {
+        let core = self.suite.core.clone();
+        let workload = workload.into();
+        let (stop, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut samples = Vec::new();
+            loop {
+                samples.push(crate::bench::PathSample {
+                    workload: workload.clone(),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    selected: core
+                        .session_paths(session)
+                        .ok()
+                        .and_then(|paths| paths.into_iter().find(|p| p.selected)),
+                });
+                if !matches!(
+                    receiver.recv_timeout(Duration::from_millis(250)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+            }
+            samples
+        });
+        PathMonitor {
+            stop,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn measured(&mut self, mut monitor: PathMonitor) {
+        self.paths.extend(monitor.finish());
     }
 
     /// What the bench records of the agent and the path to it.
     pub fn bench_peer(&self) -> crate::bench::Peer {
-        let path = self.host.path(&self.suite);
         crate::bench::Peer {
             platform: self.host.platform().clone(),
-            relay: path.as_ref().is_some_and(|path| path.relay),
-            rtt_ms: path.map_or(0, |path| path.rtt_ms),
+            paths: self.paths.clone(),
             clock_error_us: None,
         }
     }

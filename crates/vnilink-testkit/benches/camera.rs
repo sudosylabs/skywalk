@@ -96,6 +96,7 @@ fn stream_from(remote: &mut Remote, offset: &ClockOffset, bytes: usize) -> (Vec<
         .core
         .open_camera_service(owner.id, owner.generation, config())
         .expect("the agent's camera");
+    let monitor = remote.monitor(connection.id, format!("camera-{bytes}"));
     let camera = Arc::new(camera);
     let done = Arc::new(AtomicBool::new(false));
     let receiving = {
@@ -120,6 +121,7 @@ fn stream_from(remote: &mut Remote, offset: &ClockOffset, bytes: usize) -> (Vec<
     std::thread::sleep(Duration::from_millis(500));
     done.store(true, Ordering::Release);
     let latency = receiving.join().expect("the receiving thread");
+    remote.measured(monitor);
     camera.close();
     remote
         .suite
@@ -181,6 +183,16 @@ fn main() {
             }
             (None, None) => unreachable!("a camera here when no peer is named"),
         };
+        report.observe(json!({"picture_bytes": bytes, "arrival_latency_ms": latency}));
+        if arrived == 0 {
+            panic!("no camera samples for {name}");
+        }
+        report.record(
+            &format!("{name} maximum"),
+            percentile_ms(&mut latency, 100),
+            "ms",
+            Better::Lower,
+        );
         report.record(
             &format!("{name} latency p50"),
             percentile_ms(&mut latency, 50),

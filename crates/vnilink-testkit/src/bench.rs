@@ -50,24 +50,60 @@ struct Measurement {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     pub platform: crate::peer::Platform,
-    /// Whether the connection went through a relay rather than directly.
-    pub relay: bool,
-    /// The round trip when the run started, in milliseconds.
-    pub rtt_ms: u64,
+    pub paths: Vec<PathSample>,
     /// For a run that converted the agent's times to this computer's
     /// clock: how far off a converted time may be, half the fastest round
     /// trip of the clock estimate (`peer::ClockOffset`), in microseconds.
     pub clock_error_us: Option<u64>,
 }
 
+/// Cumulative transport counters on the measured service session. The
+/// pairing channel may already have closed or may use another route.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathSample {
+    pub workload: String,
+    pub elapsed_ms: u64,
+    pub selected: Option<vnilink::SessionPath>,
+}
+
+impl PathSample {
+    fn record(&self) -> Value {
+        let path = self.selected.as_ref().map(|p| {
+            json!({
+                "relay": p.relay, "rtt_ms": p.rtt_ms, "tx_bytes": p.tx_bytes,
+                "rx_bytes": p.rx_bytes, "cwnd": p.cwnd, "lost_packets": p.lost_packets,
+                "congestion_events": p.congestion_events, "black_holes": p.black_holes_detected
+            })
+        });
+        json!({"workload": self.workload, "elapsed_ms": self.elapsed_ms, "selected": path})
+    }
+}
+
 impl Peer {
     fn record(&self) -> Value {
+        let mut direct = false;
+        let mut relay = false;
+        let mut rtts = Vec::new();
+        for path in self.paths.iter().filter_map(|s| s.selected.as_ref()) {
+            direct |= !path.relay;
+            relay |= path.relay;
+            rtts.push(path.rtt_ms);
+        }
+        rtts.sort_unstable();
+        let route = match (direct, relay) {
+            (false, false) => "unknown",
+            (true, true) => "mixed",
+            (true, false) => "direct",
+            (false, true) => "relay",
+        };
         let mut record = json!({
             "os": self.platform.os,
             "arch": self.platform.arch,
             "profile": self.platform.profile,
-            "path": if self.relay { "relay" } else { "direct" },
-            "rtt_ms": self.rtt_ms,
+            "path": route,
+            "sampling_version": 1,
+            "path_samples": self.paths.iter().map(PathSample::record).collect::<Vec<_>>(),
+            "rtt_ms": rtts.get(rtts.len()/2),
         });
         if let Some(error) = self.clock_error_us {
             record["clock_error_ms"] = json!(error as f64 / 1e3);
@@ -82,6 +118,7 @@ fn peer_key(run: &Value) -> Option<Value> {
     let mut peer = run.get("peer")?.clone();
     let peer_fields = peer.as_object_mut()?;
     peer_fields.remove("rtt_ms");
+    peer_fields.remove("path_samples");
     peer_fields.remove("clock_error_ms");
     Some(peer)
 }
@@ -91,6 +128,7 @@ pub struct Report {
     service: String,
     measurements: Vec<Measurement>,
     peer: Option<Peer>,
+    observations: Vec<Value>,
 }
 
 impl Report {
@@ -99,12 +137,18 @@ impl Report {
             service: service.to_owned(),
             measurements: Vec::new(),
             peer: None,
+            observations: Vec::new(),
         }
     }
 
     /// Marks this run as measured against `peer` on another computer.
     pub fn against(&mut self, peer: Peer) {
         self.peer = Some(peer);
+    }
+
+    /// Ordered, content-free detail for diagnosing tails, outside the regression metrics.
+    pub fn observe(&mut self, detail: Value) {
+        self.observations.push(detail);
     }
 
     /// Records one result and prints it.
@@ -143,6 +187,7 @@ impl Report {
             .as_millis();
         let mut run = json!({
             "service": self.service,
+            "observations": self.observations,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
@@ -268,4 +313,47 @@ pub fn timed<T>(work: impl FnOnce() -> T) -> (T, Duration) {
     let started = Instant::now();
     let value = work();
     (value, started.elapsed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_path_is_unknown_and_changes_are_not_direct() {
+        let mut peer = Peer {
+            platform: crate::peer::Platform::this(),
+            paths: Vec::new(),
+            clock_error_us: None,
+        };
+        let sample = |relay| PathSample {
+            workload: "test".into(),
+            elapsed_ms: 10,
+            selected: Some(vnilink::SessionPath {
+                relay,
+                selected: true,
+                rtt_ms: 3,
+                tx_bytes: 10,
+                rx_bytes: 100,
+                cwnd: 1000,
+                congestion_events: 0,
+                lost_packets: 0,
+                black_holes_detected: 0,
+            }),
+        };
+        peer.paths.push(PathSample {
+            selected: None,
+            ..sample(false)
+        });
+        assert_eq!(peer.record()["path"], "unknown");
+        assert!(peer.record()["rtt_ms"].is_null());
+        peer.paths.push(sample(false));
+        let key = || peer_key(&json!({"peer":peer.record()}));
+        let direct = key();
+        peer.paths.push(sample(false));
+        assert_eq!(direct, peer_key(&json!({"peer":peer.record()})));
+        peer.paths.push(sample(true));
+        assert_eq!(peer.record()["path"], "mixed");
+        assert_ne!(direct, peer_key(&json!({"peer":peer.record()})));
+    }
 }

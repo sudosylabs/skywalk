@@ -26,6 +26,7 @@ const RELEASE_WAIT: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub(super) struct DesktopHost {
     pipeline: Option<ScreenPipeline>,
+    input: Option<crate::desktop::AppliedInput>,
 }
 
 /// The screen `params` ask for: `{"script": "still"}`, or
@@ -46,10 +47,13 @@ impl Scenario for DesktopHost {
     fn start(&mut self, host: &Engine, params: &Value) -> Result<Value, String> {
         let script = script(params)?;
         released(host, RELEASE_WAIT)?;
-        install_screen(&host.core).map_err(|error| error.to_string())?;
+        let log = install_screen(&host.core).map_err(|error| error.to_string())?;
+        // install_screen installs a recording fake, never the platform adapter.
+        self.input = (params["synthetic_input"] == true).then_some(log);
         host.core
             .set_desktop_sharing(Grants {
                 view: true,
+                control: self.input.is_some(),
                 ..NOTHING
             })
             .map_err(|error| error.to_string())?;
@@ -60,10 +64,44 @@ impl Scenario for DesktopHost {
     }
 
     fn wait(&mut self, _host: &Engine, what: &str, _within: Duration) -> Result<Value, String> {
-        Err(format!("the desktop scenario cannot wait for {what:?}"))
+        use vnilink::{usage, InputEvent};
+        if what != "input" {
+            return Err(format!("the desktop scenario cannot wait for {what:?}"));
+        }
+        let log = self.input.as_ref().ok_or("no input log")?;
+        let started = std::time::Instant::now();
+        loop {
+            let events = crate::lock(log);
+            if events.len() > 2048 {
+                return Err("too many test events".into());
+            }
+            if events
+                .iter()
+                .filter(|(_, event)| *event == InputEvent::key_up(usage::A))
+                .count()
+                >= 32
+            {
+                let mut pointers = Vec::new();
+                let mut presses = Vec::new();
+                for (at, event) in events.iter() {
+                    if let InputEvent::Pointer { x, y, .. } = event {
+                        pointers.push((*x, *y, clock::us_at(*at)));
+                    } else if *event == InputEvent::key_down(usage::A) {
+                        presses.push(clock::us_at(*at));
+                    }
+                }
+                return Ok(json!({"pointers":pointers,"presses":presses}));
+            }
+            drop(events);
+            if started.elapsed() >= _within {
+                return Err("test input timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn stop(&mut self, host: &Engine) {
+        self.input = None;
         if let Err(error) = host.core.set_desktop_sharing(NOTHING) {
             eprintln!("the agent could not stop sharing: {error}");
         }
