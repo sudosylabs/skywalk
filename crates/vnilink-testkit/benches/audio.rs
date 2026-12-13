@@ -116,6 +116,15 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion:
             "system audio"
         },
     );
+    // Anchor the local monotonic clock once, outside the measured loop.
+    // The wall clock only relates this run to independent local traces.
+    // Packet delays still use the two peers' sampled monotonic offset.
+    let suite_us = clock::now_us();
+    let unix_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    report.observe(serde_json::json!({"suite_us":suite_us,"unix_us":unix_us}));
     let (sent, (mut arrivals, pictures)) = std::thread::scope(|scope| {
         let receiving = scope.spawn(|| {
             let end = Instant::now() + Duration::from_secs(7);
@@ -165,10 +174,13 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion:
     assert_eq!(sent.len(), PACKETS as usize);
     let mut samples = Vec::new();
     for (sequence, at) in sent {
-        let delay = arrivals
-            .remove(&sequence)
-            .map(|received| (received as f64 - before.suite_us(at) as f64) / 1000.);
-        report.observe(serde_json::json!({"sequence":sequence,"arrival_ms":delay}));
+        let sent_us = before.suite_us(at);
+        let received_us = arrivals.remove(&sequence);
+        let delay = received_us.map(|received| (received as f64 - sent_us as f64) / 1000.);
+        report.observe(serde_json::json!({
+            "sequence": sequence, "arrival_ms": delay,
+            "sent_us": sent_us, "received_us": received_us
+        }));
         if let Some(ms) = delay {
             samples.push(ms);
         }
