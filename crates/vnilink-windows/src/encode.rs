@@ -53,10 +53,10 @@ use windows::Win32::Media::MediaFoundation::{
     MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT601,
     MFVideoTransferMatrix_BT709, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING,
-    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
-    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
 };
 #[cfg(windows)]
 use windows::Win32::Media::MediaFoundation::{
@@ -110,6 +110,8 @@ pub struct WindowsEncoder {
     /// The matrix pictures are converted to and the SPS declares.
     #[cfg(windows)]
     matrix: YuvMatrix,
+    #[cfg(windows)]
+    camera_startup: bool,
     #[cfg(windows)]
     provides_samples: bool,
     #[cfg(windows)]
@@ -491,6 +493,7 @@ impl WindowsEncoder {
             width: u32::from(width),
             height: u32::from(height),
             matrix,
+            camera_startup: camera,
             provides_samples,
             output_size,
             frame_rate,
@@ -875,17 +878,74 @@ impl WindowsEncoder {
                 .ProcessInput(0, sample, 0)
                 .map_err(|err| rejected("ProcessInput", err))?;
         }
+        let deadline = std::time::Instant::now() + EVENT_WAIT;
+        let startup = std::mem::take(&mut self.camera_startup);
+        self.wait_output(deadline)?;
+        if let Some(sample) = self.drain()? {
+            return Ok(sample);
+        }
+        // Some camera transforms announce their sequence header only after
+        // consuming the first input. Do not resubmit it or reset the deadline.
+        if !startup {
+            return Err(Error::EncodeRejected("unexpected encoder format change"));
+        }
+        self.accept_camera_output()?;
+        self.wait_output(deadline)?;
+        self.drain()?
+            .ok_or(Error::EncodeRejected("repeated encoder format change"))
+    }
+
+    fn wait_output(&mut self, deadline: std::time::Instant) -> Result<(), Error> {
         if let Some(events) = &mut self.events {
-            match events.take_output(std::time::Instant::now() + EVENT_WAIT) {
+            match events.take_output(deadline) {
                 Waited::Ready => {}
                 Waited::TimedOut => return Err(Error::EncodeRejected("encoder output timed out")),
                 Waited::Ended => return Err(Error::EncodeRejected("encoder output events ended")),
             }
         }
-        self.drain()
+        Ok(())
     }
 
-    unsafe fn drain(&self) -> Result<MfSample, Error> {
+    /// Keep the negotiated geometry, codec and cadence. The camera publisher
+    /// also validates the actual SPS, PPS and IDR before announcing the stream.
+    unsafe fn accept_camera_output(&mut self) -> Result<(), Error> {
+        for index in 0..16 {
+            let offered = self
+                .transform
+                .GetOutputAvailableType(0, index)
+                .map_err(|err| rejected("GetOutputAvailableType", err))?;
+            if offered.GetGUID(&MF_MT_MAJOR_TYPE).ok() != Some(MFMediaType_Video)
+                || offered.GetGUID(&MF_MT_SUBTYPE).ok()
+                    != Some(crate::transform::subtype(self.codec))
+                || offered.GetUINT64(&MF_MT_FRAME_SIZE).ok()
+                    != Some(pack_hi_lo(self.width, self.height))
+                || offered.GetUINT64(&MF_MT_FRAME_RATE).ok()
+                    != Some(pack_hi_lo(u32::from(self.frame_rate), 1))
+            {
+                continue;
+            }
+            self.transform
+                .SetOutputType(0, &offered, 0)
+                .map_err(|err| rejected("SetOutputType", err))?;
+            let info = self
+                .transform
+                .GetOutputStreamInfo(0)
+                .map_err(|err| rejected("GetOutputStreamInfo", err))?;
+            self.provides_samples =
+                info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
+            self.output_size = if info.cbSize == 0 {
+                self.width * self.height
+            } else {
+                info.cbSize
+            };
+            tracing::debug!(target: vnilink::trace::ENCODE, "accepted initial camera output format change");
+            return Ok(());
+        }
+        Err(Error::EncodeRejected("incompatible camera output format"))
+    }
+
+    /// None means the transform requested output renegotiation.
+    unsafe fn drain(&self) -> Result<Option<MfSample>, Error> {
         let mut buffers = [MFT_OUTPUT_DATA_BUFFER::default()];
         if !self.provides_samples {
             // SAFETY: the buffer and sample are created and owned here. `pSample` is taken back
@@ -909,6 +969,7 @@ impl WindowsEncoder {
         let _events = std::mem::ManuallyDrop::take(&mut buffers[0].pEvents);
         let sample = match processed {
             Ok(()) => sample.ok_or(Error::EncodeRejected("the encoder produced no frame"))?,
+            Err(err) if err.code() == MF_E_TRANSFORM_STREAM_CHANGE => return Ok(None),
             Err(err) if err.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
                 return Err(Error::EncodeRejected("the encoder produced no frame"));
             }
@@ -916,7 +977,7 @@ impl WindowsEncoder {
         };
         let bytes = sample_bytes(&sample).map_err(|err| rejected("read output", err))?;
         let header = sequence_header(&self.transform).unwrap_or_default();
-        Ok(MfSample { bytes, header })
+        Ok(Some(MfSample { bytes, header }))
     }
 }
 
