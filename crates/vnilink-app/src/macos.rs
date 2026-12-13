@@ -228,6 +228,21 @@ impl Drop for MacHost {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Advertise {
+    HostedDisplay,
+    SharedTopology,
+}
+
+impl Advertise {
+    fn displays(self, id: u64, mut list: Vec<vnilink::DisplayInfo>) -> Vec<vnilink::DisplayInfo> {
+        if self == Self::HostedDisplay {
+            list.retain(|display| display.id == id);
+        }
+        list
+    }
+}
+
 impl VnilinkCore {
     /// Call only after the user enables sharing and grants Screen Recording.
     /// Input coordinates use main-display logical points. Capture dimensions
@@ -243,6 +258,32 @@ impl VnilinkCore {
         pixel_height: u16,
         cursor_supported: bool,
     ) -> Result<MacHost, FfiError> {
+        self.open_display_host(
+            MainDisplay {
+                id: display_id,
+                width,
+                height,
+                pixel_width,
+                pixel_height,
+            },
+            cursor_supported,
+            Advertise::SharedTopology,
+        )
+    }
+
+    fn open_display_host(
+        &self,
+        display: MainDisplay,
+        cursor_supported: bool,
+        advertise: Advertise,
+    ) -> Result<MacHost, FfiError> {
+        let MainDisplay {
+            id: display_id,
+            width,
+            height,
+            pixel_width,
+            pixel_height,
+        } = display;
         if display_id == 0 {
             return Err(FfiError::InvalidSetting {
                 message: "a display id is invalid".into(),
@@ -276,14 +317,7 @@ impl VnilinkCore {
                 worker_core
                     .set_video_codecs(probe_all_codecs()?)
                     .map_err(crate::error::map_error)?;
-                publish_mac_topology(
-                    &worker_core,
-                    display_id,
-                    width,
-                    height,
-                    pixel_width,
-                    pixel_height,
-                )?;
+                publish_mac_topology(&worker_core, display, advertise)?;
                 if worker_stop.load(Ordering::Acquire) {
                     return Err(FfiError::Unsupported {
                         message: "Screen sharing did not start in time".into(),
@@ -327,14 +361,7 @@ impl VnilinkCore {
                     continue;
                 }
                 *worker_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                if let Err(error) = publish_mac_topology(
-                    &worker_core,
-                    display_id,
-                    width,
-                    height,
-                    pixel_width,
-                    pixel_height,
-                ) {
+                if let Err(error) = publish_mac_topology(&worker_core, display, advertise) {
                     *worker_error.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(error.to_string());
                     backoff.wait(&worker_stop);
@@ -514,14 +541,7 @@ impl VnilinkCore {
     /// Hosts `display` for paired computers, with the pointer sent apart so viewers draw it
     /// themselves; see [`VnilinkCore::mac_host`]. Call only once Screen Recording is allowed.
     pub fn host_display(&self, display: MainDisplay) -> Result<MacHost, FfiError> {
-        self.mac_host(
-            display.id,
-            display.width,
-            display.height,
-            display.pixel_width,
-            display.pixel_height,
-            true,
-        )
+        self.open_display_host(display, true, Advertise::HostedDisplay)
     }
 }
 
@@ -1306,16 +1326,21 @@ static TOPOLOGY_REVISION: AtomicU64 = AtomicU64::new(0);
 
 fn publish_mac_topology(
     core: &vnilink::Core,
-    display_id: u32,
-    width: u16,
-    _height: u16,
-    pixel_width: u16,
-    pixel_height: u16,
+    display: MainDisplay,
+    advertise: Advertise,
 ) -> Result<(), FfiError> {
+    let MainDisplay {
+        id: display_id,
+        width,
+        pixel_width,
+        pixel_height,
+        ..
+    } = display;
     let revision = TOPOLOGY_REVISION.fetch_add(1, Ordering::Relaxed) + 1;
     let id = u64::from(display_id);
     match vnilink_macos::list_displays(revision) {
         Ok(list) => {
+            let list = advertise.displays(id, list);
             let present = list.iter().any(|display| display.id == id);
             core.set_topology(revision, &list)
                 .map_err(crate::error::map_error)?;
@@ -1330,6 +1355,12 @@ fn publish_mac_topology(
             let current = core.topology().map_err(crate::error::map_error)?;
             if current.revision != 0 {
                 if current.displays.iter().any(|display| display.id == id) {
+                    if advertise == Advertise::HostedDisplay && current.displays.len() > 1 {
+                        let hosted = advertise.displays(id, current.displays.to_vec());
+                        return core
+                            .set_topology(revision, &hosted)
+                            .map_err(crate::error::map_error);
+                    }
                     return Ok(());
                 }
                 return Err(FfiError::InvalidSetting {
@@ -1587,6 +1618,27 @@ fn merge_host_cursor(
 #[cfg(test)]
 mod host_cursor_tests {
     use super::*;
+    #[test]
+    fn a_single_workbench_host_only_advertises_the_screen_it_captures() {
+        let screen = |id| vnilink::DisplayInfo {
+            id,
+            origin_x: 0,
+            origin_y: 0,
+            width: 1280,
+            height: 720,
+            rotation_deg: 0,
+            scale_percent: 100,
+            revision: 3,
+        };
+        let list = || vec![screen(1), screen(2)];
+        assert_eq!(
+            Advertise::HostedDisplay.displays(2, list()),
+            vec![screen(2)]
+        );
+        assert!(Advertise::HostedDisplay.displays(3, list()).is_empty());
+        assert_eq!(Advertise::SharedTopology.displays(2, list()), list());
+    }
+
     #[test]
     fn cursor_routes_selected_and_default_consumers_like_video() {
         let mut target = vnilink::VideoTarget {
