@@ -10,6 +10,8 @@
 //! themselves, so a design can also be drawn for another platform than the one it runs on.
 
 pub(crate) mod video;
+#[cfg(feature = "glass-probe")]
+pub use video::{Image, Texture, Upload};
 
 use gpui_kit::{Pixels, Point, TitlebarOptions, WindowDecorations, point, px};
 

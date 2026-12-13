@@ -78,6 +78,8 @@ pub use viewer::set_renderer_device;
 pub use viewer::VideoSurface;
 pub use viewer::{CameraViewer, CursorImage, CursorUpdate, DesktopViewer, Picture};
 pub use viewer_input::{hide_pointer, pressed_key_usage};
+#[cfg(feature = "test-probes")]
+pub use vnilink_media::measure::timecode::cells as timecode_cells;
 mod recording;
 #[cfg(windows)]
 mod windows;

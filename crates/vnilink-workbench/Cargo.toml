@@ -1,5 +1,6 @@
 [package]
 name = "vnilink-workbench"
+default-run = "vnilink-workbench"
 version.workspace = true
 edition = "2024"
 license.workspace = true
@@ -10,6 +11,11 @@ description = "VniLink's GPUI workbench: the window, its tabs, Home and the view
 [[bin]]
 name = "vnilink-workbench"
 path = "src/main.rs"
+
+[[bin]]
+name = "glass-probe"
+path = "src/glass_probe.rs"
+required-features = ["glass-probe"]
 
 [dependencies]
 # The screen a terminal tab draws: its grid, scrollback and the escape sequences that change
@@ -60,6 +66,7 @@ tempfile = "=3.27.0"
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "test-support"] }
 
 [features]
+glass-probe = ["vnilink-app/test-probes"]
 default = ["x11"]
 # Linux X11 needs libxkbcommon-x11; Wayland is always built.
 x11 = ["gpui-kit/x11"]

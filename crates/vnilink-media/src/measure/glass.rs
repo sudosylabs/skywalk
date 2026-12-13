@@ -91,7 +91,14 @@ pub fn read_latency(
         };
         last = frame.captured_at();
         pictures += 1;
+        let scan = Instant::now();
+        let observer_lag = last
+            .map(|at| scan.saturating_duration_since(at))
+            .unwrap_or_default()
+            .as_secs_f64()
+            * 1000.;
         let codes = find(&frame, 3);
+        let scan_ms = scan.elapsed().as_secs_f64() * 1000.;
         // The newest strip is the stimulus; its copy in the viewer is the
         // next older one. Equal values are the same strip read twice.
         let newest = codes
@@ -122,7 +129,7 @@ pub fn read_latency(
             .collect();
         writeln!(
             file,
-            r#"{{"shownMs":{at_ms:.3},"codes":[{}],"latencyMs":{}}}"#,
+            r#"{{"shownMs":{at_ms:.3},"observerLagMs":{observer_lag:.3},"scanMs":{scan_ms:.3},"codes":[{}],"latencyMs":{}}}"#,
             found.join(","),
             latency.map_or("null".to_owned(), |ms| ms.to_string()),
         )?;
