@@ -13,7 +13,8 @@
 //! copy), else a hardware transform reading NV12 from memory, the capture
 //! adapter's first, else Microsoft's software transform. What the encoder
 //! reads a picture from is reported with it ([`vnilink::EncoderInput`]).
-//! The camera uses Microsoft's software transform. Hardware transforms are asynchronous: input and output wait
+//! The camera defaults to the Microsoft transform and validates hardware output before use.
+//! Hardware transforms are asynchronous: input and output wait
 //! for their events ([`TransformEvents`]).
 //!
 //! The Microsoft transform writes 4-byte length prefixes. SPS and PPS are
@@ -294,25 +295,49 @@ impl WindowsEncoder {
         height: u16,
         frame_rate: u8,
         bitrate_bps: u32,
+        try_hardware: bool,
     ) -> Result<Self, Error> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(Error::InvalidFrame("NV12 width and height must be even"));
         }
-        Self::create_transform(
-            &H264Transform::software(),
-            &Settings {
-                width,
-                height,
-                frame_rate,
-                bitrate_bps,
-                codec: vnilink::VideoCodec::H264,
-                high: false,
-                matrix: YuvMatrix::Bt709,
-            },
-            true,
-            None,
-        )
-        .map_err(|_| Error::Unsupported("Media Foundation camera H.264"))
+        let settings = Settings {
+            width,
+            height,
+            frame_rate,
+            bitrate_bps,
+            codec: vnilink::VideoCodec::H264,
+            high: false,
+            matrix: YuvMatrix::Bt709,
+        };
+        // Limit startup to the preferred adapter. A second adapter can take
+        // seconds to enumerate. Admission still checks the emitted bitstream.
+        if try_hardware {
+            if let Some(first) = h264_encoders().next().filter(H264Transform::hardware) {
+                if let Ok(encoder) = Self::create_transform(&first, &settings, true, None) {
+                    return Ok(encoder);
+                }
+            }
+        }
+        Self::create_transform(&H264Transform::software(), &settings, true, None)
+            .map_err(|_| Error::Unsupported("Media Foundation camera H.264"))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn camera_nv12(
+        &mut self,
+        bytes: &[u8],
+        timestamp: u64,
+        params: &EncodeParams,
+    ) -> Result<EncodedSample, Error> {
+        let luma = self.width as usize * self.height as usize;
+        if bytes.len() != luma + luma / 2 {
+            return Err(Error::InvalidFrame("invalid NV12 camera frame"));
+        }
+        let (y, uv) = bytes.split_at(luma);
+        // SAFETY: both slices have the exact plane lengths and the encoder owns
+        // its transform on the camera worker's live Media Foundation apartment.
+        let sample = unsafe { self.encode_nv12(y, uv, timestamp, params) }?;
+        h264_access_unit(&sample.bytes, &sample.header, self.matrix)
     }
 
     #[cfg(windows)]
@@ -836,8 +861,10 @@ impl WindowsEncoder {
         params: &EncodeParams,
     ) -> Result<MfSample, Error> {
         if let Some(events) = &mut self.events {
-            if events.take_input(std::time::Instant::now() + EVENT_WAIT) != Waited::Ready {
-                return Err(Error::EncodeRejected("the encoder did not take the frame"));
+            match events.take_input(std::time::Instant::now() + EVENT_WAIT) {
+                Waited::Ready => {}
+                Waited::TimedOut => return Err(Error::EncodeRejected("encoder input timed out")),
+                Waited::Ended => return Err(Error::EncodeRejected("encoder input events ended")),
             }
         }
         // SAFETY: `transform` and `sample` are live COM objects used on the thread that owns
@@ -850,8 +877,10 @@ impl WindowsEncoder {
         })();
         processed.map_err(rejected)?;
         if let Some(events) = &mut self.events {
-            if events.take_output(std::time::Instant::now() + EVENT_WAIT) != Waited::Ready {
-                return Err(Error::EncodeRejected("the encoder produced no frame"));
+            match events.take_output(std::time::Instant::now() + EVENT_WAIT) {
+                Waited::Ready => {}
+                Waited::TimedOut => return Err(Error::EncodeRejected("encoder output timed out")),
+                Waited::Ended => return Err(Error::EncodeRejected("encoder output events ended")),
             }
         }
         self.drain()

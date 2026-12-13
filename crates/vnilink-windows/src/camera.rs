@@ -9,7 +9,7 @@
 //! asynchronous callbacks; no COM sample or borrowed native buffer crosses threads.
 // trace: records every ignored failure
 use crate::{
-    camera_format::{choose_mode, Format},
+    camera_format::{choose_mode, Format, SampleClock},
     WindowsEncoder,
 };
 use std::sync::{
@@ -202,10 +202,59 @@ impl HostCameraFactory for WindowsCameraFactory {
         Ok(backend)
     }
 }
+#[derive(Clone, Copy)]
+enum Layout {
+    Rgb(Format),
+    Nv12(usize),
+}
+
+enum Picture {
+    Rgb(RawFrame),
+    Nv12(Vec<u8>, u64),
+}
+
+struct Captured {
+    picture: Picture,
+    arrival: Instant,
+}
+
+impl Captured {
+    fn timestamp(&self) -> u64 {
+        match &self.picture {
+            Picture::Rgb(frame) => frame.timestamp_us(),
+            Picture::Nv12(_, timestamp) => *timestamp,
+        }
+    }
+
+    fn encode(
+        &self,
+        encoder: &mut WindowsEncoder,
+        params: &EncodeParams,
+    ) -> Result<vnilink_media::EncodedSample, Error> {
+        let sample = match &self.picture {
+            Picture::Rgb(frame) => encoder.encode(frame, params),
+            Picture::Nv12(bytes, timestamp) => encoder.camera_nv12(bytes, *timestamp, params),
+        }
+        .map_err(|error| {
+            tracing::debug!(target: vnilink::trace::CAMERA, %error, "camera transform rejected a picture");
+            Error::Unsupported("Windows camera encoding")
+        })?;
+        if params.force_keyframe && !sample.keyframe() {
+            return Err(Error::Unsupported("camera refresh frame"));
+        }
+        if sample.keyframe() {
+            crate::bitstream::camera_access_unit(sample.bytes())
+                .map_err(|_| Error::Unsupported("camera H.264 constrained baseline"))?;
+        }
+        Ok(sample)
+    }
+}
+
 #[implement(IMFSourceReaderCallback)]
 struct Callback {
-    format: Arc<Mutex<Option<Format>>>,
-    samples: SyncSender<Result<Option<RawFrame>, Error>>,
+    clock: Mutex<SampleClock>,
+    format: Arc<Mutex<Option<Layout>>>,
+    samples: SyncSender<Result<Option<Captured>, Error>>,
     source: Arc<CameraSource>,
     origin: Instant,
 }
@@ -215,7 +264,7 @@ impl IMFSourceReaderCallback_Impl for Callback_Impl {
         status: HRESULT,
         _: u32,
         flags: u32,
-        _: i64,
+        sensor_time: i64,
         sample: Ref<'_, IMFSample>,
     ) -> windows::core::Result<()> {
         if self.source.is_cancelled() {
@@ -231,16 +280,16 @@ impl IMFSourceReaderCallback_Impl for Callback_Impl {
         {
             Err(Error::Unsupported("camera device ended or changed format"))
         } else if let Some(sample) = sample.as_ref() {
-            // SAFETY: `sample` is the live sample the source reader passed to this callback, and
-            // `copy_sample` copies its pixels before the callback returns.
-            unsafe {
-                copy_sample(
-                    sample,
-                    *self.format.lock().unwrap_or_else(|p| p.into_inner()),
-                    self.origin.elapsed().as_micros().min(u64::MAX as u128) as u64,
-                )
-                .map(Some)
-            }
+            let arrival = Instant::now();
+            let timestamp = self
+                .clock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .stamp(sensor_time, self.origin.elapsed().as_micros() as u64);
+            let format = *self.format.lock().unwrap_or_else(|p| p.into_inner());
+            // SAFETY: copy while the callback owns the native sample.
+            unsafe { copy_picture(sample, format, timestamp) }
+                .map(|picture| Some(Captured { picture, arrival }))
         } else {
             Ok(None)
         };
@@ -262,6 +311,41 @@ impl IMFSourceReaderCallback_Impl for Callback_Impl {
         Ok(())
     }
 }
+unsafe fn copy_picture(
+    sample: &IMFSample,
+    layout: Option<Layout>,
+    timestamp: u64,
+) -> Result<Picture, Error> {
+    match layout.ok_or(Error::Unsupported("camera layout unavailable"))? {
+        Layout::Rgb(format) => copy_sample(sample, Some(format), timestamp).map(Picture::Rgb),
+        Layout::Nv12(length) => {
+            let buffer = native(sample.ConvertToContiguousBuffer())?;
+            let mut pixels = vec![0; length];
+            if let Ok(rows) = buffer.cast::<IMF2DBuffer>() {
+                if native(rows.GetContiguousLength())? as usize != length {
+                    return Err(Error::Unsupported("camera plane length"));
+                }
+                native(rows.ContiguousCopyTo(&mut pixels))?;
+            } else {
+                let mut data = std::ptr::null_mut();
+                let mut capacity = 0;
+                let mut used = 0;
+                native(buffer.Lock(&mut data, Some(&mut capacity), Some(&mut used)))?;
+                let valid = !data.is_null() && used <= capacity && used as usize == length;
+                if valid {
+                    // SAFETY: the live lock reports exactly the destination's byte length.
+                    pixels.copy_from_slice(std::slice::from_raw_parts(data, length));
+                }
+                native(buffer.Unlock())?;
+                if !valid {
+                    return Err(Error::Unsupported("camera plane length"));
+                }
+            }
+            Ok(Picture::Nv12(pixels, timestamp))
+        }
+    }
+}
+
 unsafe fn copy_sample(
     sample: &IMFSample,
     format: Option<Format>,
@@ -357,6 +441,22 @@ impl Drop for Capture {
         }
     }
 }
+// SAFETY: the caller holds the apartment and the live negotiated media type.
+unsafe fn nv12_layout(actual: &IMFMediaType, width: u16, pixels: usize) -> Result<Layout, Error> {
+    if native(actual.GetGUID(&MF_MT_SUBTYPE))? != MFVideoFormat_NV12
+        || actual.GetUINT32(&MF_MT_YUV_MATRIX) != Ok(MFVideoTransferMatrix_BT709.0 as u32)
+        || actual.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) != Ok(MFNominalRange_16_235.0 as u32)
+        || actual
+            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+            .unwrap_or(u32::from(width))
+            != u32::from(width)
+        || pixels > 32 * 1024 * 1024
+    {
+        return Err(Error::Unsupported("camera NV12 format"));
+    }
+    Ok(Layout::Nv12(pixels + pixels / 2))
+}
+
 fn run(
     mut config: CameraConfig,
     source: Arc<CameraSource>,
@@ -377,12 +477,13 @@ fn run(
     // Own activation immediately, including failures before reader creation.
     let partial = OwnedSource(media_source, activation);
     startup.check()?;
-    let (samples, receiver) = mpsc::sync_channel(2);
+    let (samples, receiver) = mpsc::sync_channel(1);
     let format = Arc::new(Mutex::new(None));
     let callback: IMFSourceReaderCallback = Callback {
         format: format.clone(),
         samples,
         source: source.clone(),
+        clock: Mutex::default(),
         origin: Instant::now(),
     }
     .into();
@@ -431,6 +532,7 @@ fn run(
                 },
             ));
         }
+        let mut nv12 = false;
         if let Some(mode) = choose_mode(&formats, config.width, config.fps) {
             let native_type = native(
                 capture
@@ -442,31 +544,40 @@ fn run(
                     .reader
                     .SetCurrentMediaType(stream, None, &native_type),
             )?;
+            // Avoid an RGB round trip only for a native, unscaled mode
+            // with the same range and matrix the encoder signals.
+            nv12 = formats[mode.native].0 == u32::from(mode.width)
+                && formats[mode.native].1 == u32::from(mode.height)
+                && nv12_layout(
+                    &native_type,
+                    mode.width,
+                    usize::from(mode.width) * usize::from(mode.height),
+                )
+                .is_ok();
             config.width = mode.width;
             config.height = mode.height;
             config.fps = mode.fps;
         }
-        let mt = native(MFCreateMediaType())?;
-        native(mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video))?;
-        native(mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32))?;
-        native(mt.SetUINT64(
-            &MF_MT_FRAME_SIZE,
-            (u64::from(config.width) << 32) | u64::from(config.height),
-        ))?;
-        native(mt.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(config.fps) << 32) | 1))?;
-        native(capture.reader.SetCurrentMediaType(
-            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-            None,
-            &mt,
-        ))?;
+        if !nv12 {
+            let mt = native(MFCreateMediaType())?;
+            native(mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video))?;
+            native(mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32))?;
+            native(mt.SetUINT64(
+                &MF_MT_FRAME_SIZE,
+                (u64::from(config.width) << 32) | u64::from(config.height),
+            ))?;
+            native(mt.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(config.fps) << 32) | 1))?;
+            native(capture.reader.SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                None,
+                &mt,
+            ))?;
+        }
         let actual = native(
             capture
                 .reader
                 .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32),
         )?;
-        if native(actual.GetGUID(&MF_MT_SUBTYPE))? != MFVideoFormat_RGB32 {
-            return Err(Error::Unsupported("camera RGB32 conversion"));
-        }
         let size = native(actual.GetUINT64(&MF_MT_FRAME_SIZE))?;
         config.width = u16::try_from(size >> 32).map_err(|_| Error::Unsupported("camera width"))?;
         config.height =
@@ -480,39 +591,55 @@ fn run(
             u16::try_from(((rate >> 32) + u64::from(denominator) / 2) / u64::from(denominator))
                 .map_err(|_| Error::Unsupported("camera frame rate"))?;
         config.validate()?;
-        let stride = match actual.GetUINT32(&MF_MT_DEFAULT_STRIDE) {
-            Ok(stride) => stride as i32,
-            Err(_) => native(MFGetStrideForBitmapInfoHeader(
-                MFVideoFormat_RGB32.data1,
-                u32::from(config.width),
-            ))?,
+        let layout = if nv12 {
+            let pixels = usize::from(config.width) * usize::from(config.height);
+            nv12_layout(&actual, config.width, pixels)?
+        } else {
+            if native(actual.GetGUID(&MF_MT_SUBTYPE))? != MFVideoFormat_RGB32 {
+                return Err(Error::Unsupported("camera RGB32 conversion"));
+            }
+            let stride = match actual.GetUINT32(&MF_MT_DEFAULT_STRIDE) {
+                Ok(stride) => stride as i32,
+                Err(_) => native(MFGetStrideForBitmapInfoHeader(
+                    MFVideoFormat_RGB32.data1,
+                    u32::from(config.width),
+                ))?,
+            };
+            Layout::Rgb(Format {
+                width: config.width,
+                height: config.height,
+                stride,
+            })
         };
-        *format.lock().unwrap() = Some(Format {
-            width: config.width,
-            height: config.height,
-            stride,
-        });
+        *format.lock().unwrap_or_else(|p| p.into_inner()) = Some(layout);
     }
     startup.check()?;
     // This worker owns COM and MF for the encoder's entire lifetime. Avoid
     // acquiring an additional apartment/startup reference for each camera.
     // SAFETY: this worker owns COM and Media Foundation for the encoder's whole lifetime
     // (`_foundation` is dropped after it), which `open_camera` requires.
-    let mut encoder = unsafe {
-        WindowsEncoder::open_camera(config.width, config.height, config.fps as u8, 4_000_000)
-    }
-    .map_err(|_| Error::Unsupported("Windows camera encoder"))?;
+    let open = |hardware| {
+        unsafe {
+            WindowsEncoder::open_camera(
+                config.width,
+                config.height,
+                config.fps as u8,
+                4_000_000,
+                hardware,
+            )
+        }
+        .map_err(|_| Error::Unsupported("Windows camera encoder"))
+    };
+    let mut encoder = open(
+        std::env::var_os("VNILINK_CAMERA_HARDWARE").as_deref() == Some(std::ffi::OsStr::new("1")),
+    )?;
     let mut announced = false;
     let mut last_frame = Instant::now();
-    loop {
+    let request = || {
         if source.is_cancelled() {
             return Ok(());
         }
-        if !announced {
-            startup.check()?;
-        }
-        // SAFETY: `capture.reader` is alive and `ReadSample` is asynchronous: it hands the
-        // sample to the callback and takes no pointers from us.
+        // SAFETY: one outstanding asynchronous read, no borrowed output pointers.
         unsafe {
             native(capture.reader.ReadSample(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
@@ -521,8 +648,12 @@ fn run(
                 None,
                 None,
                 None,
-            ))?;
+            ))
         }
+    };
+    startup.check()?;
+    request()?;
+    loop {
         let sample = loop {
             if source.is_cancelled() {
                 return Ok(());
@@ -539,32 +670,52 @@ fn run(
                 Err(_) => return Err(Error::Unsupported("camera callback ended")),
             }
         };
+        if !announced {
+            startup.check()?;
+        }
+        // The next callback can copy during conversion and encoding.
+        // Another read is impossible until this worker drains that slot.
+        request()?;
         let Some(frame) = sample else {
             continue;
         };
-        last_frame = Instant::now();
-        let keyframe = !announced || source.take_keyframe_request();
-        let encoded = encoder
-            .encode(
-                &frame,
-                &EncodeParams {
-                    bitrate_bps: 4_000_000,
-                    frame_rate: config.fps as u8,
-                    force_keyframe: keyframe,
-                    recovery: false,
-                },
-            )
-            .map_err(|_| Error::Unsupported("Windows camera encoding"))?;
-        if !announced && !encoded.keyframe() {
+        if frame.arrival.elapsed() > Duration::from_millis(200) {
             continue;
         }
-        if encoded.keyframe() {
-            crate::bitstream::camera_access_unit(encoded.bytes())
-                .map_err(|_| Error::Unsupported("camera H.264 constrained baseline"))?;
+        last_frame = Instant::now();
+        let requested = source.take_keyframe_request();
+        let mut params = EncodeParams {
+            bitrate_bps: 4_000_000,
+            frame_rate: config.fps as u8,
+            force_keyframe: !announced || requested,
+            recovery: false,
+        };
+        let encoded = match frame.encode(&mut encoder, &params) {
+            Ok(encoded) => encoded,
+            Err(_) if encoder.hardware() => {
+                if !announced {
+                    startup.check()?;
+                }
+                if source.is_cancelled() {
+                    return Ok(());
+                }
+                tracing::warn!(target:vnilink::trace::CAMERA,"camera switching to software H.264");
+                drop(encoder);
+                encoder = open(false)?;
+                params.force_keyframe = true;
+                frame.encode(&mut encoder, &params)?
+            }
+            Err(error) => return Err(error),
+        };
+        if !announced {
+            startup.check()?;
+        }
+        if requested || !announced {
+            tracing::debug!(target:vnilink::trace::CAMERA, hardware=encoder.hardware(), callback_to_encode_us=frame.arrival.elapsed().as_micros() as u64,"camera refresh encoded");
         }
         source.publish(vnilink::EncodedFrame::h264(
             encoded.keyframe(),
-            frame.timestamp_us(),
+            frame.timestamp(),
             encoded.bytes().to_vec(),
         )?)?;
         if !announced {
@@ -585,15 +736,16 @@ mod tests {
     fn native_callback_copies_owned_rows_and_reports_device_end_without_a_camera() {
         let _foundation = Foundation::open().unwrap();
         let source = CameraSource::new();
-        let (samples, receiver) = mpsc::sync_channel(2);
+        let (samples, receiver) = mpsc::sync_channel(1);
         let callback: IMFSourceReaderCallback = Callback {
-            format: Arc::new(Mutex::new(Some(Format {
+            format: Arc::new(Mutex::new(Some(Layout::Rgb(Format {
                 width: 2,
                 height: 2,
                 stride: 8,
-            }))),
+            })))),
             samples,
             source: source.clone(),
+            clock: Mutex::default(),
             origin: Instant::now(),
         }
         .into();
@@ -612,10 +764,10 @@ mod tests {
             callback.OnReadSample(HRESULT(0), 0, 0, 0, &sample).unwrap();
             drop(sample);
             drop(buffer);
-            assert_eq!(
-                receiver.recv().unwrap().unwrap().unwrap().pixels(),
-                &[1; 16]
-            );
+            let Picture::Rgb(frame) = receiver.recv().unwrap().unwrap().unwrap().picture else {
+                panic!("expected RGB")
+            };
+            assert_eq!(frame.pixels(), &[1; 16]);
             callback
                 .OnReadSample(
                     HRESULT(0),
@@ -629,6 +781,61 @@ mod tests {
             source.close();
             callback.OnReadSample(HRESULT(0), 0, 0, 0, None).unwrap();
             assert!(receiver.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn synthetic_nv12_checks_the_camera_contract_before_publication() {
+        let _foundation = Foundation::open().unwrap();
+        let pixels = 640 * 480;
+        let mut bytes = vec![128; pixels + pixels / 2];
+        bytes[..pixels].fill(72);
+        let params = EncodeParams {
+            bitrate_bps: 4_000_000,
+            frame_rate: 30,
+            force_keyframe: true,
+            recovery: false,
+        };
+        // SAFETY: this test owns the calling apartment and MF until all
+        // samples and transforms have been released.
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(bytes.len() as u32).unwrap();
+            let mut start = std::ptr::null_mut();
+            buffer.Lock(&mut start, None, None).unwrap();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
+            buffer.Unlock().unwrap();
+            buffer.SetCurrentLength(bytes.len() as u32).unwrap();
+            let sample = MFCreateSample().unwrap();
+            sample.AddBuffer(&buffer).unwrap();
+            assert!(copy_picture(&sample, Some(Layout::Nv12(bytes.len() - 1)), 0).is_err());
+            let media = MFCreateMediaType().unwrap();
+            media.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).unwrap();
+            assert!(nv12_layout(&media, 640, pixels).is_err());
+            media
+                .SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)
+                .unwrap();
+            media
+                .SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)
+                .unwrap();
+            let layout = nv12_layout(&media, 640, pixels).unwrap();
+            let picture = copy_picture(&sample, Some(layout), 123).unwrap();
+            let frame = Captured {
+                picture,
+                arrival: Instant::now(),
+            };
+            let mut software = WindowsEncoder::open_camera(640, 480, 30, 4_000_000, false).unwrap();
+            assert!(frame.encode(&mut software, &params).unwrap().keyframe());
+            drop(software);
+            let mut preferred = WindowsEncoder::open_camera(640, 480, 30, 4_000_000, true).unwrap();
+            let hardware = preferred.hardware();
+            let result = frame.encode(&mut preferred, &params);
+            eprintln!(
+                "camera candidate hardware={hardware} accepted={}",
+                result.is_ok()
+            );
+            if !hardware {
+                assert!(result.is_ok());
+            }
         }
     }
 

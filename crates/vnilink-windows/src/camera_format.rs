@@ -147,6 +147,43 @@ impl Format {
         RawFrame::bgra(self.width, self.height, timestamp, pixels)
     }
 }
+/// Media Foundation uses 100 ns units with a device-specific origin.
+/// Rebase breaks in the device clock without moving recording time backwards.
+#[derive(Default)]
+pub(crate) struct SampleClock {
+    last: Option<(i64, u64)>,
+}
+
+impl SampleClock {
+    pub fn stamp(&mut self, device: i64, arrival: u64) -> u64 {
+        let stamp = match self.last {
+            None => arrival,
+            Some((previous, stamp)) => {
+                let delta = device.saturating_sub(previous) / 10;
+                let projected = stamp.saturating_add(delta.max(0) as u64);
+                let current = if delta > 0 && projected.abs_diff(arrival) <= 200_000 {
+                    projected
+                } else {
+                    arrival
+                };
+                current.max(stamp.saturating_add(1))
+            }
+        };
+        self.last = Some((device, stamp));
+        stamp
+    }
+}
+
+#[test]
+fn camera_timestamps_keep_sensor_spacing_and_rebase_discontinuities() {
+    let mut clock = SampleClock::default();
+    assert_eq!(clock.stamp(900_000, 20), 20);
+    assert_eq!(clock.stamp(1_200_000, 44_000), 30_020);
+    assert_eq!(clock.stamp(0, 50_000), 50_000);
+    assert_eq!(clock.stamp(0, 50_000), 50_001);
+    assert_eq!(clock.stamp(i64::MAX, 70_000), 70_000);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
