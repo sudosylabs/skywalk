@@ -55,6 +55,15 @@ impl Picture {
             "picture uploaded");
     }
 
+    /// The compositor accepted the draw. This timestamp is receiver-local.
+    pub fn record_submission(&self, at: std::time::Instant) {
+        let after_decode = at.saturating_duration_since(self.decoded).as_micros() as u64;
+        tracing::trace!(target: vnilink::trace::DECODE, role = ?self.role,
+            decode_to_submit_us = after_decode,
+            queue_to_submit_us = u64::from(self.timing.queued_us) + self.decode_us + after_decode,
+            "picture submitted");
+    }
+
     /// The picture's size in pixels.
     pub fn size(&self) -> (u16, u16) {
         (self.picture.width(), self.picture.height())
@@ -237,8 +246,8 @@ pub struct DesktopViewer {
 }
 
 impl DesktopViewer {
-    pub fn uploaded(&self, picture: &Picture) {
-        picture.record_upload();
+    pub fn submitted(&self, picture: &Picture, at: std::time::Instant) {
+        picture.record_submission(at);
         let mut last = lock(&self.presentation);
         let sample = (
             picture.hardware,

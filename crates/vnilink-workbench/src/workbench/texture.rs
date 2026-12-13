@@ -8,7 +8,85 @@
 //! A picture held on the GPU, for the tabs that show another computer's pictures.
 
 use gpui_kit::{Bounds, DevicePixels, DynamicTexture, Point, Size, Window};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// A successful upload only prepares a frame. The canvas acknowledges
+/// submission once, and the next poll retires it before replacing the texture.
+/// Submission is observable in GPUI. Physical scanout remains unknown.
+#[derive(Clone, Copy, Default)]
+enum Paint {
+    #[default]
+    Idle,
+    Waiting,
+    Submitted(Instant),
+    Rejected,
+}
+
+#[derive(Clone, Default)]
+pub struct Receipt(Rc<Cell<Paint>>);
+
+impl Receipt {
+    pub fn finish(&self, accepted: bool) {
+        if matches!(self.0.get(), Paint::Waiting) {
+            self.0.set(if accepted {
+                Paint::Submitted(Instant::now())
+            } else {
+                Paint::Rejected
+            });
+        }
+    }
+}
+
+pub struct Presentation<T> {
+    frame: Option<T>,
+    pub receipt: Receipt,
+    pub pending: Pending<T>,
+}
+
+impl<T> Default for Presentation<T> {
+    fn default() -> Self {
+        Self {
+            frame: None,
+            receipt: Receipt::default(),
+            pending: Pending::default(),
+        }
+    }
+}
+
+impl<T> Presentation<T> {
+    pub fn prepare(&mut self, frame: T) {
+        debug_assert!(self.frame.is_none());
+        self.frame = Some(frame);
+        self.receipt.0.set(Paint::Waiting);
+    }
+
+    /// Keep a failed final frame for a bounded retry. Never advance the
+    /// displayed state from a texture update alone.
+    pub fn poll(&mut self, now: Instant, submitted: impl FnOnce(T, Instant)) -> bool {
+        match self.receipt.0.get() {
+            Paint::Waiting => return false,
+            Paint::Idle => return true,
+            Paint::Submitted(at) => {
+                self.pending = Pending::default();
+                submitted(self.frame.take().expect("prepared picture"), at);
+            }
+            Paint::Rejected => {
+                self.pending
+                    .retry(self.frame.take().expect("prepared picture"), now);
+            }
+        }
+        self.receipt.0.set(Paint::Idle);
+        true
+    }
+
+    pub fn accepted(&self) -> Option<&T> {
+        self.frame
+            .as_ref()
+            .filter(|_| matches!(self.receipt.0.get(), Paint::Submitted(_)))
+    }
+}
 
 /// Keep the last failed upload until another picture supersedes it. The
 /// decoder owns the latest frame while the canvas is waiting for paint.
@@ -115,6 +193,32 @@ fn device_size(size: Size<u32>) -> Size<DevicePixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_successful_draw_acknowledges_a_prepared_frame() {
+        let now = Instant::now();
+        let mut p = Presentation::default();
+        p.prepare(7);
+        let unexpected = |_, _| panic!("unsubmitted frame");
+        assert!(!p.poll(now, unexpected));
+        p.receipt.finish(false);
+        assert!(p.poll(now, unexpected));
+        let retry = p
+            .pending
+            .next(now + Duration::from_secs(2), || None)
+            .unwrap();
+        p.prepare(retry);
+        p.receipt.finish(true);
+        p.receipt.finish(false);
+        assert_eq!(p.accepted(), Some(&7));
+        assert!(p.poll(now, |frame, _| assert_eq!(frame, 7)));
+        assert!(p.poll(now, unexpected));
+        let retired = p.receipt.clone();
+        p = Presentation::default();
+        p.prepare(8);
+        retired.finish(true);
+        assert!(!p.poll(now, unexpected));
+    }
+
     #[test]
     fn upload_backoff_preserves_final_frame_but_prefers_fresher_work() {
         let now = Instant::now();

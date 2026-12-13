@@ -122,7 +122,7 @@ pub struct RemoteTab {
     session: Entity<DesktopSession>,
     focus: FocusHandle,
     picture: Option<Texture>,
-    pending: Pending<Frame>,
+    presentation: super::texture::Presentation<Frame>,
     cursor: Cursor,
     /// The display the picture shows, and the layout version the picture came with.
     display: Option<(FfiDisplay, u64)>,
@@ -133,8 +133,6 @@ pub struct RemoteTab {
     shown: Rc<Cell<Bounds<Pixels>>>,
     /// The pointer over the tab, which a picture at its original size follows.
     pointer: Rc<Cell<Option<Point<Pixels>>>>,
-    /// Whether the picture was painted since the last upload; a hidden tab uploads none.
-    painted: Rc<Cell<bool>>,
     wheel: Wheel,
     modifiers: HeldModifiers,
     /// The buttons and keys the other computer was told are down, so each comes up once.
@@ -257,14 +255,13 @@ impl RemoteTab {
             session,
             focus,
             picture: None,
-            pending: Pending::default(),
+            presentation: Default::default(),
             cursor: Cursor::default(),
             display: None,
             picture_size,
             area: Rc::default(),
             shown: Rc::default(),
             pointer: Rc::default(),
-            painted: Rc::new(Cell::new(true)),
             wheel: Wheel::default(),
             modifiers: HeldModifiers::default(),
             pressed: Vec::new(),
@@ -290,7 +287,7 @@ impl RemoteTab {
         let live = self.session.read(cx).desktop().is_some();
         match (live, self.frames.is_some()) {
             (true, false) => {
-                self.painted.set(true);
+                self.presentation = Default::default();
                 self.bar.reveal(cx);
                 self.frames = Some(cx.spawn_in(window, async move |this, cx| {
                     loop {
@@ -305,7 +302,8 @@ impl RemoteTab {
             (false, true) => {
                 self.frames = None;
                 self.picture = None;
-                self.pending = Pending::default();
+                self.presentation = Default::default();
+                self.shown.set(Bounds::default());
                 self.display = None;
                 self.pressed.clear();
                 self.keys.clear();
@@ -326,11 +324,35 @@ impl RemoteTab {
             self.frames = None;
             return false;
         };
-        if !self.painted.get() {
+        let mut submitted = None;
+        if !self
+            .presentation
+            .poll(Instant::now(), |frame, at| submitted = Some((frame, at)))
+        {
             return true;
         }
-        if let Some(frame) = self.pending.next(Instant::now(), || desktop.viewer.poll()) {
-            self.show(frame, &desktop, window, cx);
+        if let Some((frame, at)) = submitted {
+            desktop.viewer.submitted(&frame, at);
+            let (id, revision) = frame.display();
+            self.session
+                .update(cx, |session, cx| session.show_arriving(id, cx));
+            if self.display.as_ref().map(|(display, at)| (display.id, *at)) != Some((id, revision))
+            {
+                let display = desktop.service.topology().ok().and_then(|displays| {
+                    displays
+                        .into_iter()
+                        .find(|display| display.id == id && display.revision == revision)
+                });
+                self.display = display.map(|display| (display, revision));
+                cx.notify();
+            }
+        }
+        if let Some(frame) = self
+            .presentation
+            .pending
+            .next(Instant::now(), || desktop.viewer.poll())
+        {
+            self.show(frame, window, cx);
         }
         if let Some(update) = desktop.viewer.poll_cursor() {
             self.move_cursor(update, desktop.viewer.separate_cursor());
@@ -349,13 +371,7 @@ impl RemoteTab {
         true
     }
 
-    fn show(
-        &mut self,
-        frame: Frame,
-        desktop: &Desktop,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show(&mut self, frame: Frame, window: &mut Window, cx: &mut Context<Self>) {
         match Texture::show(
             &mut self.picture,
             frame.size(),
@@ -364,28 +380,24 @@ impl RemoteTab {
             window,
         ) {
             Upload::Failed => {
-                self.pending.retry(frame, Instant::now());
+                self.presentation.pending.retry(frame, Instant::now());
                 return;
             }
             Upload::Replaced => cx.notify(),
             Upload::Updated => {}
         }
-        self.pending = Pending::default();
-        self.painted.set(false);
-        window.refresh();
-        desktop.viewer.uploaded(&frame);
-        let (id, revision) = frame.display();
-        self.session
-            .update(cx, |session, cx| session.show_arriving(id, cx));
-        if self.display.as_ref().map(|(display, at)| (display.id, *at)) != Some((id, revision)) {
-            let display = desktop
-                .service
-                .topology()
-                .ok()
-                .and_then(|displays| displays.into_iter().find(|display| display.id == id));
-            self.display = display.map(|display| (display, revision));
-            cx.notify();
+        frame.record_upload();
+        if self
+            .display
+            .as_ref()
+            .map(|(display, rev)| (display.id, *rev))
+            != Some(frame.display())
+        {
+            // No stale pointer mapping between the draw and its acknowledgement.
+            self.display = None;
         }
+        self.presentation.prepare(frame);
+        window.refresh();
     }
 
     fn move_cursor(&mut self, update: CursorUpdate, separate: bool) {
@@ -679,7 +691,7 @@ impl RemoteTab {
         let choice = self.picture_size;
         let (area_cell, shown_cell) = (self.area.clone(), self.shown.clone());
         let pointer = self.pointer.clone();
-        let painted = self.painted.clone();
+        let receipt = self.presentation.receipt.clone();
         let picture = self
             .picture
             .as_ref()
@@ -704,24 +716,28 @@ impl RemoteTab {
                     choice,
                     pointer.get(),
                 );
-                shown_cell.set(at);
                 Some(at)
             },
             move |area, at, window, cx| {
-                painted.set(true);
                 if let Some((focus, tab)) = input {
                     window.handle_input(&focus, ElementInputHandler::new(area, tab), cx);
                 }
                 let (Some((texture, picture_size)), Some(at)) = (picture, at) else {
+                    receipt.finish(false);
+                    shown_cell.set(Bounds::default());
                     vnilink_app::hide_pointer(false);
                     return;
                 };
                 let mut overlay = false;
                 window.with_content_mask(Some(gpui_kit::ContentMask { bounds: area }), |window| {
                     if let Err(error) = window.paint_dynamic_texture(at, texture) {
+                        receipt.finish(false);
+                        shown_cell.set(Bounds::default());
                         tracing::debug!(%error, "the picture was not painted");
                         return;
                     }
+                    shown_cell.set(at);
+                    receipt.finish(true);
                     let Some((image, image_size, (hot_x, hot_y), (x, y))) = cursor else {
                         return;
                     };

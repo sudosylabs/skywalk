@@ -119,8 +119,7 @@ pub struct CameraTab {
     session: Entity<CameraSession>,
     focus: FocusHandle,
     picture: Option<Texture>,
-    painted: Rc<Cell<bool>>,
-    pending: super::texture::Pending<Frame>,
+    presentation: super::texture::Presentation<Frame>,
     /// The size of the picture shown, which places it whether or not the GPU holds it.
     picture_size: Option<gpui_kit::Size<u32>>,
     /// The picture shown, for Take Picture.
@@ -221,8 +220,7 @@ impl CameraTab {
             session,
             focus: cx.focus_handle(),
             picture: None,
-            painted: Rc::new(Cell::new(true)),
-            pending: Default::default(),
+            presentation: Default::default(),
             picture_size: None,
             shown: None,
             whole: true,
@@ -267,8 +265,7 @@ impl CameraTab {
                 self.picture = None;
                 self.picture_size = None;
                 self.shown = None;
-                self.painted.set(true);
-                self.pending = Default::default();
+                self.presentation = Default::default();
             }
             _ => {}
         }
@@ -283,10 +280,21 @@ impl CameraTab {
         }
         use super::texture::Upload;
         use std::time::Instant;
-        if !self.painted.get() {
+        let first = self.shown.is_none();
+        if !self.presentation.poll(Instant::now(), |frame, at| {
+            frame.record_submission(at);
+            self.shown = Some(frame);
+        }) {
             return true;
         }
-        if let Some(frame) = self.pending.next(Instant::now(), || session.poll()) {
+        let next = self
+            .presentation
+            .pending
+            .next(Instant::now(), || session.poll());
+        if first && self.shown.is_some() {
+            cx.notify();
+        }
+        if let Some(frame) = next {
             let size = frame.size();
             match Texture::show(
                 &mut self.picture,
@@ -296,24 +304,27 @@ impl CameraTab {
                 window,
             ) {
                 Upload::Failed => {
-                    self.pending.retry(frame, Instant::now());
+                    self.presentation.pending.retry(frame, Instant::now());
                     return true;
                 }
                 Upload::Updated => {}
                 Upload::Replaced => cx.notify(),
             }
-            self.pending = Default::default();
-            self.painted.set(false);
             self.picture_size = Some(size);
             frame.record_upload();
-            self.shown = Some(frame);
+            self.presentation.prepare(frame);
             window.refresh();
         }
         true
     }
 
     fn take_picture(&mut self, _: &TakePicture, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(frame) = self.shown.clone() else {
+        let Some(frame) = self
+            .presentation
+            .accepted()
+            .or(self.shown.as_ref())
+            .cloned()
+        else {
             return;
         };
         self.session
@@ -343,7 +354,7 @@ impl CameraTab {
         let picture_size = self.picture_size;
         let whole = self.whole;
         let drawn = self.drawn.clone();
-        let painted = self.painted.clone();
+        let receipt = self.presentation.receipt.clone();
         canvas(
             move |area, _, _| {
                 let at = picture_size.map(|size| placement(size, area, whole));
@@ -351,13 +362,16 @@ impl CameraTab {
                 at
             },
             move |area, at, window, _| {
-                painted.set(true);
                 let (Some(texture), Some(at)) = (texture, at) else {
+                    receipt.finish(false);
                     return;
                 };
                 window.with_content_mask(Some(gpui_kit::ContentMask { bounds: area }), |window| {
                     if let Err(error) = window.paint_dynamic_texture(at, texture) {
+                        receipt.finish(false);
                         tracing::debug!(%error, "the camera's picture was not painted");
+                    } else {
+                        receipt.finish(true);
                     }
                 });
             },
