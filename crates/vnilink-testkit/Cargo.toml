@@ -10,6 +10,13 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+native-probes = ["vnilink-audio/native"]
+
+[[example]]
+name = "native_media"
+required-features = ["native-probes"]
+
 [dependencies]
 blake3 = "=1.8.7"
 # A relay on this computer for the relay suite (`relay.rs`), and the proxy

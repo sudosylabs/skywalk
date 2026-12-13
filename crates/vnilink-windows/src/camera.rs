@@ -734,11 +734,14 @@ fn run(
         if requested || !announced {
             tracing::debug!(target:vnilink::trace::CAMERA, hardware=encoder.hardware(), callback_to_encode_us=frame.arrival.elapsed().as_micros() as u64,"camera refresh encoded");
         }
-        source.publish(vnilink::EncodedFrame::h264(
-            encoded.keyframe(),
-            frame.timestamp(),
-            encoded.bytes().to_vec(),
-        )?)?;
+        source.publish(
+            vnilink::EncodedFrame::h264(
+                encoded.keyframe(),
+                frame.timestamp(),
+                encoded.bytes().to_vec(),
+            )?
+            .with_captured_at(frame.arrival),
+        )?;
         if !announced {
             startup.check()?;
             ready
