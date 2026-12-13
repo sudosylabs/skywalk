@@ -263,6 +263,8 @@ fn open_tab_sample<T: tabs::TabItem>(
 
 fn main() {
     vnilink_log::install();
+    #[cfg(windows)]
+    vnilink_app::set_renderer_device(gpui_d3d11::fast::presentation_device);
     // A release built with `dev-channel` (`cargo xtask bundle --dev`) keeps a development
     // build's installation, apart from the release's.
     let channel = if cfg!(feature = "dev-channel") {

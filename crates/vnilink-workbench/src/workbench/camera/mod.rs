@@ -296,13 +296,7 @@ impl CameraTab {
         }
         if let Some(frame) = next {
             let size = frame.size();
-            match Texture::show(
-                &mut self.picture,
-                size,
-                frame.pixels(),
-                frame.stride() as u32,
-                window,
-            ) {
+            match Texture::show(&mut self.picture, &frame, window) {
                 Upload::Failed => {
                     self.presentation.pending.retry(frame, Instant::now());
                     return true;
@@ -350,7 +344,7 @@ impl CameraTab {
     }
 
     fn picture(&self) -> AnyElement {
-        let texture = self.picture.as_ref().map(|picture| picture.texture);
+        let texture = self.picture.as_ref().map(|picture| picture.texture.clone());
         let picture_size = self.picture_size;
         let whole = self.whole;
         let drawn = self.drawn.clone();
@@ -367,7 +361,7 @@ impl CameraTab {
                     return;
                 };
                 window.with_content_mask(Some(gpui_kit::ContentMask { bounds: area }), |window| {
-                    if let Err(error) = window.paint_dynamic_texture(at, texture) {
+                    if let Err(error) = texture.paint(at, window) {
                         receipt.finish(false);
                         tracing::debug!(%error, "the camera's picture was not painted");
                     } else {

@@ -660,7 +660,7 @@ fn gpu_present() -> Result<(), String> {
     }
 }
 
-fn adapter_devices() -> Vec<(
+pub(super) fn adapter_devices() -> Vec<(
     String,
     windows::Win32::Graphics::Direct3D11::ID3D11Device,
     windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,

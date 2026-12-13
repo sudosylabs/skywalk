@@ -54,6 +54,8 @@ pub use pixels::raw_frame_from_bgra;
 #[cfg(target_os = "macos")]
 pub use pixels::raw_frame_from_pixel_buffer;
 #[cfg(target_os = "macos")]
+pub use pixels::MacPicture;
+#[cfg(target_os = "macos")]
 pub use snapshot::{screen_capture_allowed, MacSnapshot};
 
 #[cfg(test)]

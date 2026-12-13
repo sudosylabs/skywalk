@@ -5,8 +5,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Desktop pictures kept on the GPU that captured them, and their
-//! conversion to NV12 there.
+//! Desktop capture and viewer presentation on D3D11 devices.
+//! The viewer converts an NV12 decoder slice into an immutable BGRA
+//! texture on the renderer device in [`presentation`].
 //!
 //! Desktop Duplication hands out its picture until the next `ReleaseFrame`,
 //! so the capture copies it into a pooled texture on the same GPU
@@ -185,7 +186,7 @@ impl TexturePool {
     }
 }
 
-/// A desktop picture in a texture on the GPU that captured it.
+/// A captured or decoded picture in a BGRA texture on its original device.
 pub struct WindowsPicture {
     pooled: Arc<Pooled>,
     device: ID3D11Device,
@@ -200,7 +201,7 @@ unsafe impl Send for WindowsPicture {}
 unsafe impl Sync for WindowsPicture {}
 
 impl WindowsPicture {
-    pub(crate) fn texture(&self) -> &ID3D11Texture2D {
+    pub fn texture(&self) -> &ID3D11Texture2D {
         &self.pooled.texture
     }
 
@@ -413,10 +414,13 @@ impl Nv12Converter {
     }
 }
 
+mod presentation;
+pub(crate) use presentation::Presentation;
+
 /// Converted pictures a converter keeps in turn.
 const OUTPUTS: usize = 3;
 
-/// A device that captured pictures live on, for opening an encoder on it.
+/// The device shared with a Media Foundation encoder or decoder.
 #[derive(Clone)]
 pub struct GpuDevice(ID3D11Device);
 
@@ -432,6 +436,20 @@ impl GpuDevice {
 
     pub(crate) fn device(&self) -> &ID3D11Device {
         &self.0
+    }
+
+    /// Bind one transform to the device that owns its pictures.
+    pub(crate) unsafe fn manager(
+        &self,
+    ) -> windows::core::Result<windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager> {
+        use windows::Win32::Media::MediaFoundation::MFCreateDXGIDeviceManager;
+        let mut token = 0u32;
+        let mut manager = None;
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+        let manager = manager
+            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        manager.ResetDevice(self.device(), token)?;
+        Ok(manager)
     }
 
     /// The adapter the device is on.

@@ -9,6 +9,8 @@
 //! font and the key that holds shortcuts. Views ask [`Platform`] and never test `target_os`
 //! themselves, so a design can also be drawn for another platform than the one it runs on.
 
+pub(crate) mod video;
+
 use gpui_kit::{Pixels, Point, TitlebarOptions, WindowDecorations, point, px};
 
 use crate::theme::{Material, Scheme};

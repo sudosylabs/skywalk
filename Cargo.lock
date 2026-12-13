@@ -3350,8 +3350,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-apple"
 version = "0.1.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d73a409cf2372fe37eab323b81541ba73ac6524ed72ce44337b91e2ee7c7e4f"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3389,8 +3387,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-d3d11"
 version = "0.1.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9a3ddb41a49eae2cb49e31febcbd1cbfd8d587e58e1afcc7d2a09530ed6a426"
 dependencies = [
  "anyhow",
  "etagere",
@@ -10686,6 +10682,8 @@ dependencies = [
  "getrandom 0.2.17",
  "keyring",
  "libc",
+ "objc2-core-foundation",
+ "objc2-core-video",
  "rusqlite",
  "serde",
  "serde_json",
@@ -10700,6 +10698,7 @@ dependencies = [
  "vnilink-media",
  "vnilink-windows",
  "windows 0.61.3",
+ "windows 0.62.2",
  "zeroize",
 ]
 
@@ -10841,10 +10840,14 @@ dependencies = [
  "dirs",
  "fluent-typed",
  "futures",
+ "gpui-fast-apple",
+ "gpui-fast-d3d11",
  "gpui-kit",
  "jiff 1.1.0",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-video",
  "objc2-service-management",
  "png",
  "raw-window-handle",

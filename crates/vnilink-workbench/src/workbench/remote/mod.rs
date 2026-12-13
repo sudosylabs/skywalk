@@ -372,13 +372,7 @@ impl RemoteTab {
     }
 
     fn show(&mut self, frame: Frame, window: &mut Window, cx: &mut Context<Self>) {
-        match Texture::show(
-            &mut self.picture,
-            frame.size(),
-            frame.pixels(),
-            frame.stride() as u32,
-            window,
-        ) {
+        match Texture::show(&mut self.picture, &frame, window) {
             Upload::Failed => {
                 self.presentation.pending.retry(frame, Instant::now());
                 return;
@@ -695,20 +689,21 @@ impl RemoteTab {
         let picture = self
             .picture
             .as_ref()
-            .map(|picture| (picture.texture, picture.size));
+            .map(|picture| (picture.texture.clone(), picture.size));
         let cursor = self
             .cursor
             .image
             .as_ref()
             .filter(|_| self.cursor.separate && self.cursor.visible)
-            .map(|(image, hotspot)| (image.texture, image.size, *hotspot, self.cursor.at));
+            .map(|(image, hotspot)| (image.texture.clone(), image.size, *hotspot, self.cursor.at));
+        let dimensions = picture.as_ref().map(|(_, size)| *size);
         // Input methods talk to the picture only while what is typed goes as characters.
         let takes_text = self.controlled(cx).is_some() && Self::typing(cx) == Typing::Characters;
         let input = takes_text.then(|| (self.focus.clone(), cx.entity()));
         canvas(
             move |area, window, _| {
                 area_cell.set(area);
-                let (_, picture_size) = picture?;
+                let picture_size = dimensions?;
                 let at = placement(
                     picture_size,
                     area,
@@ -730,7 +725,7 @@ impl RemoteTab {
                 };
                 let mut overlay = false;
                 window.with_content_mask(Some(gpui_kit::ContentMask { bounds: area }), |window| {
-                    if let Err(error) = window.paint_dynamic_texture(at, texture) {
+                    if let Err(error) = texture.paint(at, window) {
                         receipt.finish(false);
                         shown_cell.set(Bounds::default());
                         tracing::debug!(%error, "the picture was not painted");
@@ -747,9 +742,7 @@ impl RemoteTab {
                         px(image_size.width as f32 * scale),
                         px(image_size.height as f32 * scale),
                     );
-                    if let Err(error) =
-                        window.paint_dynamic_texture(Bounds::new(origin, drawn), image)
-                    {
+                    if let Err(error) = image.paint(Bounds::new(origin, drawn), window) {
                         tracing::debug!(%error, "the cursor was not painted");
                     } else {
                         let (hotspot, _) = local_point((x, y), picture_size, at);

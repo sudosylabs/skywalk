@@ -72,6 +72,10 @@ pub use permissions::{
 mod power;
 mod viewer;
 mod viewer_input;
+#[cfg(windows)]
+pub use viewer::set_renderer_device;
+#[cfg(any(windows, target_os = "macos"))]
+pub use viewer::VideoSurface;
 pub use viewer::{CameraViewer, CursorImage, CursorUpdate, DesktopViewer, Picture};
 pub use viewer_input::{hide_pointer, pressed_key_usage};
 mod recording;

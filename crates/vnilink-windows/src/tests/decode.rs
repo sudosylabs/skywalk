@@ -163,3 +163,76 @@ fn solid(width: u16, height: u16, timestamp_us: u64, b: u8, g: u8, r: u8) -> Raw
     }
     RawFrame::bgra(width, height, timestamp_us, pixels).unwrap()
 }
+
+/// Run separately on a signed-in Windows desktop with video acceleration.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a D3D11 video device"]
+fn present_decoder_surfaces() {
+    let mut encoder =
+        WindowsEncoder::open(1280, 720, 30, 4_000_000, vnilink::YuvMatrix::Bt709).unwrap();
+    let mut stream = Vec::new();
+    for index in 0..60 {
+        let t = index * 33333;
+        let level = (30 + index * 31 % 190) as u8;
+        let sample = encoder
+            .encode(
+                &solid(1280, 720, t, 14, 30, level),
+                &EncodeParams {
+                    force_keyframe: index % 30 == 0,
+                    recovery: false,
+                    bitrate_bps: 4_000_000,
+                    frame_rate: 30,
+                },
+            )
+            .unwrap();
+        stream.push((
+            EncodedFrame::h264(sample.keyframe(), t, sample.bytes().to_vec()).unwrap(),
+            level,
+        ));
+    }
+    let mut native = 0;
+    for (name, device, _) in super::encode_tests::adapter_devices() {
+        for gpu in [false, true] {
+            let mut decoder = if gpu {
+                WindowsDecoder::on_device(device.clone())
+            } else {
+                WindowsDecoder::new()
+            };
+            let mut times = Vec::new();
+            let mut imported = 0;
+            let mut retained = None;
+            for (frame, level) in &stream {
+                let start = std::time::Instant::now();
+                let picture = decoder.decode(frame).unwrap();
+                times.push(start.elapsed().as_micros());
+                if picture.native_picture().is_some() {
+                    imported += 1;
+                }
+                let pixel = &picture.row(360)[2560..2564];
+                assert!(
+                    pixel[2].abs_diff(*level) < 12 && pixel[0].abs_diff(14) < 12,
+                    "{name} output {pixel:?} red expected {level}"
+                );
+                retained.get_or_insert(picture);
+            }
+            drop(decoder);
+            assert!(
+                retained.unwrap().row(360)[2562].abs_diff(30) < 12,
+                "the oldest surface must not be overwritten"
+            );
+            times.sort_unstable();
+            eprintln!(
+                "{name} gpu={gpu} native={imported}/60 decode_us p50={} p95={} max={}",
+                times[30], times[56], times[59]
+            );
+            if imported == 60 {
+                native += 1;
+            }
+        }
+    }
+    assert!(
+        native > 0,
+        "at least one adapter must supply every picture on the GPU"
+    );
+}

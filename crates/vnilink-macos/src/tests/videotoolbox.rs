@@ -49,6 +49,12 @@ fn videotoolbox_encodes_and_decodes_a_synthetic_picture() {
     let mut decoder = MacDecoder::new();
     assert_eq!(decoder.hardware(encoded.codec), None);
     let picture = decoder.decode(&encoded).unwrap();
+    let native = picture.native_picture().expect("retain the decoded buffer");
+    let surface = native.as_any().downcast_ref::<crate::MacPicture>().unwrap();
+    assert!(
+        surface.pixel_buffer().is_backed_by_io_surface(),
+        "shareable decoder surface"
+    );
     let evidence = decoder.hardware(encoded.codec);
     eprintln!("VideoToolbox decoder hardware={evidence:?}");
     assert_eq!(decoder.hardware(encoded.codec), evidence);

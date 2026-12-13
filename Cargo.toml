@@ -58,6 +58,8 @@ opt-level = 3
 
 # Enigo 0.6.1 with a macOS local-input coexistence fix; see vendor/enigo/VNILINK.md.
 [patch.crates-io]
+gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
+gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 iroh = { path = "vendor/iroh" }
 enigo = { path = "vendor/enigo" }
 libva = { path = "vendor/libva" }

@@ -60,8 +60,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 #[cfg(windows)]
 use windows::Win32::Media::MediaFoundation::{
-    IMFDXGIDeviceManager, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
-    MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
+    IMFDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
 };
 #[cfg(windows)]
 use windows::Win32::System::Variant::{VARIANT, VT_UI4};
@@ -995,20 +994,6 @@ fn rejected(operation: &'static str, err: windows::core::Error) -> Error {
     Error::EncodeRejected("the encoder rejected the frame")
 }
 
-/// A DXGI device manager over `device`, for a transform to read its textures.
-#[cfg(windows)]
-unsafe fn device_manager(
-    device: &crate::gpu::GpuDevice,
-) -> windows::core::Result<IMFDXGIDeviceManager> {
-    let mut token = 0u32;
-    let mut manager = None;
-    MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-    let manager =
-        manager.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-    manager.ResetDevice(device.device(), token)?;
-    Ok(manager)
-}
-
 /// Asks the encoder to make its next output picture an IDR, before the input
 /// sample is processed. CODECAPI_AVEncVideoForceKeyFrame requires a ULONG
 /// (VT_UI4); a boolean variant is rejected by the Microsoft encoder.
@@ -1306,9 +1291,7 @@ impl WindowsEncoder {
         let foundation = crate::foundation::MediaFoundation::start()
             .map_err(step("Media Foundation"))
             .ok()?;
-        let manager = device_manager(device)
-            .map_err(step("device manager"))
-            .ok()?;
+        let manager = device.manager().map_err(step("device manager")).ok()?;
         let adapter = device.adapter().map_err(step("adapter")).ok()?;
         let opened = crate::transform::hardware_encoders_on(adapter)
             .iter()

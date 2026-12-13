@@ -153,7 +153,7 @@ impl VideoDecoder for MacDecoder {
         let image = decoded
             .image_buffer
             .ok_or(Error::DecodeRejected("the decoder produced no frame"))?;
-        raw_frame(&image, frame.timestamp_us)
+        raw_frame(image, frame.timestamp_us)
     }
 }
 
@@ -202,7 +202,7 @@ impl MacDecoder {
             return Err(Error::DecodeRejected("VideoToolbox HEVC frame"));
         }
         raw_frame(
-            &decoded
+            decoded
                 .image_buffer
                 .ok_or(Error::DecodeRejected("HEVC decoder produced no frame"))?,
             frame.timestamp_us,
@@ -380,43 +380,34 @@ fn bgra_attributes() -> Result<CFDictionary, Error> {
     let key = unsafe { CFString::from_raw_borrowed(key_ptr.cast_mut().cast()) }
         .ok_or(Error::Unsupported("VideoToolbox H.264"))?;
     let value = CFNumber::from_u64(u64::from(BGRA));
-    Ok(CFDictionary::from_pairs(&[(&key, &value)]))
+    // An empty IOSurface properties dictionary asks CoreVideo for shareable
+    // storage. VideoToolbox performs its usual stream-aware BGRA conversion.
+    // SAFETY: CoreVideo exports this process-lifetime key. The wrapper retains it.
+    let surface = unsafe {
+        let ptr = std::ptr::addr_of!(apple_cf::raw::kCVPixelBufferIOSurfacePropertiesKey).read();
+        CFString::from_raw_borrowed(ptr.cast_mut().cast())
+    }
+    .ok_or(Error::Unsupported("CoreVideo IOSurface"))?;
+    let properties = CFDictionary::from_pairs(&[]);
+    Ok(CFDictionary::from_pairs(&[
+        (&key, &value),
+        (&surface, &properties),
+    ]))
 }
 
-fn raw_frame(buffer: &CVPixelBuffer, timestamp_us: u64) -> Result<RawFrame, Error> {
-    if buffer.is_planar() || buffer.pixel_format() != BGRA {
-        return Err(Error::DecodeRejected("the decoder did not return BGRA"));
+fn raw_frame(buffer: CVPixelBuffer, timestamp_us: u64) -> Result<RawFrame, Error> {
+    use vnilink_media::{NativePicture, Pixels};
+    let picture = crate::MacPicture::new(buffer)
+        .map_err(|_| Error::DecodeRejected("invalid VideoToolbox BGRA output"))?;
+    let (width, height) = picture.size();
+    if width > 4096 || height > 4096 {
+        return Err(Error::DecodeRejected("video exceeds decoder dimensions"));
     }
-    let width = u16::try_from(buffer.width())
-        .map_err(|_| Error::InvalidFrame("frame width and height must be non-zero"))?;
-    let height = u16::try_from(buffer.height())
-        .map_err(|_| Error::InvalidFrame("frame width and height must be non-zero"))?;
-    if width == 0 || height == 0 {
-        return Err(Error::InvalidFrame(
-            "frame width and height must be non-zero",
-        ));
-    }
-    let guard = buffer
-        .lock_read_only()
-        .map_err(|_| Error::DecodeRejected("the decoder did not return BGRA"))?;
-    let stride = guard.bytes_per_row();
-    let row = usize::from(width) * 4;
-    if stride < row {
-        return Err(Error::InvalidFrame("frame stride is shorter than one row"));
-    }
-    // SAFETY: the decoder has finished this buffer, this guard is the only mapping,
-    // and the copy below only reads.
-    let source = unsafe { guard.as_slice() }
-        .ok_or(Error::DecodeRejected("the decoder did not return BGRA"))?;
-    let mut bgra = vec![0u8; row * usize::from(height)];
-    for y in 0..usize::from(height) {
-        let src_start = y * stride;
-        let dst_start = y * row;
-        let end = src_start + row;
-        if end > source.len() {
-            return Err(Error::InvalidFrame("frame is missing pixels"));
-        }
-        bgra[dst_start..dst_start + row].copy_from_slice(&source[src_start..end]);
-    }
-    RawFrame::bgra(width, height, timestamp_us, bgra)
+    RawFrame::shared(
+        width,
+        height,
+        usize::from(width) * 4,
+        timestamp_us,
+        Pixels::native(Box::new(picture)),
+    )
 }

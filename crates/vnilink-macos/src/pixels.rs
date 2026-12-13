@@ -23,7 +23,7 @@ pub fn raw_frame_from_bgra(
     RawFrame::with_stride(width, height, stride, timestamp_us, bytes.to_vec())
 }
 
-/// A ScreenCaptureKit picture still in its IOSurface. VideoToolbox encodes
+/// A captured or decoded BGRA picture in CoreVideo storage. VideoToolbox encodes
 /// it there ([`crate::MacEncoder`]); anything else that reads its pixels
 /// gets them copied out once ([`vnilink_media::Pixels`]).
 #[cfg(target_os = "macos")]

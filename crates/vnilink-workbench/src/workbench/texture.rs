@@ -5,9 +5,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! A picture held on the GPU, for the tabs that show another computer's pictures.
+//! Presentation receipts and bounded retries shared by desktop and camera tabs.
 
-use gpui_kit::{Bounds, DevicePixels, DynamicTexture, Point, Size, Window};
+pub(super) use crate::platform::video::{Texture, Upload};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -121,72 +121,6 @@ impl<T> Pending<T> {
     pub fn retry(&mut self, frame: T, now: Instant) {
         self.delay = (self.delay * 2).clamp(Duration::from_millis(32), Duration::from_secs(1));
         self.failed = Some((frame, now + self.delay));
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Upload {
-    Replaced,
-    Updated,
-    Failed,
-}
-
-/// A GPU texture holding a BGRA picture, released with it.
-pub struct Texture {
-    pub texture: DynamicTexture,
-    pub size: Size<u32>,
-}
-
-impl Texture {
-    /// Holds `pixels`, a BGRA picture `size` big with `stride` bytes from one row to the next;
-    /// `None`, logged, when the GPU won't take it.
-    pub fn new(size: Size<u32>, pixels: &[u8], stride: u32, window: &mut Window) -> Option<Self> {
-        match window.create_dynamic_texture(device_size(size), pixels, stride) {
-            Ok(texture) => Some(Self { texture, size }),
-            Err(error) => {
-                tracing::warn!(%error, "the picture could not be drawn");
-                None
-            }
-        }
-    }
-
-    /// Puts a picture into `shown`: over the one there when they are the same size, else in
-    /// a new texture. Says whether the texture is new, which needs the view drawn again.
-    pub fn show(
-        shown: &mut Option<Self>,
-        size: Size<u32>,
-        pixels: &[u8],
-        stride: u32,
-        window: &mut Window,
-    ) -> Upload {
-        if let Some(texture) = shown.as_ref().filter(|texture| texture.size == size) {
-            let whole = Bounds::new(Point::default(), device_size(size));
-            if let Err(error) =
-                window.update_dynamic_texture(texture.texture, whole, pixels, stride)
-            {
-                tracing::debug!(%error, "a picture was skipped");
-                return Upload::Failed;
-            }
-            return Upload::Updated;
-        }
-        let Some(next) = Self::new(size, pixels, stride, window) else {
-            return Upload::Failed;
-        };
-        *shown = Some(next);
-        Upload::Replaced
-    }
-}
-
-impl Drop for Texture {
-    fn drop(&mut self) {
-        self.texture.remove();
-    }
-}
-
-fn device_size(size: Size<u32>) -> Size<DevicePixels> {
-    Size {
-        width: DevicePixels(size.width as i32),
-        height: DevicePixels(size.height as i32),
     }
 }
 

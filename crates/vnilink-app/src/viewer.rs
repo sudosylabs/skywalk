@@ -46,7 +46,110 @@ pub struct Picture {
     recoveries: u64,
 }
 
+/// Immutable decoder storage, retained independently by each submitted scene.
+#[cfg(target_os = "macos")]
+pub type VideoSurface = objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>;
+
+#[cfg(windows)]
+pub type VideoSurface = windows_render::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+
+#[cfg(windows)]
+type RendererDevice = windows_render::Win32::Graphics::Direct3D11::ID3D11Device;
+
+/// The renderer replaces its device on recovery. Retain the lookup only,
+/// never a process-wide reference to a particular device.
+#[cfg(windows)]
+static DEVICE: std::sync::OnceLock<fn() -> Option<RendererDevice>> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+pub fn set_renderer_device(lookup: fn() -> Option<RendererDevice>) {
+    DEVICE.get_or_init(|| lookup);
+}
+
+#[cfg(windows)]
+fn viewer_decoder() -> Decoder {
+    use windows::core::Interface as _;
+    use windows_render::core::Interface as _;
+    let Some(device) = DEVICE.get().and_then(|lookup| lookup()) else {
+        return Decoder::new();
+    };
+    // SAFETY: GPUI and the platform adapter bind the same ID3D11Device IID
+    // with different windows-rs versions. Transfer one owned COM reference.
+    let device =
+        unsafe { windows::Win32::Graphics::Direct3D11::ID3D11Device::from_raw(device.into_raw()) };
+    Decoder::on_device(device)
+}
+
 impl Picture {
+    /// Decode a known H.264 picture on the workbench's current device.
+    #[cfg(all(windows, feature = "test-probes"))]
+    pub fn test_video_picture() -> Self {
+        use vnilink_media::{EncodeParams, VideoDecoder, VideoEncoder};
+        let raw = RawFrame::bgra(640, 480, 0, [14, 30, 180, 255].repeat(640 * 480)).unwrap();
+        let mut encoder = vnilink_windows::WindowsEncoder::open(
+            640,
+            480,
+            30,
+            4_000_000,
+            vnilink::YuvMatrix::Bt709,
+        )
+        .unwrap();
+        let sample = encoder
+            .encode(
+                &raw,
+                &EncodeParams {
+                    force_keyframe: true,
+                    recovery: false,
+                    bitrate_bps: 4_000_000,
+                    frame_rate: 30,
+                },
+            )
+            .unwrap();
+        let key = EncodedFrame::h264(true, 0, sample.bytes().to_vec()).unwrap();
+        Self {
+            picture: viewer_decoder().decode(&key).unwrap(),
+            display_id: 0,
+            revision: 0,
+            role: vnilink::FrameRole::Changed,
+            timing: Default::default(),
+            decoded: std::time::Instant::now(),
+            decode_us: 0,
+            hardware: None,
+            recoveries: 0,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn video_surface(&self) -> Option<VideoSurface> {
+        use windows::core::Interface as _;
+        use windows_render::core::Interface as _;
+        let picture = self
+            .picture
+            .native_picture()?
+            .as_any()
+            .downcast_ref::<vnilink_windows::WindowsPicture>()?;
+        // SAFETY: both bindings have the ID3D11Texture2D IID. The renderer
+        // takes exactly the extra reference obtained by cloning.
+        Some(unsafe { VideoSurface::from_raw(picture.texture().clone().into_raw()) })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn video_surface(&self) -> Option<VideoSurface> {
+        let picture = self
+            .picture
+            .native_picture()?
+            .as_any()
+            .downcast_ref::<vnilink_macos::MacPicture>()?;
+        let buffer = picture.pixel_buffer();
+        if !buffer.is_backed_by_io_surface() {
+            return None;
+        }
+        let ptr = std::ptr::NonNull::new(buffer.as_ptr().cast())?;
+        // SAFETY: both bindings represent the same CoreVideo CVPixelBuffer.
+        // The picture owns it throughout retain and no writer can reuse it.
+        Some(unsafe { VideoSurface::retain(ptr) })
+    }
+
     /// Diagnostic boundary only. GPU upload is earlier than physical scanout.
     pub fn record_upload(&self) {
         tracing::trace!(target:vnilink::trace::DECODE,
@@ -141,7 +244,11 @@ impl Worker {
             }));
             let (worker_stop, worker_state) = (stop.clone(), state.clone());
             let decode = move || {
-                let mut decoder = ControllerVideo::new(Decoder::new());
+                #[cfg(windows)]
+                let decoder = viewer_decoder();
+                #[cfg(not(windows))]
+                let decoder = Decoder::new();
+                let mut decoder = ControllerVideo::new(decoder);
                 while !worker_stop.load(Ordering::Acquire) && alive() {
                     let Some(frame) = next(Duration::from_millis(100)) else {
                         continue;

@@ -76,6 +76,11 @@ impl Viewer {
 pub struct Frame(Arc<Picture>);
 
 impl Frame {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn video_surface(&self) -> Option<vnilink_app::VideoSurface> {
+        self.0.video_surface()
+    }
+
     pub fn record_upload(&self) {
         self.0.record_upload();
     }

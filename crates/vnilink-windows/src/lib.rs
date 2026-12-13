@@ -57,7 +57,7 @@ mod capture;
 #[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
-pub use gpu::GpuDevice;
+pub use gpu::{GpuDevice, WindowsPicture};
 #[cfg(any(windows, test))]
 mod shells;
 #[cfg(windows)]

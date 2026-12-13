@@ -36,7 +36,7 @@ use crate::bitstream::picture_size;
 use windows::core::Interface;
 #[cfg(windows)]
 use windows::Win32::Media::MediaFoundation::{
-    CLSID_MSH264DecoderMFT, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFTransform,
+    CLSID_MSH264DecoderMFT, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFSample, IMFTransform,
     MFCreateMemoryBuffer, MFCreateSample, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MF_E_TRANSFORM_NEED_MORE_INPUT,
@@ -61,6 +61,8 @@ struct OpenDecoder {
     parameter_sets: Vec<Vec<u8>>,
     #[cfg(windows)]
     signal: VideoSignal,
+    #[cfg(windows)]
+    presentation: Option<crate::gpu::Presentation>,
     /// Released after the transform above.
     #[cfg(windows)]
     _foundation: crate::foundation::MediaFoundation,
@@ -69,6 +71,8 @@ struct OpenDecoder {
 pub struct WindowsDecoder {
     software: vnilink_media::SoftwareDecoderSlot,
     open: Option<OpenDecoder>,
+    #[cfg(windows)]
+    device: Option<crate::GpuDevice>,
 }
 
 #[cfg(windows)]
@@ -77,9 +81,25 @@ pub struct WindowsDecoder {
 unsafe impl Send for WindowsDecoder {}
 
 impl WindowsDecoder {
+    /// Decode H.264 on the renderer device if it can export video surfaces.
+    #[cfg(windows)]
+    pub fn on_device(device: windows::Win32::Graphics::Direct3D11::ID3D11Device) -> Self {
+        use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_SINGLETHREADED;
+        // SAFETY: this reads the flags of the live device before sharing it.
+        if unsafe { device.GetCreationFlags() } & D3D11_CREATE_DEVICE_SINGLETHREADED.0 != 0 {
+            return Self::new();
+        }
+        Self {
+            device: Some(crate::GpuDevice::new(device)),
+            ..Self::new()
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             open: None,
+            #[cfg(windows)]
+            device: None,
             software: Default::default(),
         }
     }
@@ -93,6 +113,12 @@ impl Default for WindowsDecoder {
 
 impl VideoDecoder for WindowsDecoder {
     fn hardware(&self, _codec: vnilink::VideoCodec) -> Option<bool> {
+        #[cfg(windows)]
+        if _codec == vnilink::VideoCodec::H264 && self.open.as_ref()?.presentation.is_some() {
+            // A DXGI sample proves where the picture resides. The transform
+            // may still have decoded it in software.
+            return None;
+        }
         Some(false)
     }
 
@@ -120,6 +146,38 @@ impl VideoDecoder for WindowsDecoder {
         };
         #[cfg(windows)]
         {
+            if let Some(presentation) = &open.presentation {
+                let native = feed(&open.transform, &frame.payload, frame.timestamp_us)
+                    .and_then(|sample| presentation.convert(&sample).map_err(|error| {
+                        tracing::debug!(target:vnilink::trace::DECODE, hresult=error.code().0, "could not import decoder surface");
+                        Error::DecodeRejected("decoder surface unavailable")
+                    }));
+                match native {
+                    Ok(picture) => {
+                        return RawFrame::shared(
+                            open.width,
+                            open.height,
+                            usize::from(open.width) * 4,
+                            frame.timestamp_us,
+                            vnilink_media::Pixels::native(Box::new(picture)),
+                        )
+                    }
+                    Err(error) => {
+                        // A delta needs the old references. Wait for the next
+                        // IDR, but retry a failed IDR immediately in software.
+                        self.open = None;
+                        self.device = None;
+                        if !frame.keyframe {
+                            return Err(error);
+                        }
+                        self.ensure_session(&parameter_sets)?;
+                    }
+                }
+            }
+            let open = self
+                .open
+                .as_ref()
+                .ok_or(Error::DecodeRejected("decoder closed"))?;
             decode_picture(&open.transform, frame, open.width, open.height, open.signal)
         }
         #[cfg(not(windows))]
@@ -150,9 +208,27 @@ impl WindowsDecoder {
         let signal = h264_video_signal(sps)?.unwrap_or(UNDECLARED_SIGNAL);
         #[cfg(windows)]
         {
-            let (transform, foundation) = open_transform(width, height)
-                .map_err(|_| Error::Unsupported("Media Foundation H.264"))?;
+            let native = self.device.as_ref().and_then(|device| {
+                let matrix = match (signal.matrix, signal.full_range) {
+                    (1, false) => YuvMatrix::Bt709,
+                    (6, false) => YuvMatrix::Bt601,
+                    _ => return None,
+                };
+                let processor =
+                    crate::gpu::Presentation::new(device, (width, height), matrix).ok()?;
+                let (transform, foundation) = open_transform(width, height, Some(device)).ok()?;
+                Some((transform, foundation, Some(processor)))
+            });
+            let (transform, foundation, presentation) = match native {
+                Some(active) => active,
+                None => {
+                    let (transform, foundation) = open_transform(width, height, None)
+                        .map_err(|_| Error::Unsupported("Media Foundation H.264"))?;
+                    (transform, foundation, None)
+                }
+            };
             self.open = Some(OpenDecoder {
+                presentation,
                 _foundation: foundation,
                 transform,
                 width,
@@ -174,6 +250,7 @@ impl WindowsDecoder {
 fn open_transform(
     width: u16,
     height: u16,
+    device: Option<&crate::GpuDevice>,
 ) -> windows::core::Result<(IMFTransform, crate::foundation::MediaFoundation)> {
     // SAFETY: COM and Media Foundation are started for this thread before the transform is
     // created. `on` is a local `VARIANT` whose `VT_UI4` arm is the one written and then read.
@@ -181,6 +258,16 @@ fn open_transform(
         let foundation = crate::foundation::MediaFoundation::start()?;
         let transform: IMFTransform =
             CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;
+        if let Some(device) = device {
+            use windows::Win32::Media::MediaFoundation::{
+                MFT_MESSAGE_SET_D3D_MANAGER, MF_SA_D3D11_AWARE,
+            };
+            if transform.GetAttributes()?.GetUINT32(&MF_SA_D3D11_AWARE)? == 0 {
+                return Err(windows::Win32::Foundation::E_NOINTERFACE.into());
+            }
+            let manager = device.manager()?;
+            transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
+        }
         // Remote frames must be presented immediately: without low latency
         // the decoder keeps pictures for playback reordering, and returned
         // the picture before the one it was given for most of an Intel
@@ -219,13 +306,16 @@ fn decode_picture(
     height: u16,
     signal: VideoSignal,
 ) -> Result<RawFrame, Error> {
-    let bytes = feed(transform, &frame.payload, frame.timestamp_us)?;
+    let sample = feed(transform, &frame.payload, frame.timestamp_us)?;
+    // SAFETY: the decoder has finished writing this retained output sample.
+    let bytes = unsafe { sample_bytes(&sample) }
+        .map_err(|_| Error::DecodeRejected("the decoder produced no frame"))?;
     let (y, uv) = split_nv12(&bytes, width, height)?;
     nv12_to_bgra(width, height, frame.timestamp_us, y, uv, signal)
 }
 
 #[cfg(windows)]
-fn feed(transform: &IMFTransform, annex_b: &[u8], timestamp_us: u64) -> Result<Vec<u8>, Error> {
+fn feed(transform: &IMFTransform, annex_b: &[u8], timestamp_us: u64) -> Result<IMFSample, Error> {
     const REJECTED: &str = "Media Foundation rejected the frame";
     // SAFETY: `buffer` is created with room for `annex_b.len()` bytes, so `Lock` yields at
     // least that many writable bytes at `data`, copied once and unlocked before the buffer is
@@ -290,7 +380,7 @@ pub(crate) const DECODE_WAIT: std::time::Duration = std::time::Duration::from_mi
 
 /// One picture the decoder has ready, or `None` when it needs more input.
 #[cfg(windows)]
-unsafe fn take_output(transform: &IMFTransform) -> Result<Option<Vec<u8>>, Error> {
+unsafe fn take_output(transform: &IMFTransform) -> Result<Option<IMFSample>, Error> {
     const REJECTED: &str = "Media Foundation rejected the frame";
     // A keyframe whose SPS describes the stream differently, such as its
     // colour, changes the output format: take NV12 again and ask again.
@@ -316,9 +406,7 @@ unsafe fn take_output(transform: &IMFTransform) -> Result<Option<Vec<u8>>, Error
             Ok(()) => {
                 let sample =
                     sample.ok_or(Error::DecodeRejected("the decoder produced no frame"))?;
-                return sample_bytes(&sample)
-                    .map(Some)
-                    .map_err(|_| Error::DecodeRejected("the decoder produced no frame"));
+                return Ok(Some(sample));
             }
             Err(err) if err.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
             Err(err) if err.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
