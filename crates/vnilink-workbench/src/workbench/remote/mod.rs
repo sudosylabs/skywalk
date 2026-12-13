@@ -11,7 +11,7 @@
 //! decoder for the newest picture and draws it from one GPU texture that each picture
 //! refreshes in place, with the other computer's cursor over it when that comes apart from
 //! the picture. A tab that isn't painted, because another tab is in front or the window is
-//! hidden, keeps taking pictures from the decoder but uploads none.
+//! hidden, leaves the newest picture in the decoder until it can paint.
 //!
 //! Pointer, scroll and keys on the picture go to the other computer while this one controls
 //! it; the window's own shortcuts, such as closing the tab, still act here first. In
@@ -41,12 +41,12 @@ use vnilink_app::{FfiDisplay, FfiPointerButton};
 
 use self::bar::Bar;
 pub use self::{bar::BAR_KEY_CONTEXT, card::CONFIRM_KEY_CONTEXT};
-use super::texture::Texture;
+use super::texture::{Pending, Texture, Upload};
 use crate::{
     computers::Device,
     desktop::{
-        CursorUpdate, Desktop, DesktopSession, Frame, HeldModifiers, Phase, Wheel, local_point,
-        placement, remote_point, usage_for_key_name,
+        CursorImage, CursorUpdate, Desktop, DesktopSession, Frame, HeldModifiers, Phase, Wheel,
+        local_point, placement, remote_point, usage_for_key_name,
     },
     icons::Icon,
     platform::Platform,
@@ -58,6 +58,7 @@ use crate::{
     ui::Tone,
     workbench::tabs::{Part, Surface, TabItem, TabService},
 };
+use std::time::Instant;
 
 /// Shows `device`'s remote desktop: its tab when one is open, else a new one.
 pub fn show(tabs: &Entity<TabService>, device: Device, window: &mut Window, cx: &mut App) {
@@ -121,6 +122,7 @@ pub struct RemoteTab {
     session: Entity<DesktopSession>,
     focus: FocusHandle,
     picture: Option<Texture>,
+    pending: Pending<Frame>,
     cursor: Cursor,
     /// The display the picture shows, and the layout version the picture came with.
     display: Option<(FfiDisplay, u64)>,
@@ -156,6 +158,7 @@ pub struct RemoteTab {
 #[derive(Default)]
 struct Cursor {
     image: Option<(Texture, (u16, u16))>,
+    pending: Pending<CursorImage>,
     at: (i32, i32),
     visible: bool,
     separate: bool,
@@ -254,6 +257,7 @@ impl RemoteTab {
             session,
             focus,
             picture: None,
+            pending: Pending::default(),
             cursor: Cursor::default(),
             display: None,
             picture_size,
@@ -301,6 +305,7 @@ impl RemoteTab {
             (false, true) => {
                 self.frames = None;
                 self.picture = None;
+                self.pending = Pending::default();
                 self.display = None;
                 self.pressed.clear();
                 self.keys.clear();
@@ -321,39 +326,53 @@ impl RemoteTab {
             self.frames = None;
             return false;
         };
-        if let Some(frame) = desktop.viewer.poll()
-            && self.painted.replace(false)
-        {
-            self.show(&frame, &desktop, window, cx);
+        if !self.painted.get() {
+            return true;
+        }
+        if let Some(frame) = self.pending.next(Instant::now(), || desktop.viewer.poll()) {
+            self.show(frame, &desktop, window, cx);
         }
         if let Some(update) = desktop.viewer.poll_cursor() {
-            self.move_cursor(update, desktop.viewer.separate_cursor(), window);
+            self.move_cursor(update, desktop.viewer.separate_cursor());
             cx.notify();
+        }
+        if let Some(image) = self.cursor.pending.next(Instant::now(), || None) {
+            let width = image.size.width * 4;
+            if let Some(texture) = Texture::new(image.size, &image.bgra, width, window) {
+                self.cursor.image = Some((texture, image.hotspot));
+                self.cursor.pending = Pending::default();
+                cx.notify();
+            } else {
+                self.cursor.pending.retry(image, Instant::now());
+            }
         }
         true
     }
 
     fn show(
         &mut self,
-        frame: &Frame,
+        frame: Frame,
         desktop: &Desktop,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if Texture::show(
+        match Texture::show(
             &mut self.picture,
             frame.size(),
             frame.pixels(),
             frame.stride() as u32,
             window,
         ) {
-            cx.notify();
+            Upload::Failed => {
+                self.pending.retry(frame, Instant::now());
+                return;
+            }
+            Upload::Replaced => cx.notify(),
+            Upload::Updated => {}
         }
-        if self.picture.is_none() {
-            // Texture allocation failed. A later frame may still be drawable.
-            self.painted.set(true);
-            return;
-        }
+        self.pending = Pending::default();
+        self.painted.set(false);
+        window.refresh();
         let (id, revision) = frame.display();
         self.session
             .update(cx, |session, cx| session.show_arriving(id, cx));
@@ -368,16 +387,13 @@ impl RemoteTab {
         }
     }
 
-    fn move_cursor(&mut self, update: CursorUpdate, separate: bool, window: &mut Window) {
+    fn move_cursor(&mut self, update: CursorUpdate, separate: bool) {
         self.cursor.at = update.at;
         self.cursor.visible = update.visible;
         self.cursor.separate = separate;
         if let Some(image) = update.image {
             self.cursor.image = None;
-            let width = image.size.width * 4;
-            if let Some(texture) = Texture::new(image.size, &image.bgra, width, window) {
-                self.cursor.image = Some((texture, image.hotspot));
-            }
+            self.cursor.pending.replace(image);
         }
     }
 
@@ -483,8 +499,11 @@ impl RemoteTab {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.pointer.set(Some(event.position));
-        if self.picture_size == PictureSize::Original {
+        let previous = self.pointer.replace(Some(event.position));
+        let inside = |point| self.shown.get().contains(&point);
+        if self.picture_size == PictureSize::Original
+            || previous.is_some_and(inside) != inside(event.position)
+        {
             cx.notify();
         }
         self.bar
@@ -645,7 +664,7 @@ impl RemoteTab {
         }
     }
 
-    fn picture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn picture(&self, can_hide: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let choice = self.picture_size;
         let (area_cell, shown_cell) = (self.area.clone(), self.shown.clone());
         let pointer = self.pointer.clone();
@@ -683,11 +702,14 @@ impl RemoteTab {
                     window.handle_input(&focus, ElementInputHandler::new(area, tab), cx);
                 }
                 let (Some((texture, picture_size)), Some(at)) = (picture, at) else {
+                    vnilink_app::hide_pointer(false);
                     return;
                 };
+                let mut overlay = false;
                 window.with_content_mask(Some(gpui_kit::ContentMask { bounds: area }), |window| {
                     if let Err(error) = window.paint_dynamic_texture(at, texture) {
                         tracing::debug!(%error, "the picture was not painted");
+                        return;
                     }
                     let Some((image, image_size, (hot_x, hot_y), (x, y))) = cursor else {
                         return;
@@ -702,8 +724,15 @@ impl RemoteTab {
                         window.paint_dynamic_texture(Bounds::new(origin, drawn), image)
                     {
                         tracing::debug!(%error, "the cursor was not painted");
+                    } else {
+                        let (hotspot, _) = local_point((x, y), picture_size, at);
+                        overlay = area.contains(&hotspot) && at.contains(&hotspot);
                     }
                 });
+                let mouse = window.mouse_position();
+                vnilink_app::hide_pointer(
+                    can_hide && overlay && area.contains(&mouse) && at.contains(&mouse),
+                );
             },
         )
         .absolute()
@@ -770,7 +799,9 @@ impl Render for RemoteTab {
         let controlling = live && self.session.read(cx).controlling();
         let focused = window.is_window_active() && self.focus.is_focused(window);
         let hide = controlling && self.hovered && self.cursor.separate && focused;
-        vnilink_app::hide_pointer(hide && !self.confirming);
+        if !hide || self.confirming {
+            vnilink_app::hide_pointer(false);
+        }
         let mut stage = div()
             .id("remote")
             // F6 and the release keys are kept from the other computer only while it is
@@ -783,7 +814,7 @@ impl Render for RemoteTab {
             .size_full()
             .overflow_hidden()
             .bg(theme.colors.stage)
-            .child(self.picture(cx));
+            .child(self.picture(hide && !self.confirming, cx));
         if live && !self.confirming {
             stage = stage
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {

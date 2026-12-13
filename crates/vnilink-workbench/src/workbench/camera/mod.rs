@@ -119,6 +119,8 @@ pub struct CameraTab {
     session: Entity<CameraSession>,
     focus: FocusHandle,
     picture: Option<Texture>,
+    painted: Rc<Cell<bool>>,
+    pending: super::texture::Pending<Frame>,
     /// The size of the picture shown, which places it whether or not the GPU holds it.
     picture_size: Option<gpui_kit::Size<u32>>,
     /// The picture shown, for Take Picture.
@@ -219,6 +221,8 @@ impl CameraTab {
             session,
             focus: cx.focus_handle(),
             picture: None,
+            painted: Rc::new(Cell::new(true)),
+            pending: Default::default(),
             picture_size: None,
             shown: None,
             whole: true,
@@ -263,6 +267,8 @@ impl CameraTab {
                 self.picture = None;
                 self.picture_size = None;
                 self.shown = None;
+                self.painted.set(true);
+                self.pending = Default::default();
             }
             _ => {}
         }
@@ -275,17 +281,29 @@ impl CameraTab {
         if !matches!(session.phase(), Phase::Live | Phase::Reconnecting) {
             return false;
         }
-        if let Some(frame) = session.poll() {
+        use super::texture::Upload;
+        use std::time::Instant;
+        if !self.painted.get() {
+            return true;
+        }
+        if let Some(frame) = self.pending.next(Instant::now(), || session.poll()) {
             let size = frame.size();
-            if Texture::show(
+            match Texture::show(
                 &mut self.picture,
                 size,
                 frame.pixels(),
                 frame.stride() as u32,
                 window,
             ) {
-                cx.notify();
+                Upload::Failed => {
+                    self.pending.retry(frame, Instant::now());
+                    return true;
+                }
+                Upload::Updated => {}
+                Upload::Replaced => cx.notify(),
             }
+            self.pending = Default::default();
+            self.painted.set(false);
             self.picture_size = Some(size);
             self.shown = Some(frame);
             window.refresh();
@@ -324,6 +342,7 @@ impl CameraTab {
         let picture_size = self.picture_size;
         let whole = self.whole;
         let drawn = self.drawn.clone();
+        let painted = self.painted.clone();
         canvas(
             move |area, _, _| {
                 let at = picture_size.map(|size| placement(size, area, whole));
@@ -331,6 +350,7 @@ impl CameraTab {
                 at
             },
             move |area, at, window, _| {
+                painted.set(true);
                 let (Some(texture), Some(at)) = (texture, at) else {
                     return;
                 };
