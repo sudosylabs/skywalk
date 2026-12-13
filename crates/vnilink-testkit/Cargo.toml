@@ -54,6 +54,10 @@ libc = "=0.2.189"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 vnilink-windows = { path = "../vnilink-windows" }
 
+[target.'cfg(windows)'.dev-dependencies]
+# The camera probe's own D3D11 device, without opening a screen capture.
+windows = { version = "=0.61.3", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi"] }
+
 # The agent that runs a scenario's host half for a suite on another
 # computer (`cargo run -p vnilink-testkit --release -- agent`).
 [[bin]]

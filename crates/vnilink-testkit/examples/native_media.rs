@@ -7,17 +7,20 @@
 
 //! Local-only Windows measurements. Run the release example with the
 //! native-probes feature and one explicit choice: camera <exact name>,
+//! camera-gpu <exact name> for D3D11 output,
 //! microphone or system. Requires local approval and OS access. Camera
 //! pictures and audio stay in memory. All output to the speakers is silent.
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    vnilink_log::install();
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [kind, name] if kind == "camera" => probe::camera(name),
+        [kind, name] if kind == "camera" => probe::camera(name, false),
+        [kind, name] if kind == "camera-gpu" => probe::camera(name, true),
         [kind] if kind == "microphone" => probe::audio(vnilink_audio::DeviceDirection::Input),
         [kind] if kind == "system" => probe::audio(vnilink_audio::DeviceDirection::Loopback),
-        _ => Err("choose camera <exact name>, microphone or system".into()),
+        _ => Err("choose camera or camera-gpu with an exact name, microphone or system".into()),
     }
 }
 
@@ -56,7 +59,37 @@ mod probe {
         );
     }
 
-    pub(super) fn camera(name: &str) -> Result<()> {
+    fn gpu_decoder() -> Result<WindowsDecoder> {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11CreateDevice, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+        };
+        let mut device = None;
+        // SAFETY: the hardware driver chooses the adapter. The output lives
+        // through the call and its context is protected before decoder use.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )?;
+            let device = device.ok_or("no D3D11 device")?;
+            let protected: ID3D11Multithread = device.cast()?;
+            let _previous = protected.SetMultithreadProtected(true);
+            Ok(WindowsDecoder::on_device(device))
+        }
+    }
+
+    pub(super) fn camera(name: &str, gpu: bool) -> Result<()> {
         let devices = vnilink_windows::camera_devices()?;
         let mut selected = devices.iter().filter(|d| d.name == name);
         let id = selected.next().ok_or("no matching camera")?.id.clone();
@@ -65,7 +98,14 @@ mod probe {
         }
         let factory = WindowsCameraFactory::new(CameraApproval::Only(vec![id.clone()]))?;
         let (pair, connection) = vnilink_testkit::camera::connect(true, Arc::new(factory))?;
-        let mut decoder = WindowsDecoder::new();
+        let mut decoder = if gpu {
+            gpu_decoder()?
+        } else {
+            WindowsDecoder::new()
+        };
+        let mut native = 0;
+        let mut source_gaps = Vec::new();
+        let mut previous_stamp = None;
         let started = Instant::now();
         let stream = pair.controller.open_camera(
             &connection,
@@ -90,14 +130,22 @@ mod probe {
         let mut gaps = Vec::new();
         let mut previous = None;
         let mut bytes = 0usize;
+        let mut startup_frames = 0;
         let reading = Instant::now();
         while reading.elapsed() < RUN {
             let frame = stream
                 .recv_timeout(Duration::from_secs(2))
                 .ok_or("camera stalled or ended")?;
             let at = Instant::now();
+            if at.duration_since(reading) < Duration::from_secs(1) {
+                startup_frames += 1;
+            }
             let picture = decoder.decode(&frame)?;
             decode.push(at.elapsed().as_micros() as u64);
+            native += usize::from(picture.native_picture().is_some());
+            if let Some(last) = previous_stamp.replace(frame.timestamp_us) {
+                source_gaps.push(frame.timestamp_us.saturating_sub(last));
+            }
             bytes += frame.payload.len();
             host.push(u64::from(frame.timing.host_us));
             queue.push(u64::from(frame.timing.queued_us));
@@ -105,23 +153,44 @@ mod probe {
                 gaps.push(at.duration_since(last).as_micros() as u64);
             } else {
                 println!(
-                    "first_decoded_ms={} keyframe={}",
+                    "first_decoded_ms={} keyframe={} first_decode_us={}",
                     started.elapsed().as_millis(),
-                    frame.keyframe
+                    frame.keyframe,
+                    decode[0]
                 );
             }
             drop(picture);
         }
         stream.close();
         println!(
-            "elapsed_ms={} bytes={bytes} lagged={}",
+            "elapsed_ms={} bytes={bytes} lagged={} native={native}",
             reading.elapsed().as_millis(),
             stream.lagged()
         );
+        // Preserve the full distribution as well as a steady-state view.
+        // Skip the interval crossing the first second in both gap series.
+        for (name, samples) in [
+            ("warm_callback_to_send_us", &host),
+            ("warm_receive_queue_us", &queue),
+            ("warm_decode_us", &decode),
+            ("warm_source_gap_us", &source_gaps),
+            ("warm_frame_gap_us", &gaps),
+        ] {
+            let mut warm = samples
+                .iter()
+                .skip(startup_frames)
+                .copied()
+                .collect::<Vec<_>>();
+            report(name, &mut warm);
+        }
         report("callback_to_send_us", &mut host);
         report("receive_queue_us", &mut queue);
         report("decode_us", &mut decode);
+        report("source_gap_us", &mut source_gaps);
         report("frame_gap_us", &mut gaps);
+        if gpu && native == 0 {
+            return Err("decoder returned no native surfaces".into());
+        }
         Ok(())
     }
 
