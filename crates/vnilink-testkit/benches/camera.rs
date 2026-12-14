@@ -13,7 +13,9 @@
 //! For one live capture, build the Linux agent with native-probes and pass
 //! --camera with the exact local device name. On macOS, pair as usual and
 //! set VNILINK_BENCH_NATIVE=1. The receiver decodes for eight seconds and
-//! retains only timing, payload sizes and counts.
+//! retains only timing, payload sizes and counts. Set
+//! VNILINK_BENCH_CAMERA_PREFLIGHT=1 to run the application's H.264 check
+//! before opening the camera. Its cost is reported separately.
 //!
 //! How quickly the Camera service brings the host's pictures to the
 //! viewer on this computer: each picture's time from the camera to the
@@ -220,6 +222,12 @@ fn percentile_ms(samples: &mut [f64], percent: usize) -> f64 {
 fn native(mut remote: Remote) {
     use vnilink_media::VideoDecoder;
     let mut report = Report::new("camera-native");
+    let preflight =
+        (std::env::var("VNILINK_BENCH_CAMERA_PREFLIGHT").as_deref() == Ok("1")).then(|| {
+            let start = Instant::now();
+            vnilink_macos::probe_h264().expect("H.264 preflight");
+            start.elapsed()
+        });
     let before = remote.host.clock_offset(PINGS).expect("agent clock");
     remote
         .host
@@ -311,6 +319,14 @@ fn native(mut remote: Remote) {
         "pictures",
         Better::Lower,
     );
+    if let Some(duration) = preflight {
+        report.record(
+            "H.264 preflight",
+            duration.as_secs_f64() * 1000.,
+            "ms",
+            Better::Lower,
+        );
+    }
     report.observe(
         json!({"sender":trace,"offset_us":before.offset_us,"stamp_read_host_queue_us":received,
         "decoded":decoded,"elapsed_us":elapsed.as_micros(),"negotiated_fps":negotiated_fps,

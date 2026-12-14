@@ -15,58 +15,16 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Duration;
-use vnilink::{Core, EncodedFrame};
-use vnilink_media::{EncodeParams, RawFrame, VideoDecoder, VideoEncoder};
+use vnilink::Core;
+#[cfg(test)]
+use vnilink::EncodedFrame;
+#[cfg(test)]
+use vnilink_media::{EncodeParams, RawFrame, VideoEncoder};
 
-/// Probe real encode/decode with synthetic pixels; no screen permission needed.
-/// Both Baseline and High round-trip, so every registered bit means a
-/// backend processed a sample.
 fn probe_caps() -> Result<vnilink::VideoCodecCaps, FfiError> {
-    let result = (|| -> Result<bool, vnilink_media::Error> {
-        let mut hardware = true;
-        for high in [false, true] {
-            let mut encoder = vnilink_macos::MacEncoder::open(
-                64,
-                64,
-                30,
-                500_000,
-                high,
-                vnilink::YuvMatrix::Bt709,
-            )?;
-            let raw = RawFrame::bgra(64, 64, 0, vec![255; 64 * 64 * 4])?;
-            let sample = encoder.encode(
-                &raw,
-                &EncodeParams {
-                    force_keyframe: true,
-                    recovery: false,
-                    bitrate_bps: 500_000,
-                    frame_rate: 30,
-                },
-            )?;
-            hardware &= encoder.hardware();
-            let frame = EncodedFrame::h264(sample.keyframe(), 0, sample.bytes().to_vec()).map_err(
-                |_| vnilink_media::Error::Unsupported("VideoToolbox emitted invalid H.264"),
-            )?;
-            let picture = vnilink_macos::MacDecoder::new().decode(&frame)?;
-            if picture.width() != 64 || picture.height() != 64 {
-                return Err(vnilink_media::Error::Unsupported(
-                    "VideoToolbox returned invalid dimensions",
-                ));
-            }
-        }
-        Ok(hardware)
-    })();
-    result
-        .map(|hardware| {
-            // 4096x4096 is the conservative documented ceiling for
-            // VideoToolbox H.264; offers above it clamp instead of failing.
-            let mut caps = vnilink::VideoCodecCaps::h264_full(4096, 4096, "videotoolbox");
-            caps.hardware = hardware;
-            caps
-        })
-        .map_err(|_| FfiError::Unsupported {
-            message: "VideoToolbox H.264 is unavailable on this Mac".into(),
-        })
+    vnilink_macos::probe_h264().map_err(|_| FfiError::Unsupported {
+        message: "VideoToolbox H.264 is unavailable on this Mac".into(),
+    })
 }
 
 /// Refresh all installed backends together. Starting capture must preserve the

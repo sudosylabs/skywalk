@@ -45,7 +45,7 @@ mod snapshot;
 #[cfg(target_os = "macos")]
 pub use decode::MacDecoder;
 #[cfg(target_os = "macos")]
-pub use encode::probe_hevc;
+pub use encode::{probe_h264, probe_hevc};
 pub use encode::{MacEncoder, MacVideoEncoder};
 pub use host::HostSession;
 #[cfg(target_os = "macos")]
