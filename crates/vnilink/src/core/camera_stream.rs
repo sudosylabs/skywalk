@@ -566,6 +566,16 @@ async fn read_video(recv: &mut RecvStream) -> Result<Vec<u8>, Error> {
     .await
 }
 
+fn shares_audio(camera: &crate::ServiceInfo, other: &crate::ServiceInfo) -> bool {
+    other.connection_id == camera.connection_id
+        && other.generation == camera.generation
+        && other.phase == ServicePhase::Active
+        && matches!(
+            other.kind,
+            ServiceKind::SystemAudio | ServiceKind::Microphone
+        )
+}
+
 pub(super) async fn serve(
     shared: Arc<Shared>,
     id: u64,
@@ -768,15 +778,24 @@ pub(super) async fn serve(
             let mut path = None;
             let mut timer = tokio::time::interval(Duration::from_millis(25));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut sharing_audio = false;
             let mut recording = None;
             let mut recording_read = None::<Instant>;
             loop {
-                // Recording consent follows the host's sharing policy as it
-                // changes. It is read a few times a second, not on every
-                // picture: the state lock is the whole engine's.
+                // Sample consent and competing audio together so neither
+                // takes the engine state lock on every picture.
                 if recording_read.is_none_or(|read| read.elapsed() >= RECORDING_POLL) {
                     recording_read = Some(Instant::now());
-                    let allowed = lock(&shared.state).trust.sharing.recording;
+                    let allowed = {
+                        let state = lock(&shared.state);
+                        sharing_audio = state.hosted_services.get(&id).is_some_and(|camera| {
+                            state
+                                .hosted_services
+                                .values()
+                                .any(|other| shares_audio(&camera.info, &other.info))
+                        });
+                        state.trust.sharing.recording
+                    };
                     if recording != Some(allowed) {
                         write(&mut send, vec![RECORDING, u8::from(allowed)])
                             .await
@@ -814,7 +833,11 @@ pub(super) async fn serve(
                 if let Some(selected) = link.paths().iter().find(|p| p.is_selected()) {
                     let id = selected.id();
                     let changed = path.replace(id) != Some(id);
-                    lock(&in_flight).camera_path(selected.stats().rtt, changed);
+                    lock(&in_flight).camera_path(
+                        selected.stats().rtt,
+                        changed,
+                        sharing_audio && selected.is_relay(),
+                    );
                 }
                 while lock(&in_flight).camera_ready(Instant::now(), backend.config.fps) {
                     let Some(frame) = backend.source.frames.pop() else {
@@ -900,4 +923,39 @@ pub(super) async fn serve(
         send.finish()
     );
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ServiceInfo;
+
+    #[test]
+    fn only_active_sound_on_the_same_connection_shares_the_camera_link() {
+        let camera = ServiceInfo {
+            id: 1,
+            connection_id: 7,
+            generation: 2,
+            peer_id: String::new(),
+            kind: ServiceKind::Camera,
+            phase: ServicePhase::Active,
+        };
+        let mut other = ServiceInfo {
+            id: 2,
+            kind: ServiceKind::SystemAudio,
+            ..camera.clone()
+        };
+        assert!(shares_audio(&camera, &other));
+        other.kind = ServiceKind::Microphone;
+        assert!(shares_audio(&camera, &other));
+        other.generation -= 1;
+        assert!(!shares_audio(&camera, &other));
+        other.generation += 1;
+        other.connection_id += 1;
+        assert!(!shares_audio(&camera, &other));
+        other.connection_id -= 1;
+        other.phase = ServicePhase::Suspended;
+        assert!(!shares_audio(&camera, &other));
+        assert!(!shares_audio(&camera, &camera));
+    }
 }

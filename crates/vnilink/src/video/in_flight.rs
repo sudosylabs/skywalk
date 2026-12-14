@@ -34,6 +34,15 @@ pub(crate) struct InFlight {
     /// Prefix written before the most recent migration. Feedback still
     /// releases these pictures, but cannot measure the current route.
     previous_path_count: usize,
+    /// Only while the same relay carries live audio.
+    shared_relay: Option<RelayFeedback>,
+}
+
+/// A relay can buffer a slow upload long after QUIC has handed it off.
+/// Avoid feeding that backlog at the expense of the sound on this link.
+struct RelayFeedback {
+    floor: Duration,
+    trip: Duration,
 }
 
 impl InFlight {
@@ -51,10 +60,20 @@ impl InFlight {
     /// Count a round trip at the selected path's current rate. Its idle
     /// minimum can starve the link under load. Preserve outstanding sequence
     /// numbers across path migration, but forget the old route's timings.
-    pub(crate) fn camera_path(&mut self, rtt: Duration, changed: bool) {
+    pub(crate) fn camera_path(&mut self, rtt: Duration, changed: bool, shared_relay: bool) {
         if changed {
             self.fastest = None;
             self.previous_path_count = self.sent.len();
+        }
+        if changed || !shared_relay {
+            self.shared_relay = None;
+        }
+        if shared_relay && !rtt.is_zero() {
+            let relay = self.shared_relay.get_or_insert(RelayFeedback {
+                floor: rtt,
+                trip: Duration::ZERO,
+            });
+            relay.floor = relay.floor.min(rtt);
         }
         self.camera_rtt = (!rtt.is_zero()).then_some(rtt);
     }
@@ -62,6 +81,15 @@ impl InFlight {
     /// Allow a camera one round trip of pictures plus two for jitter. On a
     /// short path a sender catching up cannot flush the whole queue into QUIC.
     pub(crate) fn camera_ready(&self, now: Instant, fps: u16) -> bool {
+        if let Some(relay) = &self.shared_relay {
+            // Stream priority cannot preempt bytes already inside the
+            // relay. Keep two pictures moving when feedback falls
+            // behind by two round trips or the lag budget, whichever is greater.
+            let extra = relay.trip.saturating_sub(relay.floor);
+            if extra > PICTURE_LAG.max(relay.floor.saturating_mul(2)) && self.sent.len() >= 2 {
+                return false;
+            }
+        }
         let baseline = self.fastest.unwrap_or_default();
         let trip = self
             .camera_rtt
@@ -91,6 +119,9 @@ impl InFlight {
         self.previous_path_count = self.previous_path_count.saturating_sub(index + 1);
         if on_current_path {
             let trip = now.saturating_duration_since(at);
+            if let Some(relay) = &mut self.shared_relay {
+                relay.trip = trip;
+            }
             self.fastest = Some(self.fastest.map_or(trip, |fastest| fastest.min(trip)));
         }
     }
@@ -201,7 +232,7 @@ mod tests {
     fn a_slow_first_picture_does_not_inflate_a_short_camera_path() {
         let start = Instant::now();
         let mut flight = InFlight::default();
-        flight.camera_path(ms(10), true);
+        flight.camera_path(ms(10), true, false);
         flight.sent(0, start);
         let now = start + ms(120);
         flight.acknowledged(0, now);
@@ -213,7 +244,7 @@ mod tests {
             !flight.camera_ready(now, 30),
             "a slow first picture alone does not enlarge the window"
         );
-        flight.camera_path(ms(70), false);
+        flight.camera_path(ms(70), false, false);
         assert!(
             flight.camera_ready(now, 30),
             "the loaded route needs more in flight"
@@ -226,7 +257,7 @@ mod tests {
             "a load spike cannot extend the age deadline"
         );
         flight.acknowledged(2, now + ms(10));
-        flight.camera_path(ms(10), true);
+        flight.camera_path(ms(10), true, false);
         assert!(
             !flight.camera_ready(now + ms(11), 30),
             "shrink on the new route"
@@ -238,11 +269,11 @@ mod tests {
     fn old_camera_feedback_releases_pictures_without_teaching_the_new_path() {
         let start = Instant::now();
         let mut flight = InFlight::default();
-        flight.camera_path(ms(120), true);
+        flight.camera_path(ms(120), true, false);
         flight.sent(u32::MAX, start);
         flight.sent(0, start + ms(33));
         let switched = start + ms(450);
-        flight.camera_path(ms(5), true);
+        flight.camera_path(ms(5), true, false);
         flight.acknowledged(0, switched);
         assert!(flight.camera_ready(switched, 30), "free the old pictures");
         flight.sent(1, switched);
@@ -259,12 +290,67 @@ mod tests {
         let start = Instant::now();
         let mut flight = InFlight::default();
         flight.sent(5, start);
-        flight.camera_path(ms(12), true);
+        flight.camera_path(ms(12), true, false);
         flight.sent(6, start + ms(20));
         flight.acknowledged(7, start + ms(22));
         flight.acknowledged(6, start + ms(34));
         assert_eq!(flight.len(), 0, "both pictures arrived");
         assert_eq!(flight.fastest, Some(ms(14)), "time the newest picture");
+    }
+
+    #[test]
+    fn audio_on_a_relay_limits_camera_backlog_and_recovers() {
+        let start = Instant::now();
+        for (rtt, lag, expected) in [
+            (40, 0, 4),
+            (40, 100, 4),
+            (40, 101, 2),
+            (100, 200, 5),
+            (100, 201, 2),
+        ] {
+            let mut flight = InFlight::default();
+            flight.camera_path(ms(rtt), true, true);
+            flight.sent(0, start);
+            assert!(flight.camera_ready(start, 30));
+            flight.sent(1, start);
+            assert!(
+                flight.camera_ready(start, 30),
+                "no evidence of congestion yet"
+            );
+            let now = start + ms(rtt + lag);
+            flight.acknowledged(1, now);
+            for seq in 2..2 + expected {
+                assert!(flight.camera_ready(now, 30));
+                flight.sent(seq, now);
+            }
+            assert!(!flight.camera_ready(now, 30), "lag {lag} ms");
+            let clear = now + ms(rtt);
+            flight.acknowledged(1 + expected, clear);
+            flight.sent(9, clear);
+            flight.sent(10, clear);
+            assert!(
+                flight.camera_ready(clear, 30),
+                "timely feedback restores the window"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relay_limit_ends_with_the_sound_or_the_route() {
+        let start = Instant::now();
+        for changed in [true, false] {
+            let mut flight = InFlight::default();
+            flight.camera_path(ms(40), true, true);
+            flight.sent(0, start);
+            let now = start + ms(300);
+            flight.acknowledged(0, now);
+            flight.sent(1, now);
+            flight.sent(2, now);
+            assert!(!flight.camera_ready(now, 30));
+            flight.camera_path(ms(40), changed, false);
+            assert!(flight.camera_ready(now, 30));
+            assert_eq!(flight.len(), 2, "the previous pictures still need feedback");
+        }
     }
 
     #[test]
