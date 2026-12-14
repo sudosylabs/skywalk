@@ -75,6 +75,14 @@ impl VideoQueue {
         self
     }
 
+    /// A camera burst can contain more than one independent chain.
+    fn discard_before_last_keyframe(&mut self) {
+        if let Some(prefix) = self.frames.iter().rposition(|(frame, _)| frame.keyframe) {
+            self.frames.drain(..prefix);
+            self.dropped = self.dropped.saturating_add(prefix as u64);
+        }
+    }
+
     /// Queues `frame`, which arrived at `now`.
     pub(crate) fn push(&mut self, frame: EncodedFrame, now: Instant) -> VideoPush {
         self.received_frames = self.received_frames.saturating_add(1);
@@ -94,16 +102,20 @@ impl VideoQueue {
         }
         if frame.keyframe {
             // Periodic camera refreshes should not erase a short burst of
-            // decodable pictures. Recovery and old or full queues still reset.
+            // decodable pictures. Recovery and old queues still reset.
             if self.camera
                 && !self.needs_keyframe
-                && self.frames.len() < VIDEO_QUEUE
                 && self.frames.front().is_some_and(|(_, at)| {
                     now.saturating_duration_since(*at) <= super::in_flight::PICTURE_LAG
                 })
             {
-                self.frames.push_back((frame, now));
-                return VideoPush::Queued;
+                if self.frames.len() >= VIDEO_QUEUE {
+                    self.discard_before_last_keyframe();
+                }
+                if self.frames.len() < VIDEO_QUEUE {
+                    self.frames.push_back((frame, now));
+                    return VideoPush::Queued;
+                }
             }
             let replaced = self
                 .frames
@@ -129,10 +141,7 @@ impl VideoQueue {
                     now.saturating_duration_since(*at) > super::in_flight::PICTURE_LAG
                 }))
         {
-            if let Some(prefix) = self.frames.iter().rposition(|(frame, _)| frame.keyframe) {
-                self.frames.drain(..prefix);
-                self.dropped = self.dropped.saturating_add(prefix as u64);
-            }
+            self.discard_before_last_keyframe();
         }
         let stale = self.max_age.is_some_and(|max_age| {
             self.frames
@@ -719,6 +728,27 @@ mod tests {
             }
             assert!(queue.pop().is_none());
         }
+    }
+
+    #[test]
+    fn a_refresh_at_capacity_preserves_the_fresh_decodable_camera_suffix() {
+        let start = Instant::now();
+        let mut queue = VideoQueue::new().camera();
+        for index in 0..=VIDEO_QUEUE {
+            let at = start + Duration::from_millis(index as u64 * 8);
+            let key = matches!(index, 0 | 3 | VIDEO_QUEUE);
+            assert_eq!(queue.push(frame(key, index as u64), at), VideoPush::Queued);
+        }
+        assert_eq!(
+            queue.telemetry(start).dropped,
+            3,
+            "only the oldest chain is obsolete"
+        );
+        for index in 3..=VIDEO_QUEUE {
+            let picture = queue.pop().unwrap();
+            assert_eq!(picture.timestamp_us, index as u64, "keep decode order");
+        }
+        assert!(queue.pop().is_none());
     }
 
     #[test]
