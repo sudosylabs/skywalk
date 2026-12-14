@@ -10,8 +10,8 @@
 //! A generated 720p page exercises the platform encoder and decoder.
 //! Set VNILINK_BENCH_CAMERA_FIXED=1 to compare the original 4 Mbit/s rate.
 //!
-//! For one live capture, build the Linux agent with native-probes and pass
-//! --camera with the exact local device name. For a sustained measurement
+//! For one live capture, build the Linux or Windows agent with native-probes
+//! and pass --camera with the exact local device name. For a sustained run
 //! use --camera-90s instead (the local agent stops capture after 94 seconds).
 //! On macOS, pair as usual and
 //! set VNILINK_BENCH_NATIVE=1. The receiver decodes for 8 or 90 seconds and

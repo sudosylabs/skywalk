@@ -32,7 +32,7 @@ struct Options {
     reach: Reach,
     /// What scenarios may do here beyond the agent's engine.
     allowed: Vec<Allowance>,
-    #[cfg(all(feature = "native-probes", target_os = "linux"))]
+    #[cfg(all(feature = "native-probes", any(target_os = "linux", windows)))]
     camera: Option<(String, vnilink_testkit::peer::agent::CameraRun)>,
 }
 
@@ -156,7 +156,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         idle: DEFAULT_IDLE,
         reach: Reach::Network,
         allowed: Vec::new(),
-        #[cfg(all(feature = "native-probes", target_os = "linux"))]
+        #[cfg(all(feature = "native-probes", any(target_os = "linux", windows)))]
         camera: None,
     };
     let seconds = |flag: &str, value: Option<String>| -> Result<Duration, String> {
@@ -171,7 +171,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--out" => options.out = args.next().ok_or("--out takes a file")?.into(),
             "--ttl" => options.ttl = seconds("--ttl", args.next())?,
             "--idle" => options.idle = seconds("--idle", args.next())?,
-            #[cfg(all(feature = "native-probes", target_os = "linux"))]
+            #[cfg(all(feature = "native-probes", any(target_os = "linux", windows)))]
             "--camera" | "--camera-90s" => {
                 if options.camera.is_some() {
                     return Err("select only one camera".into());
@@ -196,6 +196,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    #[cfg(all(feature = "native-probes", any(target_os = "linux", windows)))]
+    if options.camera.is_some() && !options.allowed.is_empty() {
+        return Err("a camera-only session cannot have additional allowances".into());
+    }
     Ok(options)
 }
 
@@ -206,21 +210,21 @@ fn agent(options: &Options) -> Result<Ending, String> {
         let _ = vnilink_log::set_filter(Some("warn,vnilink=info"));
     }
     let mut agent = Agent::open(options.reach).map_err(|error| error.to_string())?;
-    #[cfg(all(feature = "native-probes", target_os = "linux"))]
+    #[cfg(all(feature = "native-probes", any(target_os = "linux", windows)))]
     let camera = if let Some((name, run)) = &options.camera {
         use vnilink::camera::CameraApproval;
-        if !options.allowed.is_empty() {
-            return Err("a camera-only session cannot have additional allowances".into());
-        }
-        let devices = vnilink_linux::camera_devices().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        use vnilink_linux::{camera_devices, LinuxCameraFactory as CameraFactory};
+        #[cfg(windows)]
+        use vnilink_windows::{camera_devices, WindowsCameraFactory as CameraFactory};
+        let devices = camera_devices().map_err(|e| e.to_string())?;
         let mut selected = devices.iter().filter(|d| d.name == *name);
         let id = selected.next().ok_or("no matching camera")?.id.clone();
         if selected.next().is_some() {
             return Err("ambiguous camera name".into());
         }
-        let factory =
-            vnilink_linux::LinuxCameraFactory::new(CameraApproval::Only(vec![id.clone()]))
-                .map_err(|e| e.to_string())?;
+        let factory = CameraFactory::new(CameraApproval::Only(vec![id.clone()]))
+            .map_err(|e| e.to_string())?;
         let factory = std::sync::Arc::new(factory);
         agent.camera_run(id, factory.clone(), *run);
         println!("The approved computer can receive live video from the selected camera once for up to {} seconds.", run.limit().as_secs());
@@ -269,7 +273,7 @@ fn agent(options: &Options) -> Result<Ending, String> {
     println!("approved; serving its suite");
     SERVING.store(true, Ordering::Release);
     let ending = agent.serve_until(&controller, options.idle, &STOP);
-    #[cfg(all(feature = "native-probes", target_os = "linux"))]
+    #[cfg(all(feature = "native-probes", any(target_os = "linux", windows)))]
     if let Some(camera) = camera {
         use vnilink::camera::HostCameraFactory;
         camera
@@ -289,4 +293,39 @@ fn agent(options: &Options) -> Result<Ending, String> {
         }
     }
     Ok(ending)
+}
+
+#[cfg(all(test, feature = "native-probes", any(target_os = "linux", windows)))]
+mod tests {
+    use super::*;
+    use vnilink_testkit::peer::agent::CameraRun;
+
+    #[test]
+    fn a_camera_run_requires_one_local_selection_and_no_other_grants() -> Result<(), String> {
+        let options = |args: &[&str]| parse(args.iter().map(|s| s.to_string()));
+        assert!(options(&[])?.camera.is_none(), "no device by default");
+        for (flag, run) in [
+            ("--camera", CameraRun::Short),
+            ("--camera-90s", CameraRun::Sustained),
+        ] {
+            assert_eq!(
+                options(&[flag, "Camera A"])?.camera,
+                Some(("Camera A".into(), run))
+            );
+            assert!(options(&[flag]).is_err(), "missing device");
+            assert!(
+                options(&[flag, "A", "--camera", "B"]).is_err(),
+                "two devices"
+            );
+            assert!(
+                options(&[flag, "A", "--allow", "files"]).is_err(),
+                "extra file access"
+            );
+            assert!(
+                options(&["--allow", "terminal", flag, "A"]).is_err(),
+                "extra terminal access"
+            );
+        }
+        Ok(())
+    }
 }
