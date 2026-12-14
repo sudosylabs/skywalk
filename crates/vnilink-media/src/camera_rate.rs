@@ -112,6 +112,11 @@ impl CameraRate {
         };
         match encoder.encode(frame, &params) {
             Err(error) if error.is_dropped() => {
+                // After a slow opening, a queue kept empty by encoder
+                // skips is not evidence that the relay can carry more.
+                if self.startup == Startup::Cautious {
+                    self.startup = Startup::Done;
+                }
                 self.owed = force;
                 let since = *self.skipped_since.get_or_insert(now);
                 if now.saturating_duration_since(since) >= MAX_SILENCE {
@@ -266,10 +271,14 @@ mod tests {
     struct RecordingEncoder {
         requests: Vec<(u32, u8)>,
         refuse: bool,
+        skip: bool,
     }
 
     impl VideoEncoder for RecordingEncoder {
         fn encode(&mut self, _: &RawFrame, _: &EncodeParams) -> Result<EncodedSample, Error> {
+            if self.skip {
+                return Err(Error::EncodeRejected(crate::FRAME_DROPPED));
+            }
             unreachable!("the rate controller only retunes the encoder")
         }
 
@@ -359,9 +368,33 @@ mod tests {
         assert!(room_to_probe(sample(100)), "1.5 Mbit/s permits probing");
         assert!(
             !room_to_probe(sample(101)),
-            "slower feedback requires normal recovery"
+            "slower feedback rules out fast increases"
         );
     }
+
+    #[test]
+    fn encoder_skips_after_a_slow_opening_restore_normal_recovery() -> Result<(), Error> {
+        let relay = CameraSource::with_start(CameraStart::SharedRelay);
+        let mut rate = CameraRate::for_source(30, &relay);
+        rate.startup = Startup::Cautious;
+        let mut encoder = RecordingEncoder {
+            skip: true,
+            ..Default::default()
+        };
+        let frame = RawFrame::bgra(2, 2, 0, vec![0; 16])?;
+        let now = Instant::now();
+        assert!(rate.encode(&mut encoder, &relay, &frame, now)?.is_none());
+        for ms in (100..=3000).step_by(100) {
+            rate.update(&mut encoder, &relay, now + Duration::from_millis(ms));
+        }
+        assert_eq!(
+            encoder.requests,
+            [(562_500, 30)],
+            "use the normal two-second probe"
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_slow_measured_opening_waits_for_a_drain_then_probes_until_pressure_returns() {
         let relay = CameraSource::with_start(CameraStart::SharedRelay);

@@ -45,6 +45,8 @@ struct RelayFeedback {
     trip: Duration,
     previous_backlog: bool,
     opening_bytes: Option<usize>,
+    /// Maximum outstanding pictures while timely feedback resumes.
+    limit: usize,
 }
 
 impl RelayFeedback {
@@ -97,6 +99,7 @@ impl InFlight {
                 trip: Duration::ZERO,
                 previous_backlog: false,
                 opening_bytes: None,
+                limit: MOST_IN_FLIGHT,
             });
             relay.floor = relay.floor.min(rtt);
         }
@@ -112,11 +115,7 @@ impl InFlight {
             if relay.opening_bytes.is_some() {
                 return false;
             }
-            // Stream priority cannot preempt bytes already inside the
-            // relay. Let a second slow acknowledgement drain the last
-            // picture before another upload competes with audio.
-            let limit = if relay.previous_backlog { 1 } else { 2 };
-            if self.sent.len() >= limit && relay.backlog().is_some() {
+            if self.sent.len() >= relay.limit {
                 return false;
             }
         }
@@ -171,6 +170,18 @@ impl InFlight {
                     });
                 relay.previous_backlog = relay.backlog().is_some();
                 relay.trip = trip;
+                // A small delta can cross quickly even though the relay
+                // cannot carry the whole waiting queue. Reopen one slot
+                // per timely acknowledgement instead of flushing a burst.
+                relay.limit = if relay.backlog().is_some() {
+                    if relay.previous_backlog {
+                        1
+                    } else {
+                        2
+                    }
+                } else {
+                    (relay.limit + 1).min(MOST_IN_FLIGHT)
+                };
             }
             self.fastest = Some(self.fastest.map_or(trip, |fastest| fastest.min(trip)));
         }
@@ -460,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn timely_feedback_ends_single_picture_delivery_on_a_shared_relay() {
+    fn timely_feedback_reopens_a_shared_relay_one_slot_at_a_time() {
         let start = Instant::now();
         let mut flight = InFlight::default();
         flight.camera_path(ms(40), true, true);
@@ -479,12 +490,20 @@ mod tests {
         );
         flight.acknowledged(2, now + ms(40));
         assert!(flight.camera_pacing().is_zero(), "the relay has drained");
-        for number in 3..7 {
+        let mut next = 3;
+        for limit in 2..=4 {
+            let at = now + ms(40 * (limit - 1));
+            for _ in 0..limit {
+                assert!(flight.camera_ready(at, 30), "allow {limit} pictures");
+                flight.sent(next, at);
+                next += 1;
+            }
+            flight.acknowledged(next, at);
             assert!(
-                flight.camera_ready(now + ms(40), 30),
-                "restore the full window"
+                !flight.camera_ready(at, 30),
+                "future feedback cannot raise the limit"
             );
-            flight.sent(number, now + ms(40));
+            flight.acknowledged(next - 1, at + ms(40));
         }
     }
 
