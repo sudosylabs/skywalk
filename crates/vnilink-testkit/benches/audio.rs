@@ -7,7 +7,8 @@
 
 //! How the audio services sound on this computer: each packet's time from
 //! the host's source to the controller, and how many are lost, at the
-//! real pace of 20 ms packets.
+//! real pace of 20 ms packets. Set VNILINK_BENCH_CAMERA=1 to run a
+//! paired camera alongside audio and scripted desktop motion.
 
 use std::time::{Duration, Instant};
 
@@ -20,10 +21,17 @@ const PACKETS: u64 = 250;
 const PACE: Duration = Duration::from_millis(20);
 
 fn main() {
-    let motion = std::env::var("VNILINK_BENCH_MOTION").as_deref() == Ok("1");
+    let camera = std::env::var("VNILINK_BENCH_CAMERA").as_deref() == Ok("1");
+    let motion = camera || std::env::var("VNILINK_BENCH_MOTION").as_deref() == Ok("1");
     if let Some(mut remote) = vnilink_testkit::peer::Remote::from_env() {
-        let mut report = Report::new(if motion { "audio-motion" } else { "audio" });
-        peer(&mut remote, &mut report, motion);
+        let mut report = Report::new(if camera {
+            "audio-motion-camera"
+        } else if motion {
+            "audio-motion"
+        } else {
+            "audio"
+        });
+        peer(&mut remote, &mut report, motion, camera);
         report.finish();
         return;
     }
@@ -77,12 +85,20 @@ fn main() {
     }
 }
 
-fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion: bool) {
+fn peer(
+    remote: &mut vnilink_testkit::peer::Remote,
+    report: &mut Report,
+    motion: bool,
+    camera: bool,
+) {
     use vnilink_testkit::peer::clock;
     let before = remote.host.clock_offset(12).unwrap();
     remote
         .host
-        .start("audio", serde_json::json!({"motion":motion}))
+        .start(
+            "audio",
+            serde_json::json!({"motion":motion,"camera":camera}),
+        )
         .unwrap();
     let connection = remote
         .suite
@@ -108,6 +124,12 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion:
     let video = desktop
         .as_ref()
         .map(|desktop| desktop.subscribe_video().unwrap());
+    let camera = camera.then(|| {
+        remote
+            .suite
+            .open_camera(&connection, vnilink_testkit::camera::config())
+            .unwrap()
+    });
     let monitor = remote.monitor(
         connection.id,
         if motion {
@@ -125,7 +147,24 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion:
         .unwrap()
         .as_micros();
     report.observe(serde_json::json!({"suite_us":suite_us,"unix_us":unix_us}));
-    let (sent, (mut arrivals, pictures)) = std::thread::scope(|scope| {
+    let (sent, (mut arrivals, pictures), frames) = std::thread::scope(|scope| {
+        let reading = camera.as_ref().map(|stream| {
+            scope.spawn(move || {
+                let start = Instant::now();
+                let mut rows = Vec::new();
+                while rows.len() < 150 && start.elapsed() < Duration::from_millis(5500) {
+                    if let Some(frame) = stream.recv_timeout(PACE) {
+                        rows.push((
+                            frame.timestamp_us,
+                            clock::now_us(),
+                            frame.timing.host_us,
+                            frame.timing.queued_us,
+                        ));
+                    }
+                }
+                rows
+            })
+        });
         let receiving = scope.spawn(|| {
             let end = Instant::now() + Duration::from_secs(7);
             let mut arrivals = std::collections::BTreeMap::new();
@@ -151,9 +190,27 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion:
             .wait("packets", Duration::from_secs(10))
             .unwrap();
         let sent: Vec<(u64, u64)> = serde_json::from_value(stamps).unwrap();
-        (sent, receiving.join().unwrap())
+        (
+            sent,
+            receiving.join().unwrap(),
+            reading.map(|t| t.join().unwrap()),
+        )
     });
     remote.measured(monitor);
+    if let (Some(camera), Some(frames)) = (camera, frames) {
+        let sent = remote.host.wait("sent", Duration::from_secs(10)).unwrap();
+        assert_eq!(sent["sent"], 150);
+        assert!(!frames.is_empty(), "no concurrent camera pictures");
+        camera.close();
+        report.record(
+            "concurrent camera pictures",
+            frames.len() as f64,
+            "pictures",
+            Better::Higher,
+        );
+        let trace = remote.host.wait("trace", Duration::from_secs(10)).unwrap();
+        report.observe(serde_json::json!({"sender":trace, "offset_us":before.offset_us, "stamp_read_host_queue_us":frames, "camera_queue_drops":camera.lagged()}));
+    }
     drop(video);
     if let Some(desktop) = desktop {
         desktop.close();

@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use vnilink::camera::HostCameraFactory;
+use vnilink::camera::{CameraEvent, CameraSource, HostCameraFactory};
 use vnilink::{EncodedFrame, Grants, ServiceKind};
 
 use super::{released, whole, Scenario, NOTHING};
@@ -35,6 +35,7 @@ pub(super) struct CameraHost {
     stop: Arc<AtomicBool>,
     /// Sends the pictures; its result is how many it sent.
     sender: Option<JoinHandle<Result<u64, String>>>,
+    trace: Arc<std::sync::Mutex<Option<Trace>>>,
 }
 
 impl Scenario for CameraHost {
@@ -60,6 +61,7 @@ impl Scenario for CameraHost {
             .map_err(|error| error.to_string())?;
         self.stop = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&self.stop);
+        let trace = self.trace.clone();
         self.sender = Some(std::thread::spawn(move || {
             let opened = Instant::now();
             let source = loop {
@@ -71,6 +73,7 @@ impl Scenario for CameraHost {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             };
+            *crate::lock(&trace) = Some(Trace::attach(&source)?);
             let started = Instant::now();
             for index in 0..pictures {
                 if stop.load(Ordering::Acquire) {
@@ -78,9 +81,11 @@ impl Scenario for CameraHost {
                 }
                 // A keyframe every second, and whenever the host asks for
                 // one, as the cameras' own encoders do.
-                let keyframe = index % 30 == 0 || source.take_keyframe_request();
-                let frame = EncodedFrame::h264(keyframe, clock::now_us(), vec![7; bytes])
-                    .map_err(|error| error.to_string())?;
+                let keyframe = source.take_keyframe_request() || index % 30 == 0;
+                let captured = Instant::now();
+                let frame = EncodedFrame::h264(keyframe, clock::us_at(captured), vec![7; bytes])
+                    .map_err(|error| error.to_string())?
+                    .with_captured_at(captured);
                 source.publish(frame).map_err(|error| error.to_string())?;
                 let next = started + every * u32::try_from(index + 1).unwrap_or(u32::MAX);
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -91,6 +96,12 @@ impl Scenario for CameraHost {
     }
 
     fn wait(&mut self, _host: &Engine, what: &str, within: Duration) -> Result<Value, String> {
+        if what == "trace" {
+            return crate::lock(&self.trace)
+                .take()
+                .ok_or("no camera trace")?
+                .finish();
+        }
         if what != "sent" {
             return Err(format!("the camera scenario cannot wait for {what:?}"));
         }
@@ -123,10 +134,48 @@ impl Scenario for CameraHost {
         for result in [
             host.core.set_desktop_sharing(NOTHING),
             host.core.set_service_sharing(ServiceKind::Camera, false),
+            host.core.set_camera_factory(None),
         ] {
             if let Err(error) = result {
                 eprintln!("the agent could not stop sharing: {error}");
             }
         }
+    }
+}
+
+/// Export after the measurement, so collecting telemetry cannot keep a
+/// sleeping path awake. Times are on the agent's monotonic clock.
+pub(super) struct Trace {
+    source: Arc<CameraSource>,
+    events: std::sync::mpsc::Receiver<(Instant, CameraEvent)>,
+}
+
+impl Trace {
+    pub(super) fn attach(source: &Arc<CameraSource>) -> Result<Self, String> {
+        Ok(Self {
+            source: source.clone(),
+            events: source.trace_camera().ok_or("camera already traced")?,
+        })
+    }
+
+    pub(super) fn finish(self) -> Result<Value, String> {
+        let events: Vec<_> = self.events.try_iter().take(2048).map(|(at,event)| {
+            let at = clock::us_at(at);
+            match event {
+                CameraEvent::Published { stamp, captured, bytes, keyframe, waiting } =>
+                    json!({"publish_us":at,"stamp":stamp,"capture_us":captured.map(clock::us_at),"bytes":bytes,"key":keyframe,"waiting":waiting}),
+                CameraEvent::Refresh => json!({"refresh_us":at}),
+                CameraEvent::Writing {stamp,sequence,queue_us,outstanding} =>
+                    json!({"writing_us":at,"stamp":stamp,"seq":sequence,"queue_us":queue_us,"outstanding":outstanding}),
+                CameraEvent::Written {sequence} => json!({"written_us":at,"seq":sequence}),
+                CameraEvent::Feedback {sequence,outstanding} =>
+                    json!({"ack_us":at,"seq":sequence,"outstanding":outstanding}),
+            }
+        }).collect();
+        let counts = self.source.camera_counts();
+        if counts.missed_events != 0 {
+            return Err("camera trace exceeded its event capacity".into());
+        }
+        Ok(json!({"counts":counts,"events":events}))
     }
 }

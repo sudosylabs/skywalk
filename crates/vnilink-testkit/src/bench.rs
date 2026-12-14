@@ -177,10 +177,6 @@ impl Report {
     /// measurements that regressed: none for a run against a peer, whose
     /// regressions are printed only.
     pub fn finish(self) -> Vec<String> {
-        let folder = self.folder();
-        std::fs::create_dir_all(&folder).expect("the bench folder");
-        let folder = std::fs::canonicalize(&folder).expect("the bench folder");
-        let previous = latest_run(&folder);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -211,6 +207,24 @@ impl Report {
                 );
             }
         }
+        // A paired suite can stream the result to the other computer
+        // through a pipe. Never compare a pipe to a local baseline.
+        if self.peer.is_some() {
+            if let Some(output) = std::env::var_os("VNILINK_BENCH_PIPE") {
+                use std::io::Write;
+                let mut pipe = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(output)
+                    .expect("open benchmark pipe");
+                pipe.write_all(&serde_json::to_vec(&run).expect("JSON"))
+                    .expect("write benchmark pipe");
+                return Vec::new();
+            }
+        }
+        let folder = self.folder();
+        std::fs::create_dir_all(&folder).expect("the bench folder");
+        let folder = std::fs::canonicalize(&folder).expect("the bench folder");
+        let previous = latest_run(&folder);
         let path = folder.join(format!("{now}.json"));
         std::fs::write(&path, serde_json::to_string_pretty(&run).expect("JSON"))
             .expect("the run's results");

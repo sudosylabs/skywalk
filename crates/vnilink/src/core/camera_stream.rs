@@ -746,6 +746,13 @@ pub(super) async fn serve(
                         let number =
                             u32::from_be_bytes(number.try_into().map_err(|_| Error::Malformed)?);
                         lock(&in_flight).acknowledged(number, Instant::now());
+                        #[cfg(feature = "test-probes")]
+                        backend
+                            .source
+                            .observe(|| crate::camera::CameraEvent::Feedback {
+                                sequence: number,
+                                outstanding: lock(&in_flight).len(),
+                            });
                         acknowledged.notify_one();
                     }
                     _ => return Err(Error::Malformed),
@@ -809,6 +816,15 @@ pub(super) async fn serve(
                         break;
                     };
                     let number = sent as u32;
+                    #[cfg(feature = "test-probes")]
+                    backend
+                        .source
+                        .observe(|| crate::camera::CameraEvent::Writing {
+                            stamp: frame.timestamp_us,
+                            sequence: number,
+                            queue_us: frame.timing.queued_us,
+                            outstanding: lock(&in_flight).len(),
+                        });
                     let mut chunks = crate::video::camera_chunks(frame, number);
                     writing_picture = true;
                     send.write_all_chunks(&mut chunks)
@@ -817,6 +833,10 @@ pub(super) async fn serve(
                         .inspect_err(|_| ending.why(HostedEnd::ViewerClosed))?;
                     writing_picture = false;
                     lock(&in_flight).sent(number, Instant::now());
+                    #[cfg(feature = "test-probes")]
+                    backend
+                        .source
+                        .observe(|| crate::camera::CameraEvent::Written { sequence: number });
                     sent += 1;
                 }
                 tokio::select! {

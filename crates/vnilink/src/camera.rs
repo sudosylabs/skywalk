@@ -6,6 +6,13 @@
 // ---------------------------------------------------------------------------------------------
 
 //! Host-approved encoded camera sources. Platform capture remains outside Core.
+#[cfg(feature = "test-probes")]
+mod probe;
+#[cfg(feature = "test-probes")]
+use probe::CameraTrace;
+#[cfg(feature = "test-probes")]
+pub use probe::{CameraCounts, CameraEvent};
+
 use crate::{
     video::{EncodedFrame, VideoOutbox, VideoPush},
     Error,
@@ -109,6 +116,8 @@ pub trait HostCameraFactory: Send + Sync {
 /// Native producer polls cancellation and keyframe requests. One source per
 /// capture; do not reuse a source across Opens or publish Desktop frames here.
 pub struct CameraSource {
+    #[cfg(feature = "test-probes")]
+    trace: std::sync::OnceLock<CameraTrace>,
     claimed: AtomicBool,
     pub(crate) frames: VideoOutbox,
     stopped: AtomicBool,
@@ -119,6 +128,8 @@ pub struct CameraSource {
 impl CameraSource {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(feature = "test-probes")]
+            trace: Default::default(),
             claimed: AtomicBool::new(false),
             frames: VideoOutbox::camera(),
             stopped: AtomicBool::new(false),
@@ -135,7 +146,16 @@ impl CameraSource {
         if frame.role == crate::FrameRole::Still {
             return Err(Error::Unsupported("still pictures from a camera"));
         }
-        if !frame.keyframe && self.needs_keyframe.load(Ordering::Acquire) {
+        let waiting = !frame.keyframe && self.needs_keyframe.load(Ordering::Acquire);
+        #[cfg(feature = "test-probes")]
+        self.observe(|| CameraEvent::Published {
+            stamp: frame.timestamp_us,
+            keyframe: frame.keyframe,
+            bytes: frame.payload.len(),
+            captured: frame.timing.captured_at,
+            waiting,
+        });
+        if waiting {
             return Ok(());
         }
         if frame.keyframe {
@@ -153,6 +173,8 @@ impl CameraSource {
     pub(crate) fn request_keyframe(&self) {
         // A recorder changing segments still has a viewer with an intact
         // prediction chain. Only local queue loss blocks that viewer's deltas.
+        #[cfg(feature = "test-probes")]
+        self.observe(|| CameraEvent::Refresh);
         self.keyframe.store(true, Ordering::Release);
     }
     pub fn is_cancelled(&self) -> bool {

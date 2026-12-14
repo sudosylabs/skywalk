@@ -25,6 +25,7 @@ use vnilink::{audio::AudioKind, Grants, ServiceKind};
 pub(super) struct AudioHost {
     audio: Option<Arc<StandInAudio>>,
     motion: Option<super::desktop::DesktopHost>,
+    camera: Option<super::camera::CameraHost>,
 }
 
 impl Scenario for AudioHost {
@@ -50,11 +51,21 @@ impl Scenario for AudioHost {
                 &json!({"script":"ticking","every_ms":33,"share_percent":80}),
             )?;
         }
+        if params["camera"] == true {
+            self.camera
+                .insert(Default::default())
+                .start(host, &json!({}))?;
+        }
         self.audio = Some(audio);
         Ok(json!({}))
     }
 
-    fn wait(&mut self, _host: &Engine, what: &str, within: Duration) -> Result<Value, String> {
+    fn wait(&mut self, host: &Engine, what: &str, within: Duration) -> Result<Value, String> {
+        if let Some(camera) = self.camera.as_mut() {
+            if matches!(what, "sent" | "trace") {
+                return camera.wait(host, what, within);
+            }
+        }
         if what != "packets" {
             return Err("unknown audio measurement".into());
         }
@@ -83,6 +94,9 @@ impl Scenario for AudioHost {
     }
 
     fn stop(&mut self, host: &Engine) {
+        if let Some(mut camera) = self.camera.take() {
+            camera.stop(host);
+        }
         if let Some(mut desktop) = self.motion.take() {
             desktop.stop(host);
         }

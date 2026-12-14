@@ -46,6 +46,8 @@ fn pictures_start_at_a_keyframe_and_arrive_whole() -> TestResult {
         "the camera opens at the size asked"
     );
     let source = host.cameras.latest();
+    let events = source.trace_camera().expect("first trace");
+    assert!(source.trace_camera().is_none(), "one observer per capture");
     assert!(
         source.take_keyframe_request(),
         "a new viewer asks for a keyframe"
@@ -62,6 +64,62 @@ fn pictures_start_at_a_keyframe_and_arrive_whole() -> TestResult {
         Some(large),
         "a large keyframe arrives whole"
     );
+    use vnilink::camera::CameraEvent;
+    let next = || {
+        events
+            .recv_timeout(Duration::from_secs(5))
+            .map(|(_, event)| event)
+    };
+    assert!(
+        matches!(
+            next()?,
+            CameraEvent::Published {
+                stamp: 1,
+                waiting: true,
+                ..
+            }
+        ),
+        "pre-keyframe suppression is visible"
+    );
+    assert!(
+        matches!(
+            next()?,
+            CameraEvent::Published {
+                stamp: 2,
+                waiting: false,
+                ..
+            }
+        ),
+        "track the admitted frame"
+    );
+    assert!(
+        matches!(
+            next()?,
+            CameraEvent::Writing {
+                stamp: 2,
+                sequence: 0,
+                ..
+            }
+        ),
+        "associate the publication with its wire sequence"
+    );
+    assert!(
+        matches!(next()?, CameraEvent::Written { sequence: 0 }),
+        "finish the write"
+    );
+    assert!(
+        matches!(
+            next()?,
+            CameraEvent::Feedback {
+                sequence: 0,
+                outstanding: 0
+            }
+        ),
+        "observe feedback without polling the path"
+    );
+    let counts = source.camera_counts();
+    assert_eq!(counts.offered, 1, "only the keyframe reached the queue");
+    assert_eq!(counts.missed_events, 0, "complete trace");
     vnilink_testkit::assert_story(
         expect![[r#"
         host:

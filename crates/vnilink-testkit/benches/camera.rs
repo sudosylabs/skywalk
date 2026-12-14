@@ -111,6 +111,7 @@ fn stream_from(
         std::thread::spawn(move || {
             let mut latency = Vec::new();
             let mut read_ms = Vec::new();
+            let mut received = Vec::new();
             while !done.load(Ordering::Acquire) {
                 if let Some(frame) = camera.recv_timeout(Duration::from_millis(20)) {
                     // The stamp is the agent's clock when it sent the picture.
@@ -120,17 +121,23 @@ fn stream_from(
                     let arrived = clock::us_at(at) as f64;
                     read_ms.push(at.duration_since(opening).as_secs_f64() * 1e3);
                     let sent = offset.suite_us(frame.timestamp_us) as f64;
+                    received.push((
+                        frame.timestamp_us,
+                        clock::us_at(at),
+                        frame.timing.host_us,
+                        frame.timing.queued_us,
+                    ));
                     latency.push((arrived - sent) / 1e3);
                 }
             }
-            (latency, read_ms)
+            (latency, read_ms, received)
         })
     };
     let sent = remote.host.wait("sent", SEND_WAIT);
     // The last pictures are on their way.
     std::thread::sleep(Duration::from_millis(500));
     done.store(true, Ordering::Release);
-    let (latency, read_ms) = receiving.join().expect("the receiving thread");
+    let (latency, read_ms, received) = receiving.join().expect("the receiving thread");
     remote.measured(monitor);
     report.record(
         &format!("{name} receive queue drops"),
@@ -139,6 +146,9 @@ fn stream_from(
         Better::Lower,
     );
     camera.close();
+    let trace = remote.host.wait("trace", SEND_WAIT).expect("camera trace");
+    report.observe(json!({"picture_bytes":bytes, "offset_us":offset.offset_us,
+        "sender":trace, "stamp_read_host_queue_us":received}));
     remote
         .suite
         .core

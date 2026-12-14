@@ -96,8 +96,8 @@ impl InFlight {
     }
 
     /// How many pictures are unacknowledged.
-    #[cfg(test)]
-    fn len(&self) -> usize {
+    #[cfg(any(test, feature = "test-probes"))]
+    pub(crate) fn len(&self) -> usize {
         self.sent.len()
     }
 }
