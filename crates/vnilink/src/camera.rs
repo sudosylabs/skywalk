@@ -11,7 +11,9 @@ mod probe;
 #[cfg(feature = "test-probes")]
 use probe::CameraTrace;
 #[cfg(feature = "test-probes")]
-pub use probe::{CameraCounts, CameraEvent};
+pub(crate) use probe::FeedbackTrace;
+#[cfg(feature = "test-probes")]
+pub use probe::{CameraCounts, CameraEvent, CameraFeedback};
 
 use crate::{
     video::{EncodedFrame, VideoOutbox, VideoPush},

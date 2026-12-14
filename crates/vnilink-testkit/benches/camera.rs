@@ -252,6 +252,9 @@ fn native(mut remote: Remote) {
         .expect("open live camera");
     let opened = opening.elapsed();
     let negotiated_fps = camera.config().fps;
+    let feedback = camera
+        .trace_feedback()
+        .expect("viewer acknowledgement trace");
     let monitor = remote.monitor(connection.id, "camera-live");
     let mut decoder = vnilink_macos::MacDecoder::new();
     let mut received = Vec::new();
@@ -284,6 +287,18 @@ fn native(mut remote: Remote) {
     remote.suite.core.disconnect_session(connection.id).unwrap();
     remote.host.stop().expect("stop camera");
     let after = remote.host.clock_offset(PINGS).expect("agent clock");
+    let feedback: Vec<_> = feedback
+        .try_iter()
+        .map(|event| {
+            json!({
+                "seq": event.sequence,
+                "received_us": clock::us_at(event.received),
+                "writing_us": clock::us_at(event.writing),
+                "submitted_us": clock::us_at(event.submitted),
+                "lost_packets": event.lost_packets
+            })
+        })
+        .collect();
     report.against(remote.bench_peer_timed(before.bound_us(&after)));
     assert!(
         elapsed >= run.duration(),
@@ -342,7 +357,8 @@ fn native(mut remote: Remote) {
     report.observe(
         json!({"sender":trace,"offset_us":before.offset_us,"stamp_read_host_queue_us":received,
         "decoded":decoded,"elapsed_us":elapsed.as_micros(),"negotiated_fps":negotiated_fps,
-        "camera_queue_drops":camera.lagged()}),
+        "camera_queue_drops":camera.lagged(), "viewer_feedback":feedback,
+        "missed_feedback":camera.missed_feedback()}),
     );
     report.finish();
 }

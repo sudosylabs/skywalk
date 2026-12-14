@@ -47,6 +47,8 @@ fn pictures_start_at_a_keyframe_and_arrive_whole() -> TestResult {
     );
     let source = host.cameras.latest();
     let events = source.trace_camera().expect("first trace");
+    let feedback = camera.trace_feedback().expect("first viewer trace");
+    assert!(camera.trace_feedback().is_none(), "one observer per viewer");
     assert!(source.trace_camera().is_none(), "one observer per capture");
     assert!(
         source.take_keyframe_request(),
@@ -63,6 +65,20 @@ fn pictures_start_at_a_keyframe_and_arrive_whole() -> TestResult {
         camera.recv_timeout(Duration::from_secs(5)),
         Some(large),
         "a large keyframe arrives whole"
+    );
+    let ack = feedback.recv_timeout(Duration::from_secs(5))?;
+    assert_eq!(
+        ack.sequence, 0,
+        "the first transmitted picture was acknowledged"
+    );
+    assert!(
+        ack.received <= ack.writing && ack.writing <= ack.submitted,
+        "the viewer records receipt before submitting feedback"
+    );
+    assert_eq!(
+        camera.missed_feedback(),
+        0,
+        "the acknowledgement was traced"
     );
     use vnilink::camera::CameraEvent;
     let next = || {

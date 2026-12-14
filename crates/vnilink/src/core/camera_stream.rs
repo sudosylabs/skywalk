@@ -39,7 +39,16 @@ const RECORDING: u8 = 4;
 const KEYFRAME: u8 = 1;
 const RECEIVED: u8 = 2;
 
+#[derive(Clone, Copy)]
+struct ReceivedPicture {
+    sequence: u32,
+    #[cfg(feature = "test-probes")]
+    received: Instant,
+}
+
 pub struct RemoteCameraService {
+    #[cfg(feature = "test-probes")]
+    feedback: Arc<FeedbackTrace>,
     config: CameraConfig,
     lease: ServiceLease,
     stop: tokio::sync::watch::Sender<bool>,
@@ -51,6 +60,18 @@ pub struct RemoteCameraService {
     keyframe: Arc<tokio::sync::Notify>,
 }
 impl RemoteCameraService {
+    /// One bounded timing trace per viewer. Acknowledgements may cover
+    /// several pictures when the network task reads a batch.
+    #[cfg(feature = "test-probes")]
+    pub fn trace_feedback(&self) -> Option<std::sync::mpsc::Receiver<CameraFeedback>> {
+        self.feedback.subscribe()
+    }
+
+    #[cfg(feature = "test-probes")]
+    pub fn missed_feedback(&self) -> u64 {
+        self.feedback.missed()
+    }
+
     /// Whether the host currently lets this viewer record the camera.
     pub fn recording_allowed(&self) -> bool {
         *lock(&self.recording)
@@ -214,6 +235,10 @@ impl Core {
         };
         let inbox = Arc::new(VideoInbox::camera());
         let frames = inbox.clone();
+        #[cfg(feature = "test-probes")]
+        let feedback = Arc::new(FeedbackTrace::default());
+        #[cfg(feature = "test-probes")]
+        let observer = feedback.clone();
         let end = Arc::new(std::sync::Mutex::new(None));
         let ended = end.clone();
         let recording = Arc::new(std::sync::Mutex::new(false));
@@ -272,7 +297,8 @@ impl Core {
                     );
                     let mut reason = CameraEnd::Lost;
                     // The newest picture received, acknowledged as it changes.
-                    let (received, mut acknowledging) = tokio::sync::watch::channel(None::<u32>);
+                    let (received, mut acknowledging) =
+                        tokio::sync::watch::channel(None::<ReceivedPicture>);
                     let requests = async {
                         loop {
                             tokio::select! {
@@ -281,12 +307,23 @@ impl Core {
                                     if changed.is_err() {
                                         return Ok(());
                                     }
-                                    let Some(number) = *acknowledging.borrow_and_update() else {
+                                    let Some(picture) = *acknowledging.borrow_and_update() else {
                                         continue;
                                     };
+                                    #[cfg(feature = "test-probes")]
+                                    let writing = Instant::now();
                                     let mut message = vec![RECEIVED];
-                                    message.extend_from_slice(&number.to_be_bytes());
+                                    message.extend_from_slice(&picture.sequence.to_be_bytes());
                                     write(&mut send, message).await?;
+                                    #[cfg(feature = "test-probes")]
+                                    observer.observe(|| CameraFeedback {
+                                        sequence: picture.sequence,
+                                        received: picture.received,
+                                        writing,
+                                        submitted: Instant::now(),
+                                        lost_packets: link.paths().iter().find(|p| p.is_selected())
+                                            .map(|p| p.stats().lost_packets),
+                                    });
                                 }
                             }
                         }
@@ -322,7 +359,11 @@ impl Core {
                                 _ => {}
                             }
                             let body = crate::video::decode_video_body(&bytes)?;
-                            received.send_replace(Some(body.sequence));
+                            received.send_replace(Some(ReceivedPicture {
+                                sequence: body.sequence,
+                                #[cfg(feature = "test-probes")]
+                                received: Instant::now(),
+                            }));
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             cadence.received(Instant::now());
                             let frame = body.frame;
@@ -410,6 +451,8 @@ impl Core {
             .recv_timeout(TIMEOUT + Duration::from_secs(1))
             .map_err(|_| Error::Timeout)??;
         Ok(RemoteCameraService {
+            #[cfg(feature = "test-probes")]
+            feedback,
             config,
             lease: handle,
             stop,

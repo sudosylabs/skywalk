@@ -14,6 +14,43 @@ use std::time::Instant;
 
 use super::CameraSource;
 
+/// One cumulative viewer acknowledgement. Submission ends when the
+/// transport accepts the write, before any retransmission or delivery.
+pub struct CameraFeedback {
+    pub sequence: u32,
+    pub received: Instant,
+    pub writing: Instant,
+    pub submitted: Instant,
+    /// Cumulative losses on the viewer's selected outgoing path.
+    pub lost_packets: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct FeedbackTrace {
+    events: std::sync::OnceLock<SyncSender<CameraFeedback>>,
+    missed: AtomicU64,
+}
+
+impl FeedbackTrace {
+    pub(crate) fn subscribe(&self) -> Option<Receiver<CameraFeedback>> {
+        let (events, receiver) = sync_channel(8192);
+        self.events.set(events).ok()?;
+        Some(receiver)
+    }
+
+    pub(crate) fn observe(&self, event: impl FnOnce() -> CameraFeedback) {
+        if let Some(events) = self.events.get() {
+            if events.try_send(event()).is_err() {
+                self.missed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(crate) fn missed(&self) -> u64 {
+        self.missed.load(Ordering::Relaxed)
+    }
+}
+
 pub enum CameraEvent {
     Published {
         stamp: u64,
