@@ -215,6 +215,8 @@ struct Buffer {
     underruns: AtomicU64,
     /// Callbacks a capture dropped because the ring had no room for them.
     overruns: AtomicU64,
+    /// Input discontinuities reported by the audio backend itself.
+    device_overruns: AtomicU64,
     /// Samples an output waits for before it plays, at the start and after
     /// running dry, so resumed sound does not stutter.
     prime: AtomicUsize,
@@ -227,10 +229,24 @@ impl Buffer {
             failure_reason: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             overruns: AtomicU64::new(0),
+            device_overruns: AtomicU64::new(0),
             prime: AtomicUsize::new(0),
         })
     }
+
+    fn capture_error(&self, kind: cpal::ErrorKind) {
+        // WASAPI can flag a gap and deliver the next buffer in the same
+        // callback. Keep consuming that stream without reopening any device.
+        if kind == cpal::ErrorKind::Xrun {
+            self.device_overruns.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.failure_reason.store(1, Ordering::Relaxed);
+        self.failed.store(true, Ordering::Release);
+        self.input.signal();
+    }
 }
+
 fn capture_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -289,11 +305,7 @@ where
                 }
                 buffer.input.signal();
             },
-            move |_| {
-                failure.failure_reason.store(1, Ordering::Relaxed);
-                failure.failed.store(true, Ordering::Release);
-                failure.input.signal();
-            },
+            move |error| failure.capture_error(error.kind()),
             Some(Duration::from_secs(5)),
         )
         .map_err(|_| Error::DeviceStage("build native stream"))
@@ -313,6 +325,11 @@ impl NativeCapture {
     /// Callbacks dropped because the consumer left the ring full.
     pub fn overruns(&self) -> u64 {
         self.buffer.overruns.load(Ordering::Relaxed)
+    }
+
+    /// Capture gaps reported by the device before samples reach the ring.
+    pub fn device_overruns(&self) -> u64 {
+        self.buffer.device_overruns.load(Ordering::Relaxed)
     }
 
     /// Caller must check local source approval and OS microphone authorization
@@ -689,6 +706,31 @@ impl NativeOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_gaps_are_counted_without_masking_device_failure() {
+        use cpal::ErrorKind;
+
+        for fatal in [
+            ErrorKind::DeviceNotAvailable,
+            ErrorKind::DeviceChanged,
+            ErrorKind::PermissionDenied,
+            ErrorKind::StreamInvalidated,
+            ErrorKind::BackendError,
+        ] {
+            let buffer = Buffer::new();
+            buffer.capture_error(ErrorKind::Xrun);
+            buffer.capture_error(ErrorKind::Xrun);
+            assert!(!buffer.failed.load(Ordering::Acquire));
+            assert_eq!(buffer.device_overruns.load(Ordering::Relaxed), 2);
+            assert_eq!(buffer.overruns.load(Ordering::Relaxed), 0);
+
+            buffer.capture_error(fatal);
+            assert!(buffer.failed.load(Ordering::Acquire), "{fatal:?}");
+            buffer.capture_error(ErrorKind::Xrun);
+            assert!(buffer.failed.load(Ordering::Acquire));
+        }
+    }
 
     #[test]
     fn input_wakes_cover_arrival_between_the_ring_check_and_parking() {

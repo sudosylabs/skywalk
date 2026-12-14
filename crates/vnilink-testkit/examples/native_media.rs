@@ -372,8 +372,8 @@ mod probe {
         stream.close();
         let health = render.health();
         println!(
-            "sent={} received={} overruns={} underruns={} expired_frames={} dropped={} device_estimate_ms={:?}",
-            sent.len(), delivery.len(), capture.overruns(), health.underruns,
+            "sent={} received={} overruns={} device_overruns={} underruns={} expired_frames={} dropped={} device_estimate_ms={:?}",
+            sent.len(), delivery.len(), capture.overruns(), capture.device_overruns(), health.underruns,
             health.expired_frames, health.dropped, health.device_estimate_ms
         );
         for (elapsed, count) in discontinuities {
