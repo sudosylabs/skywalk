@@ -127,9 +127,9 @@ impl ToRgb {
 /// results stay within 16..=235 and 16..=240 without clamping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ToYuv {
-    luma: [i32; 3],
-    cb: [i32; 3],
-    cr: [i32; 3],
+    luma: [u16; 3],
+    cb: [i16; 3],
+    cr: [i16; 3],
 }
 
 impl ToYuv {
@@ -149,12 +149,18 @@ impl ToYuv {
     }
 
     pub(crate) fn convert(&self, red: u8, green: u8, blue: u8) -> (u8, u8, u8) {
-        let rgb = [i32::from(red), i32::from(green), i32::from(blue)];
-        let dot = |row: [i32; 3]| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2] + 128) >> 8;
+        // Both matrices fit in 16-bit lanes. Luma reaches 220 * 255
+        // before rounding, and each signed chroma sum is within ±112 * 255.
+        let [r, g, b] = self.luma;
+        let y = r * u16::from(red) + g * u16::from(green) + b * u16::from(blue);
+        let chroma = |[r, g, b]: [i16; 3]| {
+            let value = r * i16::from(red) + g * i16::from(green) + b * i16::from(blue);
+            (((value + 128) >> 8) + 128) as u8
+        };
         (
-            (dot(self.luma) + 16) as u8,
-            (dot(self.cb) + 128) as u8,
-            (dot(self.cr) + 128) as u8,
+            (((y + 128) >> 8) + 16) as u8,
+            chroma(self.cb),
+            chroma(self.cr),
         )
     }
 }

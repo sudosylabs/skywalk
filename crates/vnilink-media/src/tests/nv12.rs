@@ -8,7 +8,7 @@
 use crate::colour::{VideoSignal, YuvMatrix};
 use crate::error::Error;
 use crate::frame::RawFrame;
-use crate::nv12::{bgra_to_nv12, nv12_to_bgra};
+use crate::nv12::{bgra_to_i420, bgra_to_nv12, nv12_to_bgra};
 
 fn solid(width: u16, height: u16, pixel: [u8; 4]) -> RawFrame {
     let mut bgra = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
@@ -109,10 +109,10 @@ fn nv12_in_one_matrix_read_as_the_other_is_visibly_wrong() {
 }
 
 #[test]
-fn nv12_matches_scalar_conversion_for_varied_pixels_and_row_padding() {
+fn both_420_layouts_match_scalar_conversion_for_padded_rows() -> Result<(), Error> {
     // The reference computes each pixel independently, then averages rounded
     // chroma samples. Optimizations must preserve both that rounding and stride.
-    for (width, height, padding) in [(2, 2, 0), (6, 4, 12), (32, 18, 20)] {
+    for (width, height, padding) in [(2, 2, 0), (6, 4, 12), (32, 18, 20), (130, 8, 4)] {
         let stride = width * 4 + padding;
         let mut pixels = vec![0xa5; stride * height];
         let mut seed = 0x1234_5678u32;
@@ -124,42 +124,56 @@ fn nv12_matches_scalar_conversion_for_varied_pixels_and_row_padding() {
                 *channel = seed as u8;
             }
         }
-        let frame = RawFrame::with_stride(width as u16, height as u16, stride, 0, pixels).unwrap();
-        let actual = bgra_to_nv12(&frame, YuvMatrix::Bt709).unwrap();
-        let reference = |x: usize, y: usize| {
-            let pixel = &frame.row(y as u16)[x * 4..][..4];
-            let (r, g, b) = (
-                i32::from(pixel[2]),
-                i32::from(pixel[1]),
-                i32::from(pixel[0]),
-            );
-            [
-                (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(0, 255),
-                (((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255),
-                (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(0, 255),
-            ]
-        };
-        for row in 0..height {
-            for col in 0..width {
-                assert_eq!(
-                    actual.y_plane()[row * width + col],
-                    reference(col, row)[0] as u8
+        let frame = RawFrame::with_stride(width as u16, height as u16, stride, 0, pixels)?;
+        for matrix in [YuvMatrix::Bt709, YuvMatrix::Bt601] {
+            let actual = bgra_to_nv12(&frame, matrix)?;
+            let (y, u, v) = bgra_to_i420(&frame, VideoSignal::stream(matrix))?;
+            assert_eq!(y, actual.y_plane());
+            let reference = |x: usize, y: usize| {
+                let pixel = &frame.row(y as u16)[x * 4..][..4];
+                let (r, g, b) = (
+                    i32::from(pixel[2]),
+                    i32::from(pixel[1]),
+                    i32::from(pixel[0]),
                 );
-                if row % 2 == 0 && col % 2 == 0 {
-                    for channel in 1..=2 {
-                        let sum: i32 = [(0, 0), (0, 1), (1, 0), (1, 1)]
-                            .iter()
-                            .map(|(dy, dx)| reference(col + dx, row + dy)[channel])
-                            .sum();
-                        assert_eq!(
-                            actual.uv_plane()[row / 2 * width + col + channel - 1],
-                            (sum / 4) as u8
-                        );
+                match matrix {
+                    YuvMatrix::Bt709 => [
+                        ((47 * r + 157 * g + 16 * b + 128) >> 8) + 16,
+                        ((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128,
+                        ((112 * r - 102 * g - 10 * b + 128) >> 8) + 128,
+                    ],
+                    YuvMatrix::Bt601 => [
+                        ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16,
+                        ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128,
+                        ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128,
+                    ],
+                }
+            };
+            for row in 0..height {
+                for col in 0..width {
+                    assert_eq!(
+                        actual.y_plane()[row * width + col],
+                        reference(col, row)[0] as u8
+                    );
+                    if row % 2 == 0 && col % 2 == 0 {
+                        for channel in 1..=2 {
+                            let sum: i32 = [(0, 0), (0, 1), (1, 0), (1, 1)]
+                                .iter()
+                                .map(|(dy, dx)| reference(col + dx, row + dy)[channel])
+                                .sum();
+                            assert_eq!(
+                                actual.uv_plane()[row / 2 * width + col + channel - 1],
+                                (sum / 4) as u8
+                            );
+                            let plane = if channel == 1 { &u } else { &v };
+                            assert_eq!(plane[row / 2 * (width / 2) + col / 2], (sum / 4) as u8);
+                        }
                     }
                 }
             }
         }
     }
+    Ok(())
 }
 
 #[test]

@@ -236,34 +236,37 @@ fn bgra_to_yuv420(
     mut chroma: impl FnMut(usize, usize, u8, u8),
 ) {
     let width = usize::from(frame.width());
-    // Visit each 2x2 block once, converting each pixel once.
+    // Convert consecutive pixels together, then average the rounded chroma
+    // of each 2x2 block. Only two rows of each channel need scratch space.
+    let mut cb = vec![0; width * 2];
+    let mut cr = vec![0; width * 2];
     for (pair, luma) in y.chunks_exact_mut(width * 2).enumerate() {
-        let top = frame.row((pair * 2) as u16);
-        let bottom = frame.row((pair * 2 + 1) as u16);
-        let (y_top, y_bottom) = luma.split_at_mut(width);
-        let sources = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
-        let rows = y_top
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(y_bottom.as_chunks_mut::<2>().0);
-        for (column, ((top, bottom), (y_top, y_bottom))) in sources.zip(rows).enumerate() {
-            let a = to_yuv.convert(top[2], top[1], top[0]);
-            let b = to_yuv.convert(top[6], top[5], top[4]);
-            let c = to_yuv.convert(bottom[2], bottom[1], bottom[0]);
-            let d = to_yuv.convert(bottom[6], bottom[5], bottom[4]);
-            y_top.copy_from_slice(&[a.0, b.0]);
-            y_bottom.copy_from_slice(&[c.0, d.0]);
-            let average =
-                |values: [u8; 4]| (values.iter().map(|&v| u16::from(v)).sum::<u16>() / 4) as u8;
-            chroma(
-                pair,
-                column,
-                average([a.1, b.1, c.1, d.1]),
-                average([a.2, b.2, c.2, d.2]),
-            );
+        let rows = luma
+            .chunks_exact_mut(width)
+            .zip(cb.chunks_exact_mut(width))
+            .zip(cr.chunks_exact_mut(width));
+        for (i, ((out, blue), red)) in rows.enumerate() {
+            let pixels = frame.row((pair * 2 + i) as u16).as_chunks::<4>().0;
+            for (((pixel, y), u), v) in pixels.iter().zip(out).zip(blue).zip(red) {
+                (*y, *u, *v) = to_yuv.convert(pixel[2], pixel[1], pixel[0]);
+            }
+        }
+        let blocks = downsample(&cb).zip(downsample(&cr));
+        for (column, (u, v)) in blocks.enumerate() {
+            chroma(pair, column, u, v);
         }
     }
+}
+
+fn downsample(rows: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    let (top, bottom) = rows.split_at(rows.len() / 2);
+    top.as_chunks::<2>()
+        .0
+        .iter()
+        .zip(bottom.as_chunks::<2>().0)
+        .map(|(a, b)| {
+            ((u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1])) / 4) as u8
+        })
 }
 
 /// Limited-range Y'CbCr of one pixel in `matrix`.
