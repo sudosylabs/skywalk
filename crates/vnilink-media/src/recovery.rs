@@ -57,6 +57,15 @@ impl Default for RecoveryQp {
 }
 
 impl RecoveryQp {
+    /// Camera startup has no previous full keyframe to learn from. Start
+    /// one halving coarser and let the measured size guide later refreshes.
+    pub fn camera() -> Self {
+        Self {
+            floor: FIRST_FLOOR + STEPS_PER_HALVING as u8,
+            learned: false,
+        }
+    }
+
     /// The lowest QP the next recovery keyframe may use.
     pub fn floor(&self) -> u8 {
         self.floor

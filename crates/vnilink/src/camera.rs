@@ -113,6 +113,15 @@ pub trait HostCameraFactory: Send + Sync {
         startup: crate::BackendStartup,
     ) -> Result<CameraBackend, Error>;
 }
+/// One snapshot of the host queue before a camera picture is encoded.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CameraBacklog {
+    /// Pictures still waiting to be written.
+    pub queued: u16,
+    /// Pictures discarded by this queue over the capture's lifetime.
+    pub dropped: u64,
+}
+
 /// Native producer polls cancellation and keyframe requests. One source per
 /// capture; do not reuse a source across Opens or publish Desktop frames here.
 pub struct CameraSource {
@@ -167,6 +176,14 @@ impl CameraSource {
         }
         Ok(())
     }
+    pub fn backlog(&self) -> CameraBacklog {
+        let queue = self.frames.telemetry();
+        CameraBacklog {
+            queued: queue.queued,
+            dropped: queue.dropped,
+        }
+    }
+
     pub fn take_keyframe_request(&self) -> bool {
         self.keyframe.swap(false, Ordering::AcqRel)
     }

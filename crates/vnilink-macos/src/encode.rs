@@ -111,6 +111,15 @@ impl MacEncoder {
             None
         }
     }
+    /// Camera keyframes use a tighter initial budget. At 720p the ordinary
+    /// opening keyframe can stall even a link above the average target rate.
+    #[cfg(target_os = "macos")]
+    pub fn open_camera(width: u16, height: u16, fps: u8, bitrate: u32) -> Result<Self, Error> {
+        let mut encoder = Self::open(width, height, fps, bitrate, false, YuvMatrix::Bt709)?;
+        encoder.recovery_qp = RecoveryQp::camera();
+        Ok(encoder)
+    }
+
     pub fn open(
         width: u16,
         height: u16,

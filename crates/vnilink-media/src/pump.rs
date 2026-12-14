@@ -29,9 +29,8 @@ use crate::sps::h264_stream_sps;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodeParams {
     pub force_keyframe: bool,
-    /// The forced keyframe answers a loss: an encoder that can should hold
-    /// it to a few pictures' bytes, at lower quality, so that resending it
-    /// does not crowd the link. Never set without `force_keyframe`.
+    /// For loss recovery and live camera startup, aim for a few pictures'
+    /// bytes at lower quality. Never set without `force_keyframe`.
     pub recovery: bool,
     pub bitrate_bps: u32,
     pub frame_rate: u8,

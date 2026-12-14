@@ -23,7 +23,7 @@ use vnilink::{
     },
     BackendStartup, Error,
 };
-use vnilink_media::{EncodeParams, RawFrame, VideoEncoder};
+use vnilink_media::{CameraRate, EncodeParams, RawFrame, VideoEncoder};
 use windows::core::Interface;
 use windows::core::{implement, Ref, GUID, HRESULT, PWSTR};
 use windows::Win32::Media::MediaFoundation::*;
@@ -643,20 +643,22 @@ fn run(
     // acquiring an additional apartment/startup reference for each camera.
     // SAFETY: this worker owns COM and Media Foundation for the encoder's whole lifetime
     // (`_foundation` is dropped after it), which `open_camera` requires.
-    let open = |hardware| {
+    let open = |hardware, bitrate| {
         unsafe {
             WindowsEncoder::open_camera(
                 config.width,
                 config.height,
                 config.fps as u8,
-                4_000_000,
+                bitrate,
                 hardware,
             )
         }
         .map_err(|_| Error::Unsupported("Windows camera encoder"))
     };
+    let mut rate = CameraRate::new(config.fps as u8);
     let mut encoder = open(
         std::env::var_os("VNILINK_CAMERA_HARDWARE").as_deref() == Some(std::ffi::OsStr::new("1")),
+        rate.bitrate_bps(),
     )?;
     let mut announced = false;
     let mut last_frame = Instant::now();
@@ -708,9 +710,10 @@ fn run(
             continue;
         }
         last_frame = Instant::now();
+        rate.update(&mut encoder, &source, Instant::now());
         let requested = source.take_keyframe_request();
         let params = EncodeParams {
-            bitrate_bps: 4_000_000,
+            bitrate_bps: rate.bitrate_bps(),
             frame_rate: config.fps as u8,
             force_keyframe: !announced || requested,
             recovery: false,
@@ -722,7 +725,7 @@ fn run(
             if source.is_cancelled() {
                 return Ok(None);
             }
-            open(false).map(Some)
+            open(false, rate.bitrate_bps()).map(Some)
         })?
         else {
             return Ok(());

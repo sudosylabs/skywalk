@@ -26,14 +26,13 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use vnilink::YuvMatrix;
 use vnilink::{
     camera::{
         CameraApproval, CameraBackend, CameraConfig, CameraDevice, CameraSource, HostCameraFactory,
     },
     Error,
 };
-use vnilink_media::{EncodeParams, RawFrame, VideoEncoder};
+use vnilink_media::{CameraRate, RawFrame};
 const IDLE: Duration = Duration::from_secs(5);
 
 /// Non-prompting check. Only a local native permission flow may request access.
@@ -46,7 +45,6 @@ pub fn microphone_authorized() -> bool {
         })
     }
 }
-const BITRATE: u32 = 4_000_000;
 
 fn discover() -> Result<Retained<NSArray<AVCaptureDevice>>, Error> {
     // SAFETY: builds a discovery session from AVFoundation's own device-type constants and reads its device list, which is returned retained.
@@ -363,13 +361,12 @@ fn capture(
     config.width = width;
     config.height = height;
     config.fps = fps;
-    let mut encoder = MacEncoder::open(
+    let mut rate = CameraRate::new(config.fps as u8);
+    let mut encoder = MacEncoder::open_camera(
         config.width,
         config.height,
         config.fps as u8,
-        BITRATE,
-        false,
-        YuvMatrix::Bt709,
+        rate.bitrate_bps(),
     )
     .map_err(|_| Error::Unsupported("camera H.264 encoder"))?;
     let (frames, receiver) = mpsc::sync_channel(2);
@@ -463,27 +460,20 @@ fn capture(
                     config.width = frame.width();
                     config.height = frame.height();
                     config.validate()?;
-                    encoder = MacEncoder::open(
+                    encoder = MacEncoder::open_camera(
                         config.width,
                         config.height,
                         config.fps as u8,
-                        BITRATE,
-                        false,
-                        YuvMatrix::Bt709,
+                        rate.bitrate_bps(),
                     )
                     .map_err(|_| Error::Unsupported("camera H.264 encoder"))?;
                 }
-                let sample = encoder
-                    .encode(
-                        &frame,
-                        &EncodeParams {
-                            force_keyframe: source.take_keyframe_request(),
-                            recovery: false,
-                            bitrate_bps: BITRATE,
-                            frame_rate: config.fps as u8,
-                        },
-                    )
-                    .map_err(|_| Error::Unsupported("camera encoding"))?;
+                let Some(sample) = rate
+                    .encode(&mut encoder, &source, &frame, Instant::now())
+                    .map_err(|_| Error::Unsupported("camera encoding"))?
+                else {
+                    continue;
+                };
                 source.publish(vnilink::EncodedFrame::h264(
                     sample.keyframe(),
                     frame.timestamp_us(),
@@ -579,17 +569,11 @@ mod tests {
         for y in 0..64 {
             assert_eq!(frame.row(y), [20, 80, 180, 255].repeat(64));
         }
-        let mut encoder = MacEncoder::open(64, 64, 30, BITRATE, false, YuvMatrix::Bt709).unwrap();
-        let sample = encoder
-            .encode(
-                &frame,
-                &EncodeParams {
-                    force_keyframe: true,
-                    recovery: false,
-                    bitrate_bps: BITRATE,
-                    frame_rate: 30,
-                },
-            )
+        let mut rate = CameraRate::new(30);
+        let mut encoder = MacEncoder::open_camera(64, 64, 30, rate.bitrate_bps()).unwrap();
+        let sample = rate
+            .encode(&mut encoder, &CameraSource::new(), &frame, Instant::now())
+            .unwrap()
             .unwrap();
         let parsed = vnilink_media::parse_annex_b(sample.bytes()).unwrap();
         assert!(sample.keyframe() && parsed.has_sps() && parsed.has_pps() && parsed.has_idr());

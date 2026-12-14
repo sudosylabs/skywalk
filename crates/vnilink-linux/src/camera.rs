@@ -37,9 +37,7 @@ use vnilink::{
     Error,
 };
 #[cfg(target_os = "linux")]
-use vnilink_media::{EncodeParams, RawFrame, VideoEncoder};
-#[cfg(target_os = "linux")]
-const BITRATE: u32 = 4_000_000;
+use vnilink_media::{CameraRate, RawFrame};
 #[cfg(target_os = "linux")]
 const IDLE: Duration = Duration::from_secs(5);
 /// How long one wait for a frame lasts before cancellation is checked again.
@@ -575,12 +573,13 @@ fn capture(
         fps,
     };
     config.validate()?;
+    let mut rate = CameraRate::new(config.fps as u8);
     let mut encoder = LinuxEncoder::open(
         vnilink::VideoCodec::H264,
         config.width,
         config.height,
         config.fps as u8,
-        BITRATE,
+        rate.bitrate_bps(),
         false,
         vnilink::YuvMatrix::Bt709,
     )
@@ -632,17 +631,12 @@ fn capture(
             &format,
             last.duration_since(start).as_micros().min(u64::MAX as u128) as u64,
         )?;
-        let sample = encoder
-            .encode(
-                &frame,
-                &EncodeParams {
-                    force_keyframe: source.take_keyframe_request(),
-                    recovery: false,
-                    bitrate_bps: BITRATE,
-                    frame_rate: config.fps as u8,
-                },
-            )
-            .map_err(|_| Error::Unsupported("camera encoding"))?;
+        let Some(sample) = rate
+            .encode(&mut encoder, &source, &frame, Instant::now())
+            .map_err(|_| Error::Unsupported("camera encoding"))?
+        else {
+            continue;
+        };
         // The driver may already have buffered this picture. Measure from
         // dequeue through conversion and encode, without assuming its clock.
         let encoded = vnilink::EncodedFrame::h264(

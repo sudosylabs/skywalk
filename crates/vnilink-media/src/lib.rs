@@ -26,6 +26,8 @@ mod probe;
 pub use hevc::{hevc_annex_b, hevc_sample, hevc_units};
 pub use probe::{decodes, PROBE_SIDE};
 mod annexb;
+mod camera_rate;
+pub use camera_rate::CameraRate;
 mod channel;
 mod controller;
 mod cursor;

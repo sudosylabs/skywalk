@@ -109,6 +109,40 @@ fn quality(fps: u8, width: u16, height: u16) -> Quality {
     Quality::new(2_000, fps, width, height).unwrap()
 }
 
+#[test]
+fn camera_retries_a_skipped_refresh_and_bounds_continuous_skips() {
+    use std::time::{Duration, Instant};
+    let (mut encoder, log) = Scripted::honoring();
+    let mut rate = crate::CameraRate::new(30);
+    let source = vnilink::camera::CameraSource::new();
+    let start = Instant::now();
+    let mut next = |ms| {
+        rate.encode(
+            &mut encoder,
+            &source,
+            &picture(64, 64, ms * 1000),
+            start + Duration::from_millis(ms),
+        )
+    };
+    log.lock().unwrap().drop_next = 1;
+    assert!(next(0).unwrap().is_none());
+    assert!(next(33).unwrap().unwrap().keyframe());
+    assert!(!next(66).unwrap().unwrap().keyframe());
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .calls
+            .iter()
+            .map(|p| (p.force_keyframe, p.recovery))
+            .collect::<Vec<_>>(),
+        [(true, true), (true, true), (false, false)]
+    );
+    log.lock().unwrap().drop_next = 3;
+    assert!(next(100).unwrap().is_none());
+    assert!(next(5099).unwrap().is_none());
+    assert!(matches!(next(5100), Err(Error::EncodeRejected(_))));
+}
+
 fn encoded(output: PumpOutput) -> EncodedFrame {
     match output {
         PumpOutput::Encoded(frame) => frame,
