@@ -76,7 +76,7 @@ mod input_cleanup;
 mod keys;
 mod lifecycle;
 mod link;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod media_read;
 mod pairing;
 mod power;
@@ -249,7 +249,7 @@ struct LiveSession {
     stop: tokio::sync::watch::Sender<bool>,
     /// Live connection. A test can close it without asking the session to stop.
     link: Option<iroh::endpoint::Connection>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     media_pings: media_read::Budget,
     /// Only the controller waiting for this link's admission owns the digits.
     control_check: Weak<String>,

@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Linux receivers can see periodic batches on a power-saving wireless
+//! Linux and macOS receivers can see periodic batches on a power-saving wireless
 //! link. After a delayed batch, probe the selected LAN path briefly while
 //! sound or pictures keep arriving. The stream lease owns the read and its
 //! timer. No application data or device settings are involved.

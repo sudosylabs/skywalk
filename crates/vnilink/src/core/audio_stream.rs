@@ -188,7 +188,7 @@ impl Core {
         }
         let handle = lease.clone();
         let (link, stamp) = self.service_link(lease.info().connection_id, generation)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut cadence = media_read::Cadence::new(&self.shared, lease.info())?;
         let stop = {
             let mut state = self.alive_state()?;
@@ -252,7 +252,7 @@ impl Core {
                     let run = async {
                         loop {
                             let read = read_packet(&mut recv);
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let read = cadence.read(&link, read);
                             let bytes = tokio::time::timeout(Duration::from_secs(3), read)
                                 .await
@@ -275,7 +275,7 @@ impl Core {
                                 return Err(Error::Malformed);
                             }
                             packets.publish(packet)?;
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             cadence.received(std::time::Instant::now());
                         }
                     };

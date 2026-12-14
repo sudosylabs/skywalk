@@ -844,7 +844,7 @@ mod listing_tests {
             peer_topology: Vec::new(),
             stop,
             link: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             media_pings: Default::default(),
             control_check: Weak::new(),
             remote_availability: None,

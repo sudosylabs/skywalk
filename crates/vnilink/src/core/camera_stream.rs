@@ -197,7 +197,7 @@ impl Core {
         }
         let handle = lease.clone();
         let (link, stamp) = self.service_link(lease.info().connection_id, generation)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut cadence = media_read::Cadence::new(&self.shared, lease.info())?;
         let stop = {
             let mut state = self.alive_state()?;
@@ -290,7 +290,7 @@ impl Core {
                         let mut needs_keyframe = true;
                         loop {
                             let read = read_video(&mut recv);
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let read = cadence.read(&link, read);
                             let bytes = read.await?;
                             match bytes.as_slice() {
@@ -318,7 +318,7 @@ impl Core {
                             }
                             let body = crate::video::decode_video_body(&bytes)?;
                             received.send_replace(Some(body.sequence));
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             cadence.received(Instant::now());
                             let frame = body.frame;
                             if frame.role == crate::FrameRole::Still {
