@@ -17,6 +17,7 @@ use crate::{EncodeParams, EncodedSample, Error, RawFrame, VideoEncoder};
 const WINDOW: Duration = Duration::from_millis(500);
 const LOSS_WINDOW: Duration = Duration::from_millis(400);
 const MIN_BPS: u32 = 500_000;
+const MAX_DEFERRAL: Duration = Duration::from_millis(100);
 const RECOVER_AFTER: Duration = Duration::from_secs(2);
 const MAX_SILENCE: Duration = Duration::from_secs(5);
 
@@ -33,6 +34,8 @@ pub struct CameraRate {
     fixed: bool,
     owed: bool,
     skipped_since: Option<Instant>,
+    deferred_since: Option<Instant>,
+    losses_at_floor: u8,
 }
 
 impl CameraRate {
@@ -50,6 +53,8 @@ impl CameraRate {
             fixed: false,
             owed: false,
             skipped_since: None,
+            deferred_since: None,
+            losses_at_floor: 0,
         }
     }
 
@@ -67,8 +72,7 @@ impl CameraRate {
         frame: &RawFrame,
         now: Instant,
     ) -> Result<Option<EncodedSample>, Error> {
-        self.update(encoder, source, now);
-        if source.is_cancelled() {
+        if !self.should_encode(encoder, source, now) {
             return Ok(None);
         }
         let force = source.take_keyframe_request() || self.owed;
@@ -98,6 +102,29 @@ impl CameraRate {
         }
     }
 
+    /// Sample before consuming a refresh request. At the bitrate floor a
+    /// slow keyframe can fill the queue with deltas before it arrives,
+    /// forcing another keyframe. Skip raw captures briefly instead.
+    pub fn should_encode(
+        &mut self,
+        encoder: &mut impl VideoEncoder,
+        source: &CameraSource,
+        now: Instant,
+    ) -> bool {
+        self.update(encoder, source, now);
+        if source.is_cancelled() {
+            return false;
+        }
+        if self.losses_at_floor >= 2 && source.backlog().queued >= 2 {
+            let since = *self.deferred_since.get_or_insert(now);
+            if now.saturating_duration_since(since) < MAX_DEFERRAL {
+                return false;
+            }
+        }
+        self.deferred_since = None;
+        true
+    }
+
     /// Retune only on the capture thread. Keep the stream running at its
     /// last accepted rate if the driver cannot change it in place.
     pub fn update(&mut self, encoder: &mut impl VideoEncoder, source: &CameraSource, now: Instant) {
@@ -110,6 +137,7 @@ impl CameraRate {
         match encoder.retune(next, self.fps) {
             Ok(true) => {
                 self.bitrate = next;
+                self.losses_at_floor = 0;
                 tracing::debug!(target: vnilink::trace::CAMERA, bitrate_bps = next, "camera encoder rate changed");
             }
             Ok(false) => self.fixed = true,
@@ -135,6 +163,13 @@ impl CameraRate {
         self.dropped = queue.dropped;
         let samples = std::mem::take(&mut self.samples);
         let behind = std::mem::take(&mut self.behind);
+        // A single reset can coincide with reaching the floor. Require
+        // losses across two full windows at that rate before deferring.
+        // While deferral prevents losses, an empty queue immediately
+        // allows encoding. Retire the limit when the rate rises again.
+        if self.bitrate == MIN_BPS && self.losses_at_floor < 2 {
+            self.losses_at_floor = if lost { self.losses_at_floor + 1 } else { 0 };
+        }
         // A brief batch can fill a queue even on a fast path.
         let next = if lost || behind * 3 >= samples * 2 {
             self.clear_since = None;
@@ -186,6 +221,80 @@ mod tests {
         source.publish(vnilink::EncodedFrame::h264(false, 33_333, vec![2])?)?;
         assert_eq!(source.backlog().queued, 2);
         Ok(source)
+    }
+
+    #[test]
+    fn repeated_loss_at_the_floor_defers_raw_frames_without_spending_a_refresh(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let full = queued()?;
+        let mut rate = CameraRate::new(30);
+        rate.bitrate = MIN_BPS;
+        let mut encoder = RecordingEncoder::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for ms in (0..=800).step_by(100) {
+            rate.sample(
+                at(ms),
+                CameraBacklog {
+                    queued: 3,
+                    dropped: ms / 400,
+                },
+            );
+            if ms == 400 {
+                assert!(
+                    rate.should_encode(&mut encoder, &full, at(ms)),
+                    "one lost group alone does not defer a picture"
+                );
+            }
+        }
+        let frame = RawFrame::bgra(2, 2, 0, vec![0; 16])?;
+        for ms in [800, 899] {
+            assert!(
+                rate.encode(&mut encoder, &full, &frame, at(ms))?.is_none(),
+                "defer before the encoder takes a refresh request"
+            );
+        }
+        assert!(
+            rate.should_encode(&mut encoder, &full, at(900)),
+            "a blocked queue cannot postpone capture indefinitely"
+        );
+        assert!(
+            full.take_keyframe_request(),
+            "the next encode still owes a keyframe"
+        );
+        assert!(
+            !rate.should_encode(&mut encoder, &full, at(901)),
+            "pressure remains"
+        );
+        let clear = CameraSource::new();
+        assert!(
+            rate.should_encode(&mut encoder, &clear, at(902)),
+            "resume on drain"
+        );
+        // The 800–1300 ms window still includes the stalled samples.
+        // The first entirely clear window starts at 1300 ms.
+        for ms in (1000..=3200).step_by(100) {
+            assert!(
+                rate.should_encode(&mut encoder, &clear, at(ms)),
+                "drain resumes capture"
+            );
+        }
+        assert_eq!(rate.bitrate_bps(), MIN_BPS, "wait for sustained relief");
+        assert!(rate.should_encode(&mut encoder, &clear, at(3300)));
+        assert!(
+            rate.bitrate_bps() > MIN_BPS,
+            "a sustained drain allows recovery"
+        );
+        assert!(
+            rate.should_encode(&mut encoder, &full, at(3301)),
+            "stop deferring after a rate increase"
+        );
+        full.close();
+        assert!(
+            !rate.should_encode(&mut encoder, &full, at(3400)),
+            "honor cancellation"
+        );
+        Ok(())
     }
 
     #[test]

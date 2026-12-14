@@ -708,7 +708,9 @@ fn run(
             continue;
         }
         last_frame = Instant::now();
-        rate.update(&mut encoder, &source, Instant::now());
+        if !rate.should_encode(&mut encoder, &source, Instant::now()) {
+            continue;
+        }
         let requested = source.take_keyframe_request();
         let params = EncodeParams {
             bitrate_bps: rate.bitrate_bps(),
