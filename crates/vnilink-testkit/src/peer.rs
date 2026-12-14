@@ -640,6 +640,10 @@ mod tests {
             host.start("camera-live", json!({}))?;
             let connection = suite.connect_services_to(host.endpoint())?;
             assert!(
+                suite.open_desktop(&connection).is_err(),
+                "camera consent cannot enable desktop viewing"
+            );
+            assert!(
                 suite
                     .open_camera(&connection, crate::camera::config())
                     .is_err(),

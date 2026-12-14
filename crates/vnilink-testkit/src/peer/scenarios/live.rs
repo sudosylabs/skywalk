@@ -16,10 +16,10 @@ use std::{
 };
 use vnilink::{
     camera::{CameraBackend, CameraConfig, CameraDevice, HostCameraFactory},
-    BackendStartup, Error, Grants, ServiceKind,
+    BackendStartup, Error, ServiceKind,
 };
 
-use super::{camera::Trace, released, Scenario, NOTHING};
+use super::{camera::Trace, released, Scenario};
 use crate::{
     camera::{config, CAMERA_NAME},
     lock, Engine,
@@ -123,12 +123,6 @@ impl Scenario for LiveCamera {
         host.core
             .set_service_sharing(ServiceKind::Camera, true)
             .map_err(|e| e.to_string())?;
-        host.core
-            .set_desktop_sharing(Grants {
-                view: true,
-                ..NOTHING
-            })
-            .map_err(|e| e.to_string())?;
         Ok(json!({}))
     }
 
@@ -148,7 +142,6 @@ impl Scenario for LiveCamera {
         drop(lock(&self.camera.device).take());
         drop(lock(&self.camera.capture).take());
         for result in [
-            host.core.set_desktop_sharing(NOTHING),
             host.core.set_service_sharing(ServiceKind::Camera, false),
             host.core.set_camera_factory(None),
         ] {
