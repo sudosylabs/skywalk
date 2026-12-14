@@ -49,6 +49,18 @@ pub(super) struct Cadence {
 }
 
 impl Cadence {
+    /// There is no frame cadence to observe while the host starts a camera.
+    /// A slow start gets a short window of its own. It ends with the reply
+    /// and never seeds the burst detector used during playback.
+    pub(super) fn opening(&self, now: Instant) -> Self {
+        Self {
+            budget: self.budget.clone(),
+            next: Some(now + Duration::from_millis(100)),
+            until: Some(now + Duration::from_millis(500)),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn new(shared: &Shared, info: &ServiceInfo) -> Result<Self, Error> {
         let state = lock(&shared.state);
         let session = live_session(&state, false, info.connection_id)?;
@@ -77,7 +89,7 @@ impl Cadence {
 
     fn deadline(&self, now: Instant) -> Option<Instant> {
         let next = self.next?.max(now);
-        (next < self.until? && next < self.last? + IDLE).then_some(next)
+        (next < self.until? && self.last.is_none_or(|last| next < last + IDLE)).then_some(next)
     }
 
     /// Keep polling the same read across timer wakes. Restarting a partial
@@ -127,6 +139,23 @@ fn local(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_waits_for_a_slow_reply_and_expires_without_a_frame() {
+        let start = Instant::now();
+        let playback = Cadence::default();
+        let opening = playback.opening(start);
+        assert_eq!(
+            opening.deadline(start),
+            Some(start + Duration::from_millis(100))
+        );
+        assert!(opening
+            .deadline(start + Duration::from_millis(500))
+            .is_none());
+        assert!(opening.budget.reserve(start));
+        assert!(!playback.budget.reserve(start));
+        assert!(playback.deadline(start).is_none());
+    }
 
     #[test]
     fn only_a_burst_after_a_gap_starts_a_bounded_probe() {

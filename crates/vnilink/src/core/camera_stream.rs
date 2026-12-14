@@ -235,7 +235,12 @@ impl Core {
                             serde_json::to_vec(&config).map_err(|_| Error::Malformed)?,
                         )
                         .await?;
-                        status(&read(&mut recv).await?)?;
+                        let reply = read(&mut recv);
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let mut opening = cadence.opening(Instant::now());
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let reply = opening.read(&link, reply);
+                        status(&reply.await?)?;
                         let actual: CameraConfig = serde_json::from_slice(&read(&mut recv).await?)
                             .map_err(|_| Error::Malformed)?;
                         actual.validate()?;
