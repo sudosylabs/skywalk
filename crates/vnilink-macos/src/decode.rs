@@ -27,6 +27,7 @@ const BGRA: u32 = 0x4247_5241;
 struct OpenDecoder {
     codec: vnilink::VideoCodec,
     session: DecompressionSession,
+    format: CMFormatDescription,
     hardware: std::sync::OnceLock<Option<bool>>,
     slot: Arc<Mutex<Option<DecodedFrame>>>,
     parameter_sets: Vec<Vec<u8>>,
@@ -127,7 +128,7 @@ impl VideoDecoder for MacDecoder {
             .open
             .as_ref()
             .ok_or(Error::DecodeRejected("the decoder has not seen a keyframe"))?;
-        let sample = sample_buffer(&picture, &open_format(open)?, frame.timestamp_us)?;
+        let sample = sample_buffer(&picture, &open.format, frame.timestamp_us)?;
         {
             let mut slot = open
                 .slot
@@ -135,11 +136,10 @@ impl VideoDecoder for MacDecoder {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *slot = None;
         }
+        // decode passes zero flags, so VideoToolbox calls the output
+        // callback before returning. There is no asynchronous work to drain.
         open.session
             .decode(&sample)
-            .map_err(|_| Error::DecodeRejected("VideoToolbox rejected the frame"))?;
-        open.session
-            .wait_for_async_frames()
             .map_err(|_| Error::DecodeRejected("VideoToolbox rejected the frame"))?;
         let decoded = open
             .slot
@@ -184,13 +184,9 @@ impl MacDecoder {
             .as_ref()
             .filter(|open| open.codec == vnilink::VideoCodec::H265)
             .ok_or(Error::DecodeRejected("HEVC decoder needs keyframe"))?;
-        let format = open_format(open)?;
-        let sample = sample_buffer(&picture, &format, frame.timestamp_us)?;
+        let sample = sample_buffer(&picture, &open.format, frame.timestamp_us)?;
         open.session
             .decode(&sample)
-            .map_err(|_| Error::DecodeRejected("VideoToolbox HEVC frame"))?;
-        open.session
-            .wait_for_async_frames()
             .map_err(|_| Error::DecodeRejected("VideoToolbox HEVC frame"))?;
         let decoded = open
             .slot
@@ -243,15 +239,12 @@ impl MacDecoder {
             hardware: Default::default(),
             codec,
             session,
+            format,
             slot,
             parameter_sets: parameter_sets.to_vec(),
         });
         Ok(())
     }
-}
-
-fn open_format(open: &OpenDecoder) -> Result<CMFormatDescription, Error> {
-    format_description(&open.parameter_sets, open.codec)
 }
 
 fn format_description(

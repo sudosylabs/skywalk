@@ -86,6 +86,36 @@ fn videotoolbox_encodes_and_decodes_a_synthetic_picture() {
     assert!(MacDecoder::new().decode(&junk).is_err());
 }
 
+#[test]
+fn decoder_replaces_the_format_when_a_keyframe_changes_dimensions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut decoder = MacDecoder::new();
+    let params = EncodeParams {
+        force_keyframe: true,
+        recovery: false,
+        bitrate_bps: 500_000,
+        frame_rate: 30,
+    };
+    for (index, width) in [64, 128, 64].into_iter().enumerate() {
+        let stamp = index as u64 * 33_333;
+        let mut encoder =
+            MacEncoder::open(width, 64, 30, 500_000, false, vnilink::YuvMatrix::Bt709)?;
+        let sample = encoder.encode(&solid(width, 64, stamp, 0, 0, 255), &params)?;
+        let frame = EncodedFrame::h264(true, stamp, sample.bytes().to_vec())?;
+        let picture = decoder.decode(&frame)?;
+        assert_eq!(
+            (picture.width(), picture.height()),
+            (width, 64),
+            "the new format applies to the keyframe itself"
+        );
+        assert!(
+            picture.native_picture().is_some(),
+            "return the decoded surface before accepting another picture"
+        );
+    }
+    Ok(())
+}
+
 /// The SPS says the session's matrix in limited range, and VideoToolbox
 /// converts the BGRA pictures with that matrix: saturated colours come back
 /// as they went in. (Measured 2026-10-22: tagged BT.601 and read as BT.709,
