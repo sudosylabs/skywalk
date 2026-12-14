@@ -30,6 +30,10 @@ pub const MAX_EXPORT_BYTES: usize = 4 * 1024 * 1024;
 /// its JSON line.
 type Recorded = (u64, String);
 
+/// A boundary between events in this process, even within a millisecond.
+#[derive(Clone, Copy)]
+pub struct Position(u64);
+
 #[derive(Default)]
 pub(crate) struct Ring {
     pub(crate) events: VecDeque<Recorded>,
@@ -82,10 +86,19 @@ impl Recorder {
         self.services.entry(service).or_default().push(at, line);
     }
 
+    pub(crate) fn position(&self) -> Position {
+        Position(self.next)
+    }
+
     pub(crate) fn export(&self) -> String {
-        let mut lines: Vec<&Recorded> = self.process.events.iter().collect();
-        for ring in self.services.values() {
-            lines.extend(ring.events.iter());
+        self.export_since(Position(0))
+    }
+
+    pub(crate) fn export_since(&self, since: Position) -> String {
+        let mut lines: Vec<&Recorded> = Vec::new();
+        for ring in std::iter::once(&self.process).chain(self.services.values()) {
+            let first = ring.events.partition_point(|(at, _)| *at < since.0);
+            lines.extend(ring.events.range(first..));
         }
         lines.sort_by_key(|(at, _)| *at);
         let mut kept = Vec::new();

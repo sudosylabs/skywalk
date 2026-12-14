@@ -38,6 +38,26 @@ fn a_ring_drops_its_oldest_past_its_bounds() {
 }
 
 #[test]
+fn a_mark_separates_same_millisecond_events_across_rings() {
+    let mut recorder = Recorder::default();
+    recorder.push(None, r#"{"ms":17,"old":1}"#.into());
+    recorder.push(Some(1), r#"{"ms":17,"old":2}"#.into());
+    let mark = recorder.position();
+    assert!(recorder.export_since(mark).is_empty());
+    recorder.push(Some(1), r#"{"ms":17,"new":1}"#.into());
+    recorder.push(None, r#"{"ms":17,"new":2}"#.into());
+    assert_eq!(
+        recorder.export_since(mark),
+        "{\"ms\":17,\"new\":1}\n{\"ms\":17,\"new\":2}\n"
+    );
+    assert_eq!(
+        recorder.export().lines().count(),
+        4,
+        "a mark does not clear history"
+    );
+}
+
+#[test]
 fn services_are_kept_apart_and_exported_in_time_order() {
     let mut recorder = Recorder::default();
     recorder.push(Some(7), "a".into());

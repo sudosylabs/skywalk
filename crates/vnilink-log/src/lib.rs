@@ -50,7 +50,7 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::reload;
 
 pub use filter::{FilterSource, FilterState, InvalidFilter, DEFAULT_FILTER, MAX_FILTER_BYTES};
-pub use recorder::MAX_EXPORT_BYTES;
+pub use recorder::{Position, MAX_EXPORT_BYTES};
 
 /// The filter that takes precedence over the application's setting.
 pub const LOG_ENV: &str = "VNILINK_LOG";
@@ -345,6 +345,16 @@ pub fn now_ms() -> u64 {
 /// many older events were left out when any were.
 pub fn export() -> String {
     lock(&log().recorder).export()
+}
+
+/// Mark the next event without retaining the recorder's contents.
+pub fn position() -> Position {
+    lock(&log().recorder).position()
+}
+
+/// Like [`export`], limited to events recorded after the mark.
+pub fn export_since(mark: Position) -> String {
+    lock(&log().recorder).export_since(mark)
 }
 
 #[cfg(test)]

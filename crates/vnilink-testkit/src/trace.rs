@@ -19,7 +19,7 @@ const PRINTED: usize = 400;
 /// `Traced`, others in the process wait. Each failure then shows its own
 /// test's events only, and timing contracts are not squeezed by siblings.
 pub struct Traced {
-    since: u64,
+    since: vnilink_log::Position,
     _turn: MutexGuard<'static, ()>,
 }
 
@@ -34,7 +34,7 @@ pub fn traced() -> Traced {
         let _ = vnilink_log::set_filter(Some("warn,vnilink=trace"));
     }
     Traced {
-        since: vnilink_log::now_ms(),
+        since: vnilink_log::position(),
         _turn: turn,
     }
 }
@@ -42,13 +42,12 @@ pub fn traced() -> Traced {
 impl Traced {
     /// The events recorded since this test started, as JSON lines.
     pub fn events(&self) -> Vec<String> {
-        vnilink_log::export()
+        vnilink_log::export_since(self.since)
             .lines()
+            // A truncation notice describes the export, not an event.
             .filter(|line| {
                 serde_json::from_str::<serde_json::Value>(line)
-                    .ok()
-                    .and_then(|event| event.get("ms").and_then(serde_json::Value::as_u64))
-                    .is_some_and(|ms| ms >= self.since)
+                    .is_ok_and(|event| event["ms"].is_u64())
             })
             .map(str::to_owned)
             .collect()
