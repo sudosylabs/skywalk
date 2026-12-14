@@ -201,7 +201,7 @@ fn agent(options: &Options) -> Result<Ending, String> {
     }
     let mut agent = Agent::open(options.reach).map_err(|error| error.to_string())?;
     #[cfg(all(feature = "native-probes", target_os = "linux"))]
-    if let Some(name) = &options.camera {
+    let camera = if let Some(name) = &options.camera {
         use vnilink::camera::CameraApproval;
         if !options.allowed.is_empty() {
             return Err("a camera-only session cannot have additional allowances".into());
@@ -215,9 +215,13 @@ fn agent(options: &Options) -> Result<Ending, String> {
         let factory =
             vnilink_linux::LinuxCameraFactory::new(CameraApproval::Only(vec![id.clone()]))
                 .map_err(|e| e.to_string())?;
-        agent.camera_only(id, std::sync::Arc::new(factory));
+        let factory = std::sync::Arc::new(factory);
+        agent.camera_only(id, factory.clone());
         println!("The approved computer can receive live video from the selected camera once for up to 12 seconds.");
-    }
+        Some(factory)
+    } else {
+        None
+    };
     for allowance in &options.allowed {
         agent.allow(*allowance).map_err(|error| error.to_string())?;
         println!(
@@ -259,6 +263,13 @@ fn agent(options: &Options) -> Result<Ending, String> {
     println!("approved; serving its suite");
     SERVING.store(true, Ordering::Release);
     let ending = agent.serve_until(&controller, options.idle, &STOP);
+    #[cfg(all(feature = "native-probes", target_os = "linux"))]
+    if let Some(camera) = camera {
+        use vnilink::camera::HostCameraFactory;
+        camera
+            .wait_for_idle(Duration::from_secs(1))
+            .map_err(|e| e.to_string())?;
+    }
     served();
     let ending = ending.map_err(|error| error.to_string())?;
     match ending {

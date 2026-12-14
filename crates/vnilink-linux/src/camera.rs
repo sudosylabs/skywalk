@@ -255,7 +255,53 @@ pub struct LinuxCameraFactory {
     approved: CameraApproval,
     inspector: Box<dyn Inspector>,
     state: Mutex<FactoryState>,
+    #[cfg(target_os = "linux")]
+    workers: Arc<Workers>,
 }
+
+/// A worker releases its token after restoring controls and freeing buffers.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Workers {
+    active: Mutex<usize>,
+    idle: std::sync::Condvar,
+}
+
+#[cfg(target_os = "linux")]
+struct Worker(Arc<Workers>);
+
+#[cfg(target_os = "linux")]
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active -= 1;
+        if *active == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Workers {
+    fn register(self: &Arc<Self>) -> Worker {
+        *self.active.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Worker(self.clone())
+    }
+
+    fn wait(&self, limit: Duration) -> Result<(), Error> {
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let (remaining, _) = self
+            .idle
+            .wait_timeout_while(active, limit, |count| *count != 0)
+            .unwrap_or_else(|e| e.into_inner());
+        if *remaining == 0 {
+            Ok(())
+        } else {
+            Err(Error::Timeout)
+        }
+    }
+}
+
 impl LinuxCameraFactory {
     #[cfg(target_os = "linux")]
     pub fn new(approved: CameraApproval) -> Result<Self, Error> {
@@ -273,6 +319,8 @@ impl LinuxCameraFactory {
             approved,
             inspector,
             state: Mutex::new(FactoryState::default()),
+            #[cfg(target_os = "linux")]
+            workers: Arc::default(),
         }
         .validated()
     }
@@ -385,6 +433,11 @@ impl LinuxCameraFactory {
     }
 }
 impl HostCameraFactory for LinuxCameraFactory {
+    #[cfg(target_os = "linux")]
+    fn wait_for_idle(&self, limit: Duration) -> Result<(), Error> {
+        self.workers.wait(limit)
+    }
+
     fn devices(&self) -> Result<Vec<CameraDevice>, Error> {
         let unique = unique_identities(self.inspector.nodes());
         self.observe(&unique);
@@ -450,11 +503,13 @@ impl HostCameraFactory for LinuxCameraFactory {
                 let (ready, result) = mpsc::sync_channel(1);
                 let worker_startup = startup.clone();
                 let worker_requested = requested.clone();
+                let worker = self.workers.register();
                 std::thread::Builder::new()
                     .name("vnilink-camera-v4l".into())
                     .spawn(move || {
                         // Retain the exact approved descriptor until capture has
                         // opened it, even if enumeration retires its factory entry.
+                        let _worker = worker;
                         let _held = worker_held;
                         // The step that failed is the reason given: a missing
                         // encoder and an unusable format are not the same fault.
@@ -786,6 +841,19 @@ fn yuv_pixel(y: u8, u: u8, v: u8, format: &Format) -> Result<[u8; 4], Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn shutdown_waits_for_every_worker_and_can_retry_after_timeout() {
+        let workers = Arc::new(Workers::default());
+        let first = workers.register();
+        let second = workers.register();
+        drop(first);
+        assert!(matches!(workers.wait(Duration::ZERO), Err(Error::Timeout)));
+        drop(second);
+        workers.wait(Duration::ZERO).unwrap();
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn camera_pixel_conversion_handles_stride_colours_and_invalid_input() {

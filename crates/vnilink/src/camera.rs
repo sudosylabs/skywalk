@@ -112,6 +112,11 @@ pub trait HostCameraFactory: Send + Sync {
         requested: CameraConfig,
         startup: crate::BackendStartup,
     ) -> Result<CameraBackend, Error>;
+    /// During host shutdown, allow cancelled producers to finish restoring
+    /// device state. Implementations must respect the shared time limit.
+    fn wait_for_idle(&self, _limit: std::time::Duration) -> Result<(), Error> {
+        Ok(())
+    }
 }
 /// One snapshot of the host queue before a camera picture is encoded.
 #[derive(Clone, Copy, Debug, Default)]

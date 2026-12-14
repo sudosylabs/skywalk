@@ -118,6 +118,10 @@ mod probe {
     }
 
     impl HostCameraFactory for Observed {
+        fn wait_for_idle(&self, limit: Duration) -> std::result::Result<(), Error> {
+            self.factory.wait_for_idle(limit)
+        }
+
         fn devices(&self) -> std::result::Result<Vec<CameraDevice>, Error> {
             self.factory.devices()
         }
@@ -234,6 +238,8 @@ mod probe {
         }
         let counts = source.camera_counts();
         stream.close();
+        source.close();
+        camera.wait_for_idle(Duration::from_secs(1))?;
         if counts.missed_events != 0 {
             return Err("camera trace overflowed".into());
         }

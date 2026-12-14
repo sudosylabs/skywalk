@@ -416,6 +416,14 @@ impl Core {
         // their streams next notice: after its links closed saying it shut
         // down, so a stopped stream does not tell a peer it stopped sending.
         super::service_jobs::interrupt_orphaned(&self.shared);
+        // Stream cancellation can precede the worker's last device ioctl.
+        // Never block a stream task or hold the factory lock while waiting.
+        let camera = lock(&self.shared.camera_factory).clone();
+        if let Some(camera) = camera {
+            if let Err(error) = camera.wait_for_idle(Duration::from_secs(1)) {
+                tracing::warn!(target: crate::trace::CAMERA, %error, "camera cleanup did not finish during shutdown");
+            }
+        }
     }
 
     /// Closes the endpoint once. A storage fence may already have claimed the
