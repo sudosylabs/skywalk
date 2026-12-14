@@ -10816,6 +10816,7 @@ dependencies = [
  "vnilink-audio",
  "vnilink-linux",
  "vnilink-log",
+ "vnilink-macos",
  "vnilink-media",
  "vnilink-windows",
  "windows 0.61.3",

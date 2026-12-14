@@ -19,6 +19,7 @@
 mod audio;
 mod camera;
 mod desktop;
+pub(super) mod live;
 mod terminal;
 
 use std::collections::HashSet;

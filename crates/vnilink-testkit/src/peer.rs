@@ -30,6 +30,7 @@ pub mod agent;
 pub mod clock;
 pub mod processes;
 mod scenarios;
+pub use scenarios::live::request as camera_request;
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -169,7 +170,7 @@ impl From<vnilink::Error> for PeerError {
 /// each other instead of misreading each other. Line endings are ignored, as a
 /// Windows checkout writes them differently.
 pub fn revision() -> String {
-    const SOURCES: [&str; 11] = [
+    const SOURCES: [&str; 12] = [
         include_str!("peer.rs"),
         include_str!("peer/agent.rs"),
         include_str!("peer/clock.rs"),
@@ -178,6 +179,7 @@ pub fn revision() -> String {
         include_str!("peer/scenarios/audio.rs"),
         include_str!("audio.rs"),
         include_str!("peer/scenarios/camera.rs"),
+        include_str!("peer/scenarios/live.rs"),
         include_str!("peer/scenarios/desktop.rs"),
         include_str!("peer/scenarios/terminal.rs"),
         include_str!("terminal.rs"),
@@ -593,6 +595,13 @@ mod tests {
         for allowance in allowed {
             agent.allow(*allowance)?;
         }
+        with_configured_agent(agent, test)
+    }
+
+    fn with_configured_agent(
+        agent: Agent,
+        test: impl FnOnce(&Engine, &Engine, &mut RemoteHost) -> TestResult,
+    ) -> TestResult {
         let file = agent.export(Duration::from_secs(60))?;
         let suite = Engine::start("controller");
         let (digits_tx, digits_rx) = std::sync::mpsc::channel::<String>();
@@ -613,6 +622,55 @@ mod tests {
             test(agent.engine(), &suite, &mut host)?;
             drop(host);
             serving.join().expect("the agent's thread")?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_camera_only_agent_serves_one_capture_and_stops_it_with_the_scenario() -> TestResult {
+        let _trace = traced();
+        let cameras = std::sync::Arc::new(crate::camera::StandInCameras::default());
+        let mut agent = Agent::open(Reach::Loopback)?;
+        agent.camera_only("local".into(), cameras.clone());
+        with_configured_agent(agent, |_, suite, host| {
+            assert!(
+                matches!(host.start("audio", json!({})), Err(PeerError::Refused(_))),
+                "no unrelated service"
+            );
+            host.start("camera-live", json!({}))?;
+            let connection = suite.connect_services_to(host.endpoint())?;
+            assert!(
+                suite
+                    .open_camera(&connection, crate::camera::config())
+                    .is_err(),
+                "the peer cannot choose a different format"
+            );
+            assert_eq!(cameras.opened(), 0, "the device stays closed");
+            let stream = suite.open_camera(&connection, camera_request())?;
+            let source = cameras.latest();
+            assert_eq!(
+                stream.config(),
+                camera_request(),
+                "only a public alias crosses the link"
+            );
+            source.publish(vnilink::EncodedFrame::h264(true, 42, vec![4; 20])?)?;
+            let frame = stream
+                .recv_timeout(crate::DEFAULT_WAIT)
+                .expect("camera picture");
+            assert_eq!(frame.timestamp_us, 42);
+            let trace = host.wait("trace", crate::DEFAULT_WAIT)?;
+            assert_eq!(trace["counts"]["offered"], 1);
+            assert!(source.is_cancelled(), "collecting the trace ends capture");
+            stream.close();
+            suite.core.disconnect_session(connection.id)?;
+            host.stop()?;
+            assert!(
+                matches!(
+                    host.start("camera-live", json!({})),
+                    Err(PeerError::Refused(_))
+                ),
+                "no second use"
+            );
             Ok(())
         })
     }
@@ -702,6 +760,13 @@ mod tests {
     fn the_camera_scenario_sends_pictures_stamped_with_the_agent_clock() -> TestResult {
         let _trace = traced();
         with_agent(|suite, host| {
+            assert!(
+                matches!(
+                    host.start("camera-live", json!({})),
+                    Err(PeerError::Refused(_))
+                ),
+                "network parameters can never enable a real camera"
+            );
             let offset = host.clock_offset(10)?;
             let asked = clock::now_us();
             host.start(

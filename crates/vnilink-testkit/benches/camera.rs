@@ -5,6 +5,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
+//! For one live capture, build the Linux agent with native-probes and pass
+//! --camera with the exact local device name. On macOS, pair as usual and
+//! set VNILINK_BENCH_NATIVE=1. The receiver decodes for eight seconds and
+//! retains only timing, payload sizes and counts.
+//!
 //! How quickly the Camera service brings the host's pictures to the
 //! viewer on this computer: each picture's time from the camera to the
 //! viewer at 30 a second, at a typical and a large size, and how many
@@ -200,8 +205,92 @@ fn percentile_ms(samples: &mut [f64], percent: usize) -> f64 {
     samples[(samples.len() * percent / 100).min(samples.len() - 1)]
 }
 
+/// Only a local command-line selection on the agent can expose a live
+/// device. Decode each picture in memory and retain timings alone.
+#[cfg(target_os = "macos")]
+fn native(mut remote: Remote) {
+    use vnilink_media::VideoDecoder;
+    let mut report = Report::new("camera-native");
+    let before = remote.host.clock_offset(PINGS).expect("agent clock");
+    remote
+        .host
+        .start("camera-live", json!({}))
+        .expect("owner-selected camera");
+    let connection = remote
+        .suite
+        .connect_services_to(remote.host.endpoint())
+        .expect("camera connection");
+    let opening = Instant::now();
+    let camera = remote
+        .suite
+        .open_camera(&connection, vnilink_testkit::peer::camera_request())
+        .expect("open live camera");
+    let monitor = remote.monitor(connection.id, "camera-live");
+    let mut decoder = vnilink_macos::MacDecoder::new();
+    let mut received = Vec::new();
+    let mut decoded = Vec::new();
+    let mut first = None;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) && !camera.is_cancelled() {
+        let Some(frame) = camera.recv_timeout(Duration::from_millis(100)) else {
+            continue;
+        };
+        let at = clock::now_us();
+        let picture = decoder.decode(&frame).expect("decode live H.264");
+        let done = clock::now_us();
+        first.get_or_insert(opening.elapsed());
+        received.push((
+            frame.timestamp_us,
+            at,
+            frame.timing.host_us,
+            frame.timing.queued_us,
+        ));
+        decoded.push((frame.timestamp_us, done, picture.native_picture().is_some()));
+    }
+    let elapsed = start.elapsed();
+    remote.measured(monitor);
+    camera.close();
+    let trace = remote
+        .host
+        .wait("trace", Duration::from_secs(10))
+        .expect("camera trace");
+    remote.suite.core.disconnect_session(connection.id).unwrap();
+    remote.host.stop().expect("stop camera");
+    let after = remote.host.clock_offset(PINGS).expect("agent clock");
+    report.against(remote.bench_peer_timed(before.bound_us(&after)));
+    report.record(
+        "first decoded",
+        first.expect("live camera pictures").as_secs_f64() * 1000.,
+        "ms",
+        Better::Lower,
+    );
+    report.record(
+        "decoded frames",
+        received.len() as f64,
+        "pictures",
+        Better::Higher,
+    );
+    report.record(
+        "receive queue drops",
+        camera.lagged() as f64,
+        "pictures",
+        Better::Lower,
+    );
+    report.observe(
+        json!({"sender":trace,"offset_us":before.offset_us,"stamp_read_host_queue_us":received,
+        "decoded":decoded,"elapsed_us":elapsed.as_micros(),"camera_queue_drops":camera.lagged()}),
+    );
+    report.finish();
+}
+
 fn main() {
     let mut remote = Remote::from_env();
+    if std::env::var("VNILINK_BENCH_NATIVE").as_deref() == Ok("1") {
+        #[cfg(target_os = "macos")]
+        return native(remote.expect("paired live camera agent"));
+        #[cfg(not(target_os = "macos"))]
+        panic!("live camera decoding needs macOS");
+    }
     let mut report = Report::new("camera");
     let host = remote
         .is_none()

@@ -11,7 +11,7 @@ publish = false
 workspace = true
 
 [features]
-native-probes = ["vnilink-audio/native"]
+native-probes = ["vnilink-audio/native", "dep:vnilink-linux"]
 
 [[example]]
 name = "native_media"
@@ -50,6 +50,12 @@ libc = "=0.2.189"
 # Each platform's own backends, where a suite runs the real one. The agent
 # counts a file's names, keeps a launched side in a job object and hears
 # Ctrl-C through Windows' own calls.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+vnilink-macos = { path = "../vnilink-macos" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+vnilink-linux = { path = "../vnilink-linux", optional = true }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 vnilink-linux = { path = "../vnilink-linux" }
 

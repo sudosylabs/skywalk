@@ -32,6 +32,8 @@ struct Options {
     reach: Reach,
     /// What scenarios may do here beyond the agent's engine.
     allowed: Vec<Allowance>,
+    #[cfg(all(feature = "native-probes", target_os = "linux"))]
+    camera: Option<String>,
 }
 
 /// Whether the agent serves a suite, whose running scenario a stop request
@@ -154,6 +156,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         idle: DEFAULT_IDLE,
         reach: Reach::Network,
         allowed: Vec::new(),
+        #[cfg(all(feature = "native-probes", target_os = "linux"))]
+        camera: None,
     };
     let seconds = |flag: &str, value: Option<String>| -> Result<Duration, String> {
         value
@@ -167,6 +171,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--out" => options.out = args.next().ok_or("--out takes a file")?.into(),
             "--ttl" => options.ttl = seconds("--ttl", args.next())?,
             "--idle" => options.idle = seconds("--idle", args.next())?,
+            #[cfg(all(feature = "native-probes", target_os = "linux"))]
+            "--camera" => {
+                if options.camera.is_some() {
+                    return Err("select only one camera".into());
+                }
+                options.camera = Some(args.next().ok_or("--camera takes an exact camera name")?);
+            }
             "--loopback" => options.reach = Reach::Loopback,
             "--allow" => {
                 let value = args.next().unwrap_or_default();
@@ -189,6 +200,24 @@ fn agent(options: &Options) -> Result<Ending, String> {
         let _ = vnilink_log::set_filter(Some("warn,vnilink=info"));
     }
     let mut agent = Agent::open(options.reach).map_err(|error| error.to_string())?;
+    #[cfg(all(feature = "native-probes", target_os = "linux"))]
+    if let Some(name) = &options.camera {
+        use vnilink::camera::CameraApproval;
+        if !options.allowed.is_empty() {
+            return Err("a camera-only session cannot have additional allowances".into());
+        }
+        let devices = vnilink_linux::camera_devices().map_err(|e| e.to_string())?;
+        let mut selected = devices.iter().filter(|d| d.name == *name);
+        let id = selected.next().ok_or("no matching camera")?.id.clone();
+        if selected.next().is_some() {
+            return Err("ambiguous camera name".into());
+        }
+        let factory =
+            vnilink_linux::LinuxCameraFactory::new(CameraApproval::Only(vec![id.clone()]))
+                .map_err(|e| e.to_string())?;
+        agent.camera_only(id, std::sync::Arc::new(factory));
+        println!("The approved computer can receive live video from the selected camera once for up to 12 seconds.");
+    }
     for allowance in &options.allowed {
         agent.allow(*allowance).map_err(|error| error.to_string())?;
         println!(

@@ -46,6 +46,10 @@ pub struct Agent {
     engine: Engine,
     /// What the agent's owner lets scenarios do here (`--allow`).
     allowed: Vec<Allowance>,
+    camera: Option<(
+        String,
+        std::sync::Arc<dyn vnilink::camera::HostCameraFactory>,
+    )>,
 }
 
 /// What a scenario may do on the agent's computer only when the agent's
@@ -116,6 +120,7 @@ impl Agent {
             engine,
             listener,
             allowed: Vec::new(),
+            camera: None,
         })
     }
 
@@ -132,6 +137,16 @@ impl Agent {
             self.allowed.push(allowance);
         }
         Ok(())
+    }
+
+    /// Restrict this agent to a single live measurement using only the
+    /// factory and identifier selected locally before pairing.
+    pub fn camera_only(
+        &mut self,
+        id: String,
+        factory: std::sync::Arc<dyn vnilink::camera::HostCameraFactory>,
+    ) {
+        self.camera = Some((id, factory));
     }
 
     pub fn engine(&self) -> &Engine {
@@ -212,6 +227,11 @@ impl Agent {
         let mut session = Session {
             engine: &self.engine,
             allowed: &self.allowed,
+            camera_only: self.camera.is_some(),
+            camera: self
+                .camera
+                .as_ref()
+                .map(|(id, factory)| scenarios::live::LiveCamera::new(id.clone(), factory.clone())),
             running: None,
         };
         let ending = session.answer(&channel, idle, stop);
@@ -224,6 +244,8 @@ impl Agent {
 struct Session<'a> {
     engine: &'a Engine,
     allowed: &'a [Allowance],
+    camera_only: bool,
+    camera: Option<scenarios::live::LiveCamera>,
     running: Option<Running>,
 }
 
@@ -296,7 +318,18 @@ impl Session<'_> {
                 if self.running.is_some() {
                     return refused("a scenario is already running; stop it first".to_owned());
                 }
-                let Some(mut started) = scenarios::named(&scenario) else {
+                let candidate = if self.camera_only {
+                    if scenario != "camera-live" {
+                        return refused("only a live camera measurement is available".into());
+                    }
+                    let Some(camera) = self.camera.take() else {
+                        return refused("this camera measurement has ended".into());
+                    };
+                    Some(Box::new(camera) as Box<dyn Scenario>)
+                } else {
+                    scenarios::named(&scenario)
+                };
+                let Some(mut started) = candidate else {
                     return refused(format!(
                         "the agent has no scenario {scenario:?}; it has {}",
                         scenarios::NAMES.join(", ")
