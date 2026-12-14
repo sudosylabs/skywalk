@@ -5,12 +5,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Media Foundation H.264 capability probe. Opening a tiny encoder proves
+//! Media Foundation H.264 capability probe. Opening a small encoder proves
 //! the platform transform exists; a failure registers cleared bits, never
 //! assumed ones. Decode is reported alongside encode: both ride the same
 //! Media Foundation component, and the decoder path fails its owner
 //! explicitly if a stream ever defeats it.
 // trace: records every ignored failure
+
+#[cfg(windows)]
+use vnilink_media::PROBE_SIDE;
 
 use crate::encode::WindowsEncoder;
 
@@ -23,13 +26,24 @@ pub fn probe_video_codecs() -> vnilink::VideoCodecCaps {
     }
     #[cfg(windows)]
     {
-        let encoder = WindowsEncoder::open(64, 64, 30, 500_000, vnilink::YuvMatrix::Bt709).ok();
+        // A 64-pixel picture can exclude a working hardware encoder and
+        // send both profile checks through a second adapter. Probe at the
+        // same dimensions as the other hardware codecs.
+        let open = |high| {
+            WindowsEncoder::open_profile(
+                PROBE_SIDE,
+                PROBE_SIDE,
+                30,
+                500_000,
+                high,
+                vnilink::YuvMatrix::Bt709,
+            )
+        };
+        let encoder = open(false).ok();
         let encode = encoder.is_some();
         // High only where an encoder opens it: a transform that refuses the
         // profile leaves the stream baseline.
-        let high =
-            WindowsEncoder::open_profile(64, 64, 30, 500_000, true, vnilink::YuvMatrix::Bt709)
-                .is_ok();
+        let high = open(true).is_ok();
         vnilink::VideoCodecCaps {
             encode_baseline: encode,
             encode_high: high,
@@ -51,7 +65,7 @@ pub fn probe_video_codecs() -> vnilink::VideoCodecCaps {
 #[cfg(windows)]
 fn hardware_codecs() -> Vec<vnilink::CodecSupport> {
     use vnilink::VideoCodec;
-    use vnilink_media::{decodes, EncodeParams, VideoEncoder, PROBE_SIDE};
+    use vnilink_media::{decodes, EncodeParams, VideoEncoder};
     [VideoCodec::H265, VideoCodec::Av1]
         .into_iter()
         .filter(|codec| {
