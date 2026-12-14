@@ -8,7 +8,7 @@
 use crate::colour::{VideoSignal, YuvMatrix};
 use crate::error::Error;
 use crate::frame::RawFrame;
-use crate::nv12::{bgra_to_i420, bgra_to_nv12, nv12_to_bgra};
+use crate::nv12::{bgra_to_i420, bgra_to_nv12, i420_to_bgra, nv12_to_bgra};
 
 fn solid(width: u16, height: u16, pixel: [u8; 4]) -> RawFrame {
     let mut bgra = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
@@ -173,6 +173,28 @@ fn both_420_layouts_match_scalar_conversion_for_padded_rows() -> Result<(), Erro
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn planar_decode_reuses_chroma_for_two_rows_with_independent_strides() -> Result<(), Error> {
+    let signal = VideoSignal::stream(YuvMatrix::Bt601);
+    let y = [16, 200, 80, 16, 235, 32, 63, 70];
+    let uv = [16, 240, 240, 16];
+    let expected = nv12_to_bgra(2, 4, 42, &y, &uv, signal)?;
+    let planar = i420_to_bgra(
+        2,
+        4,
+        42,
+        [
+            &[16, 200, 0, 80, 16, 0, 235, 32, 0, 63, 70, 0],
+            &[16, 0, 240, 0],
+            &[240, 0, 0, 16, 0, 0],
+        ],
+        [3, 2, 3],
+        signal,
+    )?;
+    assert_eq!(planar.pixels(), expected.pixels());
     Ok(())
 }
 

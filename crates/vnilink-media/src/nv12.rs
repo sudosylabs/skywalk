@@ -141,20 +141,15 @@ where
 {
     let to_rgb = ToRgb::of(signal);
     let mut bgra = vec![0u8; width * height * 4];
-    // Chroma is shared by a 2x2 block. Derive its RGB contributions once
-    // and walk bounded row chunks instead of indexing every pixel separately.
-    for (pair, output) in bgra.chunks_exact_mut(width * 8).enumerate() {
-        let (top, bottom) = (luma(pair * 2), luma(pair * 2 + 1));
-        let (out_top, out_bottom) = output.split_at_mut(width * 4);
-        for ((((top, bottom), out_top), out_bottom), (cb, cr)) in top
+    // Each chroma row supplies two luma rows. Walking one output row at
+    // a time lets the compiler vectorize adjacent pixel pairs.
+    for (row, output) in bgra.chunks_exact_mut(width * 4).enumerate() {
+        let pairs = luma(row)
             .as_chunks::<2>()
             .0
             .iter()
-            .zip(bottom.as_chunks::<2>().0)
-            .zip(out_top.as_chunks_mut::<8>().0)
-            .zip(out_bottom.as_chunks_mut::<8>().0)
-            .zip(chroma(pair))
-        {
+            .zip(output.as_chunks_mut::<8>().0);
+        for ((ys, pixels), (cb, cr)) in pairs.zip(chroma(row / 2)) {
             let d = i32::from(cb) - 128;
             let e = i32::from(cr) - 128;
             let red = to_rgb.cr_red * e + 128;
@@ -169,10 +164,8 @@ where
                     255,
                 ]
             };
-            out_top[..4].copy_from_slice(&rgb(top[0]));
-            out_top[4..].copy_from_slice(&rgb(top[1]));
-            out_bottom[..4].copy_from_slice(&rgb(bottom[0]));
-            out_bottom[4..].copy_from_slice(&rgb(bottom[1]));
+            pixels[..4].copy_from_slice(&rgb(ys[0]));
+            pixels[4..].copy_from_slice(&rgb(ys[1]));
         }
     }
     bgra
