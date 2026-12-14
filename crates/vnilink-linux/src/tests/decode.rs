@@ -756,3 +756,72 @@ fn vaapi_decodes_mac_high_keyframe_and_predictions_like_ffmpeg() {
         );
     }
 }
+
+/// The new top-left block replaces the bright one with black. The final
+/// block must still read the old bright block for motion compensation.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_only_reference_outlives_prediction() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::parameter_set::{parameter_sets, EncodeProfile};
+    use vnilink::EncodedFrame;
+    use vnilink_media::VideoDecoder;
+
+    fn pcm(slice: &mut Writer, luma: u8) {
+        while slice.pending != 0 {
+            slice.bit(0);
+        }
+        slice.bytes.extend([luma; 256]);
+        slice.bytes.extend([128; 128]);
+    }
+
+    let mut key = parameter_sets(EncodeProfile::Baseline, 64, 64, 30)?;
+    key.extend([0, 0, 0, 1, 0x65]);
+    let mut slice = Writer::default();
+    slice.ue(0);
+    slice.ue(2); // I
+    slice.ue(0);
+    slice.bits(0, 8);
+    slice.ue(0);
+    slice.bits(0, 8);
+    slice.bits(0, 2); // IDR marking
+    slice.se(0);
+    slice.ue(1); // deblocking disabled
+    for block in 0..16 {
+        slice.ue(25); // I_PCM
+        pcm(&mut slice, if block == 0 { 235 } else { 16 });
+    }
+    key.extend(slice.payload());
+    let mut decoder = crate::LinuxDecoder::new();
+    let first = match decoder.decode(&EncodedFrame::h264(true, 0, key)?) {
+        Err(vnilink_media::Error::Unsupported("VA-API H.264")) => return Ok(()),
+        result => result?,
+    };
+    assert!(first.row(8)[8 * 4] > 247 && first.row(56)[56 * 4] < 8);
+
+    let mut delta = Writer::default();
+    delta.ue(0);
+    delta.ue(0); // P
+    delta.ue(0);
+    delta.bits(1, 8);
+    delta.bits(2, 8);
+    delta.bits(0, 3); // default L0 and sliding-window marking
+    delta.se(0);
+    delta.ue(1);
+    delta.ue(0); // no skipped blocks
+    delta.ue(30); // I_PCM in a P slice
+    pcm(&mut delta, 16);
+    delta.ue(14); // skip the next fourteen blocks
+    delta.ue(0); // P_L0_16x16
+    delta.se(-192); // 48 pixels left and up, in quarter pixels
+    delta.se(-192);
+    delta.ue(0); // no residual
+    let mut predicted = vec![0, 0, 0, 1, 0x41];
+    predicted.extend(delta.payload());
+    let second = decoder.decode(&EncodedFrame::h264(false, 33_333, predicted)?)?;
+    assert!(second.row(8)[8 * 4] < 8, "the current block is dark");
+    assert!(
+        second.row(56)[56 * 4] > 247,
+        "the prediction reads the previous bright block"
+    );
+    Ok(())
+}

@@ -456,20 +456,8 @@ impl OpenDecoder {
             self.poc = PocState::default();
         }
         let poc = self.picture_order(&parsed[0].0)?;
-        // Reference marking, then room for the picture being decoded.
-        match &parsed[0].0.marking {
-            Marking::Sliding => {
-                if is_idr {
-                    self.flush_refs();
-                }
-            }
-            Marking::FlushAll => self.flush_refs(),
-            Marking::MarkNonRef { diffs } => self.mark_non_ref(&parsed[0].0, diffs)?,
-        }
-        if store_current {
-            while self.refs.len() >= self.max_refs {
-                self.evict_oldest();
-            }
+        if is_idr {
+            self.flush_refs();
         }
         let current = self
             .free
@@ -485,6 +473,17 @@ impl OpenDecoder {
             }
         };
         if store_current {
+            // A P picture may still read the very reference it replaces.
+            // Keep the entire list alive through hardware completion, even
+            // for streams with just one decoded reference picture.
+            match &parsed[0].0.marking {
+                Marking::Sliding => {}
+                Marking::FlushAll => self.flush_refs(),
+                Marking::MarkNonRef { diffs } => self.mark_non_ref(&parsed[0].0, diffs)?,
+            }
+            while self.refs.len() >= self.max_refs {
+                self.evict_oldest();
+            }
             self.refs.push(Reference {
                 surface,
                 frame_num: parsed[0].0.frame_num,
