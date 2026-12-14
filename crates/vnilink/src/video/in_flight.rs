@@ -44,6 +44,7 @@ struct RelayFeedback {
     floor: Duration,
     trip: Duration,
     previous_backlog: bool,
+    opening_large_picture: bool,
 }
 
 impl RelayFeedback {
@@ -54,15 +55,18 @@ impl RelayFeedback {
 }
 
 impl InFlight {
+    /// Avoid interrupting smaller uploads that fit between audio packets.
+    pub(crate) const LARGE_CAMERA_PICTURE: usize = 16 * 1024;
+
     /// A shared relay can queue a whole upload before the next audio packet
-    /// exists. Spread a large picture over at most half the excess feedback
-    /// time, as two pictures can be in flight while the relay drains.
+    /// exists. Once only one picture is in flight, its excess feedback
+    /// time estimates how long the relay needs to carry that picture.
     pub(crate) fn camera_pacing(&self) -> Duration {
         self.shared_relay
             .as_ref()
             .filter(|relay| relay.previous_backlog)
             .and_then(RelayFeedback::backlog)
-            .map_or(Duration::ZERO, |lag| (lag / 2).min(PICTURE_LAG * 2))
+            .map_or(Duration::ZERO, |lag| lag.min(PICTURE_LAG * 2))
     }
 
     /// Whether a picture may be written at `now`.
@@ -92,6 +96,7 @@ impl InFlight {
                 floor: rtt,
                 trip: Duration::ZERO,
                 previous_backlog: false,
+                opening_large_picture: false,
             });
             relay.floor = relay.floor.min(rtt);
         }
@@ -102,10 +107,16 @@ impl InFlight {
     /// short path a sender catching up cannot flush the whole queue into QUIC.
     pub(crate) fn camera_ready(&self, now: Instant, fps: u16) -> bool {
         if let Some(relay) = &self.shared_relay {
+            // Until the first acknowledgement the opening keyframe may
+            // still occupy the whole uplink. Do not queue deltas behind it.
+            if relay.opening_large_picture {
+                return false;
+            }
             // Stream priority cannot preempt bytes already inside the
-            // relay. Keep two pictures moving when feedback falls
-            // behind by two round trips or the lag budget, whichever is greater.
-            if self.sent.len() >= 2 && relay.backlog().is_some() {
+            // relay. Let a second slow acknowledgement drain the last
+            // picture before another upload competes with audio.
+            let limit = if relay.previous_backlog { 1 } else { 2 };
+            if self.sent.len() >= limit && relay.backlog().is_some() {
                 return false;
             }
         }
@@ -117,6 +128,15 @@ impl InFlight {
         let flight = trip.as_nanos() * u128::from(fps);
         let limit = flight.div_ceil(1_000_000_000) + 2;
         (self.sent.len() as u128) < limit && self.may_send(now)
+    }
+
+    pub(crate) fn camera_sent(&mut self, number: u32, now: Instant, bytes: usize) {
+        if self.fastest.is_none() && self.sent.is_empty() && bytes >= Self::LARGE_CAMERA_PICTURE {
+            if let Some(relay) = &mut self.shared_relay {
+                relay.opening_large_picture = true;
+            }
+        }
+        self.sent(number, now);
     }
 
     /// Picture `number` was written at `now`.
@@ -139,6 +159,7 @@ impl InFlight {
         if on_current_path {
             let trip = now.saturating_duration_since(at);
             if let Some(relay) = &mut self.shared_relay {
+                relay.opening_large_picture = false;
                 relay.previous_backlog = relay.backlog().is_some();
                 relay.trip = trip;
             }
@@ -330,15 +351,13 @@ mod tests {
         ] {
             let mut flight = InFlight::default();
             flight.camera_path(ms(rtt), true, true);
-            flight.sent(0, start);
-            assert!(flight.camera_ready(start, 30));
-            flight.sent(1, start);
+            flight.camera_sent(0, start, 16 * 1024);
             assert!(
-                flight.camera_ready(start, 30),
-                "no evidence of congestion yet"
+                !flight.camera_ready(start, 30),
+                "wait for the opening picture on a shared relay"
             );
             let now = start + ms(rtt + lag);
-            flight.acknowledged(1, now);
+            flight.acknowledged(0, now);
             for seq in 2..2 + expected {
                 assert!(flight.camera_ready(now, 30));
                 flight.sent(seq, now);
@@ -367,7 +386,7 @@ mod tests {
             (2, 800, 200),
             (3, 0, 0),
             (4, 240, 0),
-            (5, 240, 120),
+            (5, 150, 150),
         ] {
             let at = start + ms(1000 * u64::from(number));
             flight.sent(number, at);
@@ -396,15 +415,66 @@ mod tests {
             flight.acknowledged(0, now);
             flight.sent(1, now);
             flight.acknowledged(1, now + ms(300));
-            assert_eq!(flight.camera_pacing(), ms(130));
+            assert_eq!(flight.camera_pacing(), ms(200));
             let now = now + ms(300);
             flight.sent(2, now);
+            assert!(!flight.camera_ready(now, 30), "drain sustained backlog");
             flight.sent(3, now);
             assert!(!flight.camera_ready(now, 30));
             flight.camera_path(ms(40), changed, false);
             assert!(flight.camera_pacing().is_zero());
             assert!(flight.camera_ready(now, 30));
             assert_eq!(flight.len(), 2, "the previous pictures still need feedback");
+        }
+    }
+
+    #[test]
+    fn small_opening_pictures_and_route_changes_do_not_block_the_camera() {
+        let start = Instant::now();
+        let mut flight = InFlight::default();
+        flight.camera_path(ms(40), true, true);
+        flight.camera_sent(0, start, 16 * 1024 - 1);
+        assert!(flight.camera_ready(start, 30), "pipeline small pictures");
+        flight.acknowledged(0, start + ms(40));
+        flight.camera_path(ms(30), true, true);
+        flight.camera_sent(1, start + ms(40), 16 * 1024);
+        assert!(
+            !flight.camera_ready(start + ms(41), 30),
+            "wait for the large picture"
+        );
+        flight.camera_path(ms(10), true, false);
+        assert!(
+            flight.camera_ready(start + ms(42), 30),
+            "release the direct path"
+        );
+    }
+
+    #[test]
+    fn timely_feedback_ends_single_picture_delivery_on_a_shared_relay() {
+        let start = Instant::now();
+        let mut flight = InFlight::default();
+        flight.camera_path(ms(40), true, true);
+        for number in 0..2 {
+            let at = start + ms(200 * u64::from(number));
+            assert!(flight.camera_ready(at, 30), "allow the next picture");
+            flight.sent(number, at);
+            flight.acknowledged(number, at + ms(200));
+        }
+        let now = start + ms(400);
+        flight.sent(2, now);
+        flight.acknowledged(3, now + ms(20));
+        assert!(
+            !flight.camera_ready(now + ms(20), 30),
+            "ignore future feedback"
+        );
+        flight.acknowledged(2, now + ms(40));
+        assert!(flight.camera_pacing().is_zero(), "the relay has drained");
+        for number in 3..7 {
+            assert!(
+                flight.camera_ready(now + ms(40), 30),
+                "restore the full window"
+            );
+            flight.sent(number, now + ms(40));
         }
     }
 

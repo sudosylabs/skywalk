@@ -599,7 +599,7 @@ async fn write_picture(
 /// Smaller pictures showed no consistent delivery gain. Keep each of
 /// eight slices near 2 KiB or larger and bound the write to seven waits.
 fn picture_slices(bytes: usize, pacing: Duration) -> Option<(usize, Duration)> {
-    if pacing.is_zero() || bytes < 16 * 1024 {
+    if pacing.is_zero() || bytes < crate::video::InFlight::LARGE_CAMERA_PICTURE {
         return None;
     }
     Some((bytes.div_ceil(8), pacing / 8))
@@ -900,13 +900,14 @@ pub(super) async fn serve(
                             outstanding: lock(&in_flight).len(),
                         });
                     let chunks = crate::video::camera_chunks(frame, number);
+                    let bytes = chunks[1].len();
                     writing_picture = true;
                     let written = write_picture(&mut send, chunks, pacing)
                         .await
                         .map_err(Error::network_debug)
                         .inspect_err(|_| ending.why(HostedEnd::ViewerClosed))?;
                     writing_picture = false;
-                    lock(&in_flight).sent(number, written);
+                    lock(&in_flight).camera_sent(number, written, bytes);
                     #[cfg(feature = "test-probes")]
                     backend
                         .source
