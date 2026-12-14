@@ -577,16 +577,6 @@ fn capture(
     };
     config.validate()?;
     let mut rate = CameraRate::new(config.fps as u8);
-    let mut encoder = LinuxEncoder::open(
-        vnilink::VideoCodec::H264,
-        config.width,
-        config.height,
-        config.fps as u8,
-        rate.bitrate_bps(),
-        false,
-        vnilink::YuvMatrix::Bt709,
-    )
-    .map_err(|_| Error::Unsupported("camera H.264 encoder"))?;
     // next() holds one buffer until the following poll succeeds. Leave
     // two queued so the driver can start the next picture while it signals
     // completion of the current one. With only two buffers in total some
@@ -606,27 +596,13 @@ fn capture(
         return Ok(());
     }
     let start = Instant::now();
-    let mut reported = false;
-    let mut last = start;
-    let mut streaming = false;
-    while !source.is_cancelled() {
-        if !reported {
-            startup.check()?;
-        }
-        if streaming {
-            match handle.poll(libc::POLLIN, POLL_MS) {
-                Ok(0) if last.elapsed() < IDLE => continue,
-                Ok(ready) if ready > 0 => {}
-                _ => return Err(Error::Unsupported("camera stopped delivering frames")),
-            }
-        }
+    let mut read = || -> Result<_, Error> {
         let (bytes, metadata) = stream
             .next()
             .map_err(|_| Error::Unsupported("camera stopped delivering frames"))?;
-        streaming = true;
-        last = Instant::now();
+        let last = Instant::now();
         if source.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
         cadence.observe(
             metadata.sequence,
@@ -644,6 +620,56 @@ fn capture(
             &format,
             last.duration_since(start).as_micros().min(u64::MAX as u128) as u64,
         )?;
+        Ok(Some((frame, last)))
+    };
+    // STREAMON runs on the first read. Overlap the sensor's startup with
+    // opening the GPU on its owning thread. The scoped read cannot outlive
+    // the stream, even if opening the encoder fails.
+    let (mut encoder, first) = std::thread::scope(|scope| {
+        let capture = std::thread::Builder::new()
+            .name("vnilink-camera-start".into())
+            .spawn_scoped(scope, || {
+                startup.check()?;
+                read()
+            })
+            .map_err(|_| Error::Unsupported("camera startup thread"))?;
+        let encoder = LinuxEncoder::open(
+            vnilink::VideoCodec::H264,
+            config.width,
+            config.height,
+            config.fps as u8,
+            rate.bitrate_bps(),
+            false,
+            vnilink::YuvMatrix::Bt709,
+        )
+        .map_err(|_| Error::Unsupported("camera H.264 encoder"));
+        let first = capture
+            .join()
+            .map_err(|_| Error::Unsupported("camera startup"))?;
+        Ok::<_, Error>((encoder?, first?))
+    })?;
+    let mut pending = first;
+    let mut last = start;
+    let mut reported = false;
+    while !source.is_cancelled() {
+        if !reported {
+            startup.check()?;
+        }
+        let (frame, captured) = if let Some(first) = pending.take() {
+            first
+        } else {
+            match handle.poll(libc::POLLIN, POLL_MS) {
+                Ok(0) if last.elapsed() < IDLE => continue,
+                Ok(ready) if ready > 0 => {
+                    let Some(frame) = read()? else {
+                        break;
+                    };
+                    frame
+                }
+                _ => return Err(Error::Unsupported("camera stopped delivering frames")),
+            }
+        };
+        last = captured;
         let Some(sample) = rate
             .encode(&mut encoder, &source, &frame, Instant::now())
             .map_err(|_| Error::Unsupported("camera encoding"))?
