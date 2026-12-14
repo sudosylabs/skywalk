@@ -55,6 +55,61 @@ pub(crate) fn probe_all_codecs() -> Result<vnilink::VideoCodecCaps, FfiError> {
     }
 }
 
+/// Run only synthetic pixel checks alongside opening the encrypted store.
+/// The scope joins the probe even when opening fails before registration.
+pub(super) fn startup_adapters<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+) -> impl FnMut(&VnilinkCore, crate::native::Adapter) -> Result<(), FfiError> + 'scope {
+    let mut probe = std::thread::Builder::new()
+        .name("video-codecs".into())
+        .spawn_scoped(scope, probe_all_codecs)
+        .ok();
+    move |core, adapter| {
+        if matches!(adapter, crate::native::Adapter::Video) {
+            if let Some(worker) = probe.take() {
+                core.prepare_window_decoders()?;
+                let caps = worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+                return core
+                    .inner
+                    .set_video_codecs(caps)
+                    .map_err(crate::error::map_error);
+            }
+        }
+        // Thread creation can fail. The usual synchronous installation
+        // does the same checks before publishing the offer.
+        core.install_adapter(adapter)
+    }
+}
+
+/// Display hosts share the engine's codec offer. Retry partial probes so
+/// a temporary encoder failure at launch does not persist for the session.
+fn ensure_display_codecs(
+    core: &Core,
+    probe: impl FnOnce() -> Result<vnilink::VideoCodecCaps, FfiError>,
+) -> Result<(), FfiError> {
+    let caps = core.video_codecs().map_err(crate::error::map_error)?;
+    if caps.device == "videotoolbox"
+        && caps.hardware
+        && caps
+            .additional
+            .iter()
+            .any(|c| c.codec == vnilink::VideoCodec::H265 && c.hardware)
+        && caps.encode_baseline
+        && caps.decode_baseline
+        && caps.encode_high
+        && caps.decode_high
+        && vnilink::VideoCodec::ALL
+            .iter()
+            .all(|&codec| caps.supports_encode(codec) && caps.supports_decode(codec))
+    {
+        return Ok(());
+    }
+    core.set_video_codecs(probe()?)
+        .map_err(crate::error::map_error)
+}
+
 impl VnilinkCore {
     pub fn prepare_mac_video(&self) -> Result<(), FfiError> {
         let caps = probe_all_codecs()?;
@@ -69,6 +124,49 @@ impl VnilinkCore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installation_registers_the_completed_video_probe() {
+        let core = super::VnilinkCore::create_loopback_for_test().unwrap();
+        std::thread::scope(|scope| {
+            let mut install = super::startup_adapters(scope);
+            install(&core, crate::native::Adapter::Video).unwrap();
+            let caps = core.inner.video_codecs().unwrap();
+            assert!(caps.encode_high && caps.decode_high);
+            assert!(caps
+                .additional
+                .iter()
+                .any(|entry| entry.codec == vnilink::VideoCodec::Av1));
+        });
+    }
+
+    #[test]
+    fn display_start_reuses_a_complete_offer_but_retries_partial_probes() {
+        let core = super::VnilinkCore::create_loopback_for_test().unwrap();
+        let mut complete = vnilink::VideoCodecCaps::h264_full(4096, 4096, "videotoolbox");
+        complete.hardware = true;
+        complete.additional = vnilink::VideoCodec::ALL
+            .into_iter()
+            .filter(|&codec| codec != vnilink::VideoCodec::H264)
+            .map(|codec| vnilink::CodecSupport {
+                codec,
+                encode: true,
+                decode: true,
+                hardware: codec == vnilink::VideoCodec::H265,
+            })
+            .collect();
+        let mut partial = complete.clone();
+        partial.decode_high = false;
+        core.inner.set_video_codecs(partial).unwrap();
+        super::ensure_display_codecs(&core.inner, || Ok(complete.clone())).unwrap();
+        assert_eq!(core.inner.video_codecs().unwrap(), complete);
+        super::ensure_display_codecs(&core.inner, || panic!("duplicate probe")).unwrap();
+        let mut partial = complete.clone();
+        partial.additional[0].encode = false;
+        core.inner.set_video_codecs(partial).unwrap();
+        super::ensure_display_codecs(&core.inner, || Ok(complete.clone())).unwrap();
+        assert_eq!(core.inner.video_codecs().unwrap(), complete);
+    }
+
     #[test]
     fn mac_video_probe_uses_synthetic_pixels() {
         let caps = super::probe_caps().unwrap();
@@ -272,9 +370,7 @@ impl VnilinkCore {
                         message: "This display cannot be captured".into(),
                     }
                 })?;
-                worker_core
-                    .set_video_codecs(probe_all_codecs()?)
-                    .map_err(crate::error::map_error)?;
+                ensure_display_codecs(&worker_core, probe_all_codecs)?;
                 publish_mac_topology(&worker_core, display, advertise)?;
                 if worker_stop.load(Ordering::Acquire) {
                     return Err(FfiError::Unsupported {

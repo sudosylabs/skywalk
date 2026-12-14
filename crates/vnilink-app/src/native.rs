@@ -79,7 +79,7 @@ impl VnilinkCore {
     pub fn enable_native_clipboard(&self) -> Result<(), FfiError> {
         self.install_clipboard(Box::new(crate::native_clipboard::NativeClipboard::open()?))
     }
-    pub fn prepare_native_video(&self) -> Result<(), FfiError> {
+    pub(crate) fn prepare_window_decoders(&self) -> Result<(), FfiError> {
         // The window draws the other computer's pointer itself, so a host
         // that can report it leaves it out of the picture.
         self.inner.set_cursor_receiver(true).map_err(map_error)?;
@@ -99,7 +99,11 @@ impl VnilinkCore {
                     })
                     .collect(),
             )
-            .map_err(map_error)?;
+            .map_err(map_error)
+    }
+
+    pub fn prepare_native_video(&self) -> Result<(), FfiError> {
+        self.prepare_window_decoders()?;
         #[cfg(target_os = "macos")]
         {
             self.prepare_mac_video()

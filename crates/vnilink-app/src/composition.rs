@@ -16,6 +16,21 @@ use crate::{
 };
 
 pub(super) fn open(channel: Channel, start_fresh: bool) -> Result<Opened, FfiError> {
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::scope(|scope| {
+            open_native(channel, start_fresh, crate::macos::startup_adapters(scope))
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    open_native(channel, start_fresh, VnilinkCore::install_adapter)
+}
+
+fn open_native(
+    channel: Channel,
+    start_fresh: bool,
+    install: impl FnMut(&VnilinkCore, Adapter) -> Result<(), FfiError>,
+) -> Result<Opened, FfiError> {
     open_with(
         start_fresh,
         || {
@@ -28,7 +43,7 @@ pub(super) fn open(channel: Channel, start_fresh: bool) -> Result<Opened, FfiErr
         },
         || installation::start_fresh(channel),
         VnilinkCore::open_persistent,
-        VnilinkCore::install_adapter,
+        install,
     )
 }
 
