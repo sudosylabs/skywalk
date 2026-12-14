@@ -13,6 +13,9 @@
 //! loses consent even when no enumeration observed the gap.
 // trace: records every ignored failure
 #[cfg(target_os = "linux")]
+mod cadence;
+
+#[cfg(target_os = "linux")]
 use crate::LinuxEncoder;
 use std::collections::{HashMap, HashSet};
 #[cfg(target_os = "linux")]
@@ -596,6 +599,7 @@ fn capture(
     // `v4l`, as long as a camera may take to deliver its first frame; later
     // ones are made once the device says a frame is ready.
     stream.set_timeout(IDLE);
+    let mut cadence = cadence::Cadence::new(&device, config.fps);
     let handle = stream.handle();
     startup.check()?;
     if source.is_cancelled() {
@@ -621,6 +625,15 @@ fn capture(
             .map_err(|_| Error::Unsupported("camera stopped delivering frames"))?;
         streaming = true;
         last = Instant::now();
+        if source.is_cancelled() {
+            return Ok(());
+        }
+        cadence.observe(
+            metadata.sequence,
+            Duration::from(metadata.timestamp)
+                .as_micros()
+                .min(u128::from(u64::MAX)) as u64,
+        );
         let used = metadata.bytesused as usize;
         let bytes = bytes
             .get(..used)
