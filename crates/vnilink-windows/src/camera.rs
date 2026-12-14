@@ -639,11 +639,9 @@ fn run(
         *format.lock().unwrap_or_else(|p| p.into_inner()) = Some(layout);
     }
     startup.check()?;
-    // This worker owns COM and MF for the encoder's entire lifetime. Avoid
-    // acquiring an additional apartment/startup reference for each camera.
-    // SAFETY: this worker owns COM and Media Foundation for the encoder's whole lifetime
-    // (`_foundation` is dropped after it), which `open_camera` requires.
     let open = |hardware, bitrate| {
+        // SAFETY: this worker keeps COM and Media Foundation initialized
+        // until every encoder it opens has been dropped.
         unsafe {
             WindowsEncoder::open_camera(
                 config.width,
@@ -863,7 +861,7 @@ mod tests {
                 };
                 *timestamp = 123 + index * 1_000_000 / 30;
                 let x = (index as usize * 7) % 576;
-                for line in bytes[..pixels].chunks_exact_mut(640) {
+                for line in bytes[..pixels].as_chunks_mut::<640>().0 {
                     line.fill(72);
                     line[x..x + 64].fill(180);
                 }
