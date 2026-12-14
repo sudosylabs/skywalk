@@ -351,7 +351,10 @@ fn worker(
 
 struct Encoder {
     context: Rc<libva::Context>,
-    surfaces: [Option<Surface<()>>; 2],
+    // The encoder reads the input and writes a reconstructed picture.
+    // Only the latter can predict the next picture as the decoder will.
+    input: Option<Surface<()>>,
+    reconstructed: [Surface<()>; 2],
     format: libva::VAImageFormat,
     converter: Option<Converter>,
     syntax: Syntax,
@@ -449,7 +452,8 @@ impl Encoder {
         // until then every picture predicts from the one before.
         let key = force_keyframe || self.previous.is_none();
         let index = self.cursor;
-        let surface = self.surfaces[index]
+        let surface = self
+            .input
             .take()
             .ok_or(Error::EncodeRejected("VA-API rejected the frame"))?;
         let prepared = match input {
@@ -477,8 +481,7 @@ impl Encoder {
         };
         let reference = self
             .previous
-            .and_then(|previous| self.surfaces[previous].as_ref())
-            .map(|stored| stored.id());
+            .map(|previous| self.reconstructed[previous].id());
         let outcome = self.encode_surface(surface, reference, key);
         let (surface, sample) = match outcome {
             Ok(pair) => pair,
@@ -487,7 +490,7 @@ impl Encoder {
                 return Err(err);
             }
         };
-        self.surfaces[index] = Some(surface);
+        self.input = Some(surface);
         self.previous = Some(index);
         self.syntax.encoded(key);
         self.rate.reset = false;
@@ -511,7 +514,7 @@ impl Encoder {
             ))
             .map_err(rejected)?;
         let job = PictureJob {
-            surface_id: surface.id(),
+            surface_id: self.reconstructed[self.cursor].id(),
             reference,
             key,
             coded_buf: coded.id(),
@@ -627,7 +630,7 @@ fn try_open(
             coded_height,
             // The video processor writes them when it converts the capture.
             Some(UsageHint::USAGE_HINT_ENCODER | UsageHint::USAGE_HINT_VPP_WRITE),
-            vec![(), ()],
+            vec![(), (), ()],
         )
         .ok()?;
     let context = display
@@ -647,13 +650,11 @@ fn try_open(
         &surfaces,
         matrix,
     );
-    let mut stored = [None, None];
-    for (slot, surface) in stored.iter_mut().zip(surfaces) {
-        *slot = Some(surface);
-    }
+    let [input, first, second] = surfaces.try_into().ok()?;
     Some(Encoder {
         context,
-        surfaces: stored,
+        input: Some(input),
+        reconstructed: [first, second],
         format,
         converter,
         syntax,
