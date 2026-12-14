@@ -566,6 +566,45 @@ async fn read_video(recv: &mut RecvStream) -> Result<Vec<u8>, Error> {
     .await
 }
 
+/// Keep the same length-prefixed picture on the stream. Each slice gives
+/// newly arrived audio a turn before the rest enters the relay. The outer
+/// cancellation path resets the stream throughout this write, including waits.
+async fn write_picture(
+    send: &mut SendStream,
+    mut chunks: [bytes::Bytes; 2],
+    pacing: Duration,
+) -> Result<Instant, iroh::endpoint::WriteError> {
+    let Some((size, gap)) = picture_slices(chunks[1].len(), pacing) else {
+        send.write_all_chunks(&mut chunks).await?;
+        return Ok(Instant::now());
+    };
+    let [header, mut data] = chunks;
+    let start = Instant::now();
+    send.write_all_chunks(&mut [header, data.split_to(size)])
+        .await?;
+    let mut at = start;
+    while !data.is_empty() {
+        at += gap;
+        if at > Instant::now() {
+            tokio::time::sleep_until(at.into()).await;
+        }
+        send.write_chunk(data.split_to(size.min(data.len())))
+            .await?;
+    }
+    // Include pacing in the next feedback sample. Otherwise the delay we
+    // introduced would make the relay look faster than it is.
+    Ok(start)
+}
+
+/// Smaller pictures showed no consistent delivery gain. Keep each of
+/// eight slices near 2 KiB or larger and bound the write to seven waits.
+fn picture_slices(bytes: usize, pacing: Duration) -> Option<(usize, Duration)> {
+    if pacing.is_zero() || bytes < 16 * 1024 {
+        return None;
+    }
+    Some((bytes.div_ceil(8), pacing / 8))
+}
+
 fn shares_audio(camera: &crate::ServiceInfo, other: &crate::ServiceInfo) -> bool {
     other.connection_id == camera.connection_id
         && other.generation == camera.generation
@@ -781,7 +820,7 @@ pub(super) async fn serve(
             let mut sharing_audio = false;
             let mut recording = None;
             let mut recording_read = None::<Instant>;
-            loop {
+            'stream: loop {
                 // Sample consent and competing audio together so neither
                 // takes the engine state lock on every picture.
                 if recording_read.is_none_or(|read| read.elapsed() >= RECORDING_POLL) {
@@ -839,7 +878,14 @@ pub(super) async fn serve(
                         sharing_audio && selected.is_relay(),
                     );
                 }
-                while lock(&in_flight).camera_ready(Instant::now(), backend.config.fps) {
+                loop {
+                    let pacing = {
+                        let flight = lock(&in_flight);
+                        if !flight.camera_ready(Instant::now(), backend.config.fps) {
+                            break;
+                        }
+                        flight.camera_pacing()
+                    };
                     let Some(frame) = backend.source.frames.pop() else {
                         break;
                     };
@@ -853,19 +899,23 @@ pub(super) async fn serve(
                             queue_us: frame.timing.queued_us,
                             outstanding: lock(&in_flight).len(),
                         });
-                    let mut chunks = crate::video::camera_chunks(frame, number);
+                    let chunks = crate::video::camera_chunks(frame, number);
                     writing_picture = true;
-                    send.write_all_chunks(&mut chunks)
+                    let written = write_picture(&mut send, chunks, pacing)
                         .await
                         .map_err(Error::network_debug)
                         .inspect_err(|_| ending.why(HostedEnd::ViewerClosed))?;
                     writing_picture = false;
-                    lock(&in_flight).sent(number, Instant::now());
+                    lock(&in_flight).sent(number, written);
                     #[cfg(feature = "test-probes")]
                     backend
                         .source
                         .observe(|| crate::camera::CameraEvent::Written { sequence: number });
                     sent += 1;
+                    if !pacing.is_zero() {
+                        // Timed writes can outlast an audio stream or a route.
+                        continue 'stream;
+                    }
                 }
                 tokio::select! {
                     _ = backend.source.frames.notified() => {},
@@ -929,6 +979,21 @@ pub(super) async fn serve(
 mod tests {
     use super::*;
     use crate::ServiceInfo;
+
+    #[test]
+    fn only_large_pictures_on_a_backed_up_relay_need_slices() {
+        let pace = Duration::from_millis(120);
+        assert!(picture_slices(16 * 1024 - 1, pace).is_none());
+        assert!(picture_slices(30 * 1024, Duration::ZERO).is_none());
+        assert_eq!(
+            picture_slices(16 * 1024, Duration::from_millis(200)),
+            Some((2048, Duration::from_millis(25)))
+        );
+        assert_eq!(
+            picture_slices(30 * 1024 + 1, pace),
+            Some((3841, Duration::from_millis(15)))
+        );
+    }
 
     #[test]
     fn only_active_sound_on_the_same_connection_shares_the_camera_link() {

@@ -43,9 +43,28 @@ pub(crate) struct InFlight {
 struct RelayFeedback {
     floor: Duration,
     trip: Duration,
+    previous_backlog: bool,
+}
+
+impl RelayFeedback {
+    fn backlog(&self) -> Option<Duration> {
+        let extra = self.trip.saturating_sub(self.floor);
+        (extra > PICTURE_LAG.max(self.floor.saturating_mul(2))).then_some(extra)
+    }
 }
 
 impl InFlight {
+    /// A shared relay can queue a whole upload before the next audio packet
+    /// exists. Spread a large picture over at most half the excess feedback
+    /// time, as two pictures can be in flight while the relay drains.
+    pub(crate) fn camera_pacing(&self) -> Duration {
+        self.shared_relay
+            .as_ref()
+            .filter(|relay| relay.previous_backlog)
+            .and_then(RelayFeedback::backlog)
+            .map_or(Duration::ZERO, |lag| (lag / 2).min(PICTURE_LAG * 2))
+    }
+
     /// Whether a picture may be written at `now`.
     pub(crate) fn may_send(&self, now: Instant) -> bool {
         if self.sent.len() >= MOST_IN_FLIGHT {
@@ -72,6 +91,7 @@ impl InFlight {
             let relay = self.shared_relay.get_or_insert(RelayFeedback {
                 floor: rtt,
                 trip: Duration::ZERO,
+                previous_backlog: false,
             });
             relay.floor = relay.floor.min(rtt);
         }
@@ -85,8 +105,7 @@ impl InFlight {
             // Stream priority cannot preempt bytes already inside the
             // relay. Keep two pictures moving when feedback falls
             // behind by two round trips or the lag budget, whichever is greater.
-            let extra = relay.trip.saturating_sub(relay.floor);
-            if extra > PICTURE_LAG.max(relay.floor.saturating_mul(2)) && self.sent.len() >= 2 {
+            if self.sent.len() >= 2 && relay.backlog().is_some() {
                 return false;
             }
         }
@@ -120,6 +139,7 @@ impl InFlight {
         if on_current_path {
             let trip = now.saturating_duration_since(at);
             if let Some(relay) = &mut self.shared_relay {
+                relay.previous_backlog = relay.backlog().is_some();
                 relay.trip = trip;
             }
             self.fastest = Some(self.fastest.map_or(trip, |fastest| fastest.min(trip)));
@@ -336,6 +356,36 @@ mod tests {
     }
 
     #[test]
+    fn only_congested_feedback_can_pace_pictures_on_the_current_shared_relay() {
+        let start = Instant::now();
+        let mut flight = InFlight::default();
+        flight.camera_path(ms(40), true, true);
+        assert!(flight.camera_pacing().is_zero());
+        for (number, lag, expected) in [
+            (0, 100, 0),
+            (1, 102, 0),
+            (2, 800, 200),
+            (3, 0, 0),
+            (4, 240, 0),
+            (5, 240, 120),
+        ] {
+            let at = start + ms(1000 * u64::from(number));
+            flight.sent(number, at);
+            flight.acknowledged(number, at + ms(40 + lag));
+            assert_eq!(
+                flight.camera_pacing(),
+                ms(expected),
+                "feedback excess {lag} ms"
+            );
+        }
+        flight.camera_path(ms(40), true, true);
+        assert!(
+            flight.camera_pacing().is_zero(),
+            "a new path starts unpaced"
+        );
+    }
+
+    #[test]
     fn a_relay_limit_ends_with_the_sound_or_the_route() {
         let start = Instant::now();
         for changed in [true, false] {
@@ -345,9 +395,14 @@ mod tests {
             let now = start + ms(300);
             flight.acknowledged(0, now);
             flight.sent(1, now);
+            flight.acknowledged(1, now + ms(300));
+            assert_eq!(flight.camera_pacing(), ms(130));
+            let now = now + ms(300);
             flight.sent(2, now);
+            flight.sent(3, now);
             assert!(!flight.camera_ready(now, 30));
             flight.camera_path(ms(40), changed, false);
+            assert!(flight.camera_pacing().is_zero());
             assert!(flight.camera_ready(now, 30));
             assert_eq!(flight.len(), 2, "the previous pictures still need feedback");
         }
