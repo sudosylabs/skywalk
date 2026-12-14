@@ -106,6 +106,16 @@ impl Syntax {
     /// The driver's output as an access unit: a keyframe without parameter
     /// sets gets this encoder's.
     pub(super) fn sample(&self, bitstream: &[u8]) -> Result<EncodedSample, Error> {
+        // Some drivers pad each access unit to its share of a second's
+        // bitrate. Annex B trailing_zero_8bits follow the last NAL. A
+        // Baseline slice ends with an RBSP stop bit and never has CABAC
+        // zero words. Leave High profile and interior bytes alone.
+        let bitstream = if self.profile == EncodeProfile::Baseline {
+            let end = bitstream.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+            &bitstream[..end]
+        } else {
+            bitstream
+        };
         if bitstream.is_empty() {
             return Err(Error::EncodeRejected("the encoder produced no frame"));
         }
@@ -270,4 +280,25 @@ fn slice(
         0,
         0,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_baseline_discards_trailing_byte_stream_padding() -> Result<(), Error> {
+        let baseline = Syntax::new(false, 64, 64, 30, YuvMatrix::Bt709)?;
+        let high = Syntax::new(true, 64, 64, 30, YuvMatrix::Bt709)?;
+        // Include an emulation-prevention byte and interior zeros.
+        let body = [0, 0, 0, 1, 0x41, 0, 0, 3, 0, 0x80];
+        let mut padded = body.to_vec();
+        padded.resize(16_667, 0);
+        assert_eq!(baseline.sample(&padded)?.bytes(), body);
+        assert_eq!(baseline.sample(&body)?.bytes(), body);
+        assert_eq!(high.sample(&padded)?.bytes(), padded);
+        assert!(baseline.sample(&[0; 8]).is_err());
+        assert!(baseline.sample(&[0, 0, 1, 0, 0]).is_err());
+        Ok(())
+    }
 }
