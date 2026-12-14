@@ -74,6 +74,38 @@ pub fn nv12_to_bgra(
     uv: &[u8],
     signal: VideoSignal,
 ) -> Result<RawFrame, Error> {
+    convert_nv12(width, height, timestamp_us, y, uv, signal)
+}
+
+/// The same checked conversion as [`nv12_to_bgra`] with AVX2 enabled.
+///
+/// # Safety
+/// The caller must ensure AVX2 is available, for example with
+/// `is_x86_feature_detected!("avx2")`, before calling this function.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+pub fn nv12_to_bgra_avx2(
+    width: u16,
+    height: u16,
+    timestamp_us: u64,
+    y: &[u8],
+    uv: &[u8],
+    signal: VideoSignal,
+) -> Result<RawFrame, Error> {
+    convert_nv12(width, height, timestamp_us, y, uv, signal)
+}
+
+// Keep both specializations in this crate. The row loop must inline
+// into the caller with the selected CPU features to vectorize.
+#[cfg_attr(all(windows, target_arch = "x86_64"), inline(always))]
+fn convert_nv12(
+    width: u16,
+    height: u16,
+    timestamp_us: u64,
+    y: &[u8],
+    uv: &[u8],
+    signal: VideoSignal,
+) -> Result<RawFrame, Error> {
     if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         return Err(Error::InvalidFrame("NV12 width and height must be even"));
     }
@@ -129,6 +161,7 @@ pub(crate) fn i420_to_bgra(
 
 /// Tightly packed BGRA from 4:2:0 rows: `luma(row)` is one row of Y,
 /// `chroma(row)` the Cb, Cr pairs of one half-height row.
+#[cfg_attr(all(windows, target_arch = "x86_64"), inline(always))]
 fn yuv420_to_bgra<'a, C>(
     width: usize,
     height: usize,

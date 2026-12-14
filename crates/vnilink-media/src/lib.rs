@@ -74,6 +74,8 @@ pub use desktop::{CapturePlan, CursorPolicy, DesktopKind, MonitorSize};
 pub use error::{Error, PublishError, FRAME_DROPPED};
 pub use frame::{changed_tiles, encoded_size, scale_bgra, Changes, RawFrame};
 pub use host::{serve_desktop_capture, FrameSource, FrameWait, HostSession, OpenEncoder};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use nv12::nv12_to_bgra_avx2;
 pub use nv12::{bgra_to_nv12, nv12_to_bgra, Nv12};
 pub use pump::{
     EncodeParams, EncodedSample, FramePump, FrameSink, HostVideo, PumpOutput, VideoDecoder,

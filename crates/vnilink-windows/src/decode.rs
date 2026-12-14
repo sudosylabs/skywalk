@@ -48,7 +48,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::{VARIANT, VT_UI4};
 
 #[cfg(windows)]
-use crate::encode::{sample_bytes, video_type};
+use crate::encode::{video_type, with_sample_bytes};
 
 struct OpenDecoder {
     #[cfg(windows)]
@@ -308,10 +308,31 @@ fn decode_picture(
 ) -> Result<RawFrame, Error> {
     let sample = feed(transform, &frame.payload, frame.timestamp_us)?;
     // SAFETY: the decoder has finished writing this retained output sample.
-    let bytes = unsafe { sample_bytes(&sample) }
-        .map_err(|_| Error::DecodeRejected("the decoder produced no frame"))?;
-    let (y, uv) = split_nv12(&bytes, width, height)?;
-    nv12_to_bgra(width, height, frame.timestamp_us, y, uv, signal)
+    unsafe {
+        with_sample_bytes(&sample, |bytes| {
+            let (y, uv) = split_nv12(bytes, width, height)?;
+            convert(width, height, frame.timestamp_us, y, uv, signal)
+        })
+    }
+    .map_err(|_| Error::DecodeRejected("the decoder produced no frame"))?
+}
+
+#[cfg(windows)]
+fn convert(
+    width: u16,
+    height: u16,
+    stamp: u64,
+    y: &[u8],
+    uv: &[u8],
+    signal: VideoSignal,
+) -> Result<RawFrame, Error> {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU and OS support AVX2. Plane validation and
+        // conversion are identical to the portable path.
+        return unsafe { vnilink_media::nv12_to_bgra_avx2(width, height, stamp, y, uv, signal) };
+    }
+    nv12_to_bgra(width, height, stamp, y, uv, signal)
 }
 
 #[cfg(windows)]
@@ -443,4 +464,50 @@ fn split_nv12(bytes: &[u8], width: u16, height: u16) -> Result<(&[u8], &[u8]), E
         return Err(Error::DecodeRejected("the decoder produced no frame"));
     }
     Ok((&bytes[..w * h], &bytes[w * coded..w * coded + w * h / 2]))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_decode_matches_the_portable_conversion_across_row_tails() -> Result<(), Error> {
+        // Start on an odd address and keep the two extra coded luma
+        // rows out of both visible planes.
+        for width in [2u16, 30, 32, 34, 128] {
+            let size = usize::from(width) * 6;
+            let bytes: Vec<_> = (0..=size).map(|i| (i * 37 + i / 7) as u8).collect();
+            let (y, uv) = split_nv12(&bytes[1..], width, 2)?;
+            assert_eq!(
+                uv.as_ptr(),
+                bytes[1 + usize::from(width) * 4..].as_ptr(),
+                "skip padding"
+            );
+            for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {
+                for full_range in [false, true] {
+                    let signal = VideoSignal {
+                        full_range,
+                        ..VideoSignal::stream(matrix)
+                    };
+                    let actual = convert(width, 2, 42, y, uv, signal)?;
+                    let expected = nv12_to_bgra(width, 2, 42, y, uv, signal)?;
+                    assert_eq!(
+                        actual.pixels(),
+                        expected.pixels(),
+                        "width {width}, {signal:?}"
+                    );
+                    assert_eq!(
+                        actual.timestamp_us(),
+                        42,
+                        "preserve the presentation timestamp"
+                    );
+                }
+            }
+            assert!(
+                convert(width, 2, 0, y, &uv[1..], UNDECLARED_SIGNAL).is_err(),
+                "reject truncated chroma before reading any pixels"
+            );
+        }
+        Ok(())
+    }
 }

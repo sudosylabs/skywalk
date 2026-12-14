@@ -985,7 +985,8 @@ impl WindowsEncoder {
             }
             Err(err) => return Err(rejected("ProcessOutput", err)),
         };
-        let bytes = sample_bytes(&sample).map_err(|err| rejected("read output", err))?;
+        let bytes = with_sample_bytes(&sample, <[u8]>::to_vec)
+            .map_err(|err| rejected("read output", err))?;
         let header = sequence_header(&self.transform).unwrap_or_default();
         Ok(Some(MfSample { bytes, header }))
     }
@@ -1028,19 +1029,45 @@ unsafe fn set_codec_u32(
 }
 
 #[cfg(windows)]
-pub(crate) unsafe fn sample_bytes(sample: &IMFSample) -> windows::core::Result<Vec<u8>> {
+/// Borrow the completed transform output only for the conversion.
+///
+/// # Safety
+/// The caller must own the sample and keep it free of concurrent writers.
+pub(crate) unsafe fn with_sample_bytes<T>(
+    sample: &IMFSample,
+    read: impl FnOnce(&[u8]) -> T,
+) -> windows::core::Result<T> {
     let buffer = sample.GetBufferByIndex(0)?;
     let mut data = std::ptr::null_mut();
     let mut max_length = 0u32;
     let mut current = 0u32;
     buffer.Lock(&mut data, Some(&mut max_length), Some(&mut current))?;
-    let bytes = if data.is_null() || current == 0 {
-        Vec::new()
-    } else {
-        std::slice::from_raw_parts(data, current as usize).to_vec()
-    };
+    // The sample owns the buffer. Even if conversion unwinds it must
+    // release its lock before Media Foundation can reuse the storage.
+    struct UnlockOnPanic<'a>(&'a windows::Win32::Media::MediaFoundation::IMFMediaBuffer);
+    impl Drop for UnlockOnPanic<'_> {
+        fn drop(&mut self) {
+            ignored_hr!(
+                vnilink::trace::DECODE,
+                "release the sample lock while unwinding",
+                // SAFETY: this guard exists only after a successful Lock.
+                unsafe { self.0.Unlock() }
+            );
+        }
+    }
+    let guard = UnlockOnPanic(&buffer);
+    let bytes: &[u8] =
+        if data.is_null() || current > max_length || current as usize > isize::MAX as usize {
+            &[]
+        } else {
+            // SAFETY: Lock exposes this many initialized bytes until Unlock.
+            // The callback cannot return a borrow of the sample.
+            std::slice::from_raw_parts(data, current as usize)
+        };
+    let result = read(bytes);
+    std::mem::forget(guard);
     buffer.Unlock()?;
-    Ok(bytes)
+    Ok(result)
 }
 
 #[cfg(windows)]
