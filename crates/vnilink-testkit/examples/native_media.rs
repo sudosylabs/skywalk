@@ -8,6 +8,8 @@
 //! Local-only Linux and Windows measurements. Run the release example with the
 //! native-probes feature and one explicit choice: camera <exact name>,
 //! camera-gpu <exact name> for Windows D3D11 output,
+//! camera-limited <exact name> <kbit/s> for a rate-limited local relay
+//! with 10 ms of added delay in each of four legs per round trip,
 //! microphone or system. Requires local approval and OS access. Camera
 //! pictures and audio stay in memory. All output to the speakers is silent.
 
@@ -16,9 +18,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     vnilink_log::install();
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [kind, name] if kind == "camera" => probe::camera(name, false),
+        [kind, name] if kind == "camera" => probe::camera(name, false, None),
+        [kind, name, rate] if kind == "camera-limited" => {
+            let rate = rate.parse::<u32>()?;
+            if !(250..=100_000).contains(&rate) {
+                return Err("choose a link rate from 250 to 100000 kbit/s".into());
+            }
+            probe::camera(name, false, Some(rate))
+        }
         #[cfg(windows)]
-        [kind, name] if kind == "camera-gpu" => probe::camera(name, true),
+        [kind, name] if kind == "camera-gpu" => probe::camera(name, true, None),
         [kind] if kind == "microphone" => probe::audio(vnilink_audio::DeviceDirection::Input),
         [kind] if kind == "system" => probe::audio(vnilink_audio::DeviceDirection::Loopback),
         _ => Err("choose camera with an exact name, microphone or system".into()),
@@ -33,9 +42,13 @@ fn main() {
 
 #[cfg(any(windows, target_os = "linux"))]
 mod probe {
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
-    use vnilink::camera::{CameraApproval, CameraConfig};
+    use vnilink::camera::{
+        CameraApproval, CameraBackend, CameraConfig, CameraDevice, CameraEvent, CameraSource,
+        HostCameraFactory,
+    };
+    use vnilink::{BackendStartup, Error, ServiceKind};
     use vnilink_audio::{
         default_device_id, AudioPlayback, DeviceDirection, Format, NativeCapture, NativeOutput,
     };
@@ -44,6 +57,7 @@ mod probe {
         camera_devices, LinuxCameraFactory as CameraFactory, LinuxDecoder as Decoder,
     };
     use vnilink_media::VideoDecoder;
+    use vnilink_testkit::{relay::LocalRelay, Pair};
     #[cfg(windows)]
     use vnilink_windows::{
         camera_devices, WindowsCameraFactory as CameraFactory, WindowsDecoder as Decoder,
@@ -98,15 +112,53 @@ mod probe {
         }
     }
 
-    pub(super) fn camera(name: &str, gpu: bool) -> Result<()> {
+    struct Observed {
+        factory: CameraFactory,
+        source: OnceLock<Arc<CameraSource>>,
+    }
+
+    impl HostCameraFactory for Observed {
+        fn devices(&self) -> std::result::Result<Vec<CameraDevice>, Error> {
+            self.factory.devices()
+        }
+
+        fn open(
+            &self,
+            config: CameraConfig,
+            startup: BackendStartup,
+        ) -> std::result::Result<CameraBackend, Error> {
+            let backend = self.factory.open(config, startup)?;
+            self.source
+                .set(backend.source.clone())
+                .map_err(|_| Error::Busy)?;
+            Ok(backend)
+        }
+    }
+
+    pub(super) fn camera(name: &str, gpu: bool, kbit: Option<u32>) -> Result<()> {
         let devices = camera_devices()?;
         let mut selected = devices.iter().filter(|d| d.name == name);
         let id = selected.next().ok_or("no matching camera")?.id.clone();
         if selected.next().is_some() {
             return Err("ambiguous camera name".into());
         }
-        let factory = CameraFactory::new(CameraApproval::Only(vec![id.clone()]))?;
-        let (pair, connection) = vnilink_testkit::camera::connect(true, Arc::new(factory))?;
+        let camera = Arc::new(Observed {
+            factory: CameraFactory::new(CameraApproval::Only(vec![id.clone()]))?,
+            source: OnceLock::new(),
+        });
+        let relay = kbit.map(|_| LocalRelay::start());
+        let link = relay.as_ref().zip(kbit).map(|(relay, rate)| {
+            relay.limited(Duration::from_millis(10), Some(u64::from(rate) * 125))
+        });
+        let pair = match &link {
+            Some(link) => Pair::relayed(link.url(), Default::default(), Default::default()),
+            None => Pair::new(Default::default(), Default::default()),
+        };
+        pair.host.core.set_camera_factory(Some(camera.clone()))?;
+        pair.host
+            .core
+            .set_service_sharing(ServiceKind::Camera, true)?;
+        let connection = pair.controller.connect_services(&pair.host)?;
         #[cfg(target_os = "linux")]
         let mut decoder = Decoder::new();
         #[cfg(windows)]
@@ -125,6 +177,9 @@ mod probe {
             },
         )?;
         let config = stream.config();
+        let source = camera.source.get().ok_or("camera did not open")?;
+        let events = source.trace_camera().ok_or("already tracing camera")?;
+        let mut decoded = std::collections::BTreeMap::new();
         println!(
             "size={}x{} fps={} open_ms={}",
             config.width,
@@ -138,6 +193,7 @@ mod probe {
         let mut gaps = Vec::new();
         let mut previous = None;
         let mut bytes = 0usize;
+        let mut filler_bytes = 0usize;
         let mut startup_frames = 0;
         let reading = Instant::now();
         while reading.elapsed() < RUN {
@@ -150,6 +206,13 @@ mod probe {
             }
             let picture = decoder.decode(&frame)?;
             decode.push(at.elapsed().as_micros() as u64);
+            decoded.insert(frame.timestamp_us, Instant::now());
+            // Count only explicit H.264 filler NALs, excluding start codes.
+            for unit in vnilink_media::parse_annex_b(&frame.payload)?.units() {
+                if unit.nal_type == 12 {
+                    filler_bytes += unit.bytes().len();
+                }
+            }
             native += usize::from(picture.native_picture().is_some());
             if let Some(last) = previous_stamp.replace(frame.timestamp_us) {
                 source_gaps.push(frame.timestamp_us.saturating_sub(last));
@@ -169,9 +232,44 @@ mod probe {
             }
             drop(picture);
         }
+        let counts = source.camera_counts();
         stream.close();
+        if counts.missed_events != 0 {
+            return Err("camera trace overflowed".into());
+        }
+        let mut latency = Vec::new();
+        let mut warm = Vec::new();
+        let mut encoded = [0usize; RUN.as_secs() as usize];
+        for (at, event) in events.try_iter().take(2048) {
+            if let CameraEvent::Published {
+                stamp,
+                captured,
+                bytes,
+                ..
+            } = event
+            {
+                if let Some(bucket) =
+                    encoded.get_mut(at.saturating_duration_since(reading).as_secs() as usize)
+                {
+                    *bucket += bytes;
+                }
+                if let (Some(start), Some(end)) = (captured, decoded.get(&stamp)) {
+                    let elapsed = end.duration_since(start).as_micros() as u64;
+                    latency.push(elapsed);
+                    if start.saturating_duration_since(reading) >= Duration::from_secs(2) {
+                        warm.push(elapsed);
+                    }
+                }
+            }
+        }
+        println!("sender={counts:?} encoded_bytes_per_second={encoded:?}");
+        report("capture_to_decode_us", &mut latency);
+        report("after_two_seconds_capture_to_decode_us", &mut warm);
+        if let Some(relay) = &relay {
+            println!("relay_bytes={}", relay.carried());
+        }
         println!(
-            "elapsed_ms={} bytes={bytes} lagged={} native={native}",
+            "elapsed_ms={} bytes={bytes} filler_bytes={filler_bytes} lagged={} native={native}",
             reading.elapsed().as_millis(),
             stream.lagged()
         );
