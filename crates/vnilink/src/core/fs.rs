@@ -844,6 +844,8 @@ mod listing_tests {
             peer_topology: Vec::new(),
             stop,
             link: None,
+            #[cfg(target_os = "linux")]
+            media_pings: Default::default(),
             control_check: Weak::new(),
             remote_availability: None,
             changed: tokio::sync::watch::channel(()).0,

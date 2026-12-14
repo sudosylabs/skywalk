@@ -188,6 +188,8 @@ impl Core {
         }
         let handle = lease.clone();
         let (link, stamp) = self.service_link(lease.info().connection_id, generation)?;
+        #[cfg(target_os = "linux")]
+        let mut cadence = media_read::Cadence::new(&self.shared, lease.info())?;
         let stop = {
             let mut state = self.alive_state()?;
             let record = state.services.get_mut(&id).ok_or(Error::NoSession)?;
@@ -249,12 +251,12 @@ impl Core {
                     );
                     let run = async {
                         loop {
-                            let bytes = tokio::time::timeout(
-                                Duration::from_secs(3),
-                                read_packet(&mut recv),
-                            )
-                            .await
-                            .map_err(|_| Error::Timeout)??;
+                            let read = read_packet(&mut recv);
+                            #[cfg(target_os = "linux")]
+                            let read = cadence.read(&link, read);
+                            let bytes = tokio::time::timeout(Duration::from_secs(3), read)
+                                .await
+                                .map_err(|_| Error::Timeout)??;
                             if bytes == [0] {
                                 return Ok("stopped");
                             }
@@ -273,6 +275,8 @@ impl Core {
                                 return Err(Error::Malformed);
                             }
                             packets.publish(packet)?;
+                            #[cfg(target_os = "linux")]
+                            cadence.received(std::time::Instant::now());
                         }
                     };
                     let ended = lease.run(run).await;

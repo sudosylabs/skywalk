@@ -1,8 +1,12 @@
-# VniLink Iroh build patch
+# VniLink Iroh patches
 
 Pinned crates.io iroh 1.3.0 source, retaining upstream MIT/Apache license files.
-Only Cargo.toml's library crate-type is changed from lib+cdylib to lib.
+Cargo.toml's library crate-type is changed from lib+cdylib to lib.
 VniLink consumes Iroh as a Rust library, never its standalone foreign library.
 The unused cdylib exceeds Windows GNU PE export ordinals in debug builds
 (`export ordinal too large: 104809`). Removing that artifact also avoids an
-unnecessary shared-library link. No Iroh transport/runtime source is changed.
+unnecessary shared-library link.
+
+The borrowed Path in `src/socket/remote_map/remote_state/path_watcher.rs`
+exposes the existing noq path's QUIC PING operation. The caller selects
+the path and owns the timing. A closed path returns false.
