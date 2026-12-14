@@ -175,12 +175,20 @@ impl HostCameraFactory for WindowsCameraFactory {
             .collect())
     }
     fn open(&self, config: CameraConfig, startup: BackendStartup) -> Result<CameraBackend, Error> {
+        self.open_for_stream(config, startup, vnilink::camera::CameraStart::Standard)
+    }
+    fn open_for_stream(
+        &self,
+        config: CameraConfig,
+        startup: BackendStartup,
+        start: vnilink::camera::CameraStart,
+    ) -> Result<CameraBackend, Error> {
         startup.check()?;
         config.validate()?;
         if !self.approved.allows(&config.device_id) {
             return Err(Error::Unauthorized);
         }
-        let source = CameraSource::new();
+        let source = CameraSource::with_start(start);
         let mut backend = CameraBackend::new(config.clone(), source.clone())?;
         let (ready, result) = mpsc::sync_channel(1);
         let worker_startup = startup.clone();
@@ -653,7 +661,7 @@ fn run(
         }
         .map_err(|_| Error::Unsupported("Windows camera encoder"))
     };
-    let mut rate = CameraRate::new(config.fps as u8);
+    let mut rate = CameraRate::for_source(config.fps as u8, &source);
     let mut encoder = open(
         std::env::var_os("VNILINK_CAMERA_HARDWARE").as_deref() == Some(std::ffi::OsStr::new("1")),
         rate.bitrate_bps(),

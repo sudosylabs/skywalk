@@ -99,6 +99,22 @@ pub enum CameraEnd {
     /// The connection to the host ended.
     Lost,
 }
+/// Local conditions when the host opens the device. This is not a
+/// viewer-supplied setting or a permanent limit on the stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraStart {
+    #[default]
+    Standard,
+    SharedRelay,
+}
+
+/// One unpaced opening picture sent alone, through its acknowledgement.
+#[derive(Clone, Copy, Debug)]
+pub struct OpeningDelivery {
+    pub bytes: usize,
+    pub elapsed: std::time::Duration,
+}
+
 /// Host opt-in is separate from each peer's Camera grant. Return only devices
 /// approved locally. Open must honour OS consent and return the actual format.
 /// Encode Annex-B H.264 Constrained Baseline, with SPS/PPS on every keyframe,
@@ -114,6 +130,16 @@ pub trait HostCameraFactory: Send + Sync {
         requested: CameraConfig,
         startup: crate::BackendStartup,
     ) -> Result<CameraBackend, Error>;
+    /// Encoders that can choose an opening rate receive the host's route
+    /// here. Existing providers keep their normal startup and consent checks.
+    fn open_for_stream(
+        &self,
+        requested: CameraConfig,
+        startup: crate::BackendStartup,
+        _start: CameraStart,
+    ) -> Result<CameraBackend, Error> {
+        self.open(requested, startup)
+    }
     /// During host shutdown, allow cancelled producers to finish restoring
     /// device state. Implementations must respect the shared time limit.
     fn wait_for_idle(&self, _limit: std::time::Duration) -> Result<(), Error> {
@@ -132,6 +158,8 @@ pub struct CameraBacklog {
 /// Native producer polls cancellation and keyframe requests. One source per
 /// capture; do not reuse a source across Opens or publish Desktop frames here.
 pub struct CameraSource {
+    start: CameraStart,
+    opening: std::sync::OnceLock<OpeningDelivery>,
     #[cfg(feature = "test-probes")]
     trace: std::sync::OnceLock<CameraTrace>,
     claimed: AtomicBool,
@@ -143,7 +171,12 @@ pub struct CameraSource {
 }
 impl CameraSource {
     pub fn new() -> Arc<Self> {
+        Self::with_start(CameraStart::Standard)
+    }
+    pub fn with_start(start: CameraStart) -> Arc<Self> {
         Arc::new(Self {
+            start,
+            opening: std::sync::OnceLock::new(),
             #[cfg(feature = "test-probes")]
             trace: Default::default(),
             claimed: AtomicBool::new(false),
@@ -153,6 +186,15 @@ impl CameraSource {
             keyframe: AtomicBool::new(true),
             needs_keyframe: AtomicBool::new(true),
         })
+    }
+    pub fn start(&self) -> CameraStart {
+        self.start
+    }
+    pub fn opening_delivery(&self) -> Option<OpeningDelivery> {
+        self.opening.get().copied()
+    }
+    pub(crate) fn delivered_opening(&self, delivery: OpeningDelivery) {
+        self.opening.get_or_init(|| delivery);
     }
     pub fn publish(&self, frame: EncodedFrame) -> Result<(), Error> {
         if self.is_cancelled() {

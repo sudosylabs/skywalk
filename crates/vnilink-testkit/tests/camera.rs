@@ -46,6 +46,11 @@ fn pictures_start_at_a_keyframe_and_arrive_whole() -> TestResult {
         "the camera opens at the size asked"
     );
     let source = host.cameras.latest();
+    assert_eq!(
+        source.start(),
+        vnilink::camera::CameraStart::Standard,
+        "preserve the direct camera startup"
+    );
     let events = source.trace_camera().expect("first trace");
     let feedback = camera.trace_feedback().expect("first viewer trace");
     assert!(camera.trace_feedback().is_none(), "one observer per viewer");

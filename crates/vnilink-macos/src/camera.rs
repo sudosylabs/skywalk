@@ -99,12 +99,20 @@ impl HostCameraFactory for MacCameraFactory {
         config: CameraConfig,
         startup: vnilink::BackendStartup,
     ) -> Result<CameraBackend, Error> {
+        self.open_for_stream(config, startup, vnilink::camera::CameraStart::Standard)
+    }
+    fn open_for_stream(
+        &self,
+        config: CameraConfig,
+        startup: vnilink::BackendStartup,
+        start: vnilink::camera::CameraStart,
+    ) -> Result<CameraBackend, Error> {
         startup.check()?;
         config.validate()?;
         if !self.approved.allows(&config.device_id) {
             return Err(Error::Unauthorized);
         }
-        let source = CameraSource::new();
+        let source = CameraSource::with_start(start);
         let mut backend = CameraBackend::new(config.clone(), source.clone())?;
         let (ready, result) = mpsc::sync_channel(1);
         let worker_startup = startup.clone();
@@ -361,7 +369,7 @@ fn capture(
     config.width = width;
     config.height = height;
     config.fps = fps;
-    let mut rate = CameraRate::new(config.fps as u8);
+    let mut rate = CameraRate::for_source(config.fps as u8, &source);
     let mut encoder = MacEncoder::open_camera(
         config.width,
         config.height,

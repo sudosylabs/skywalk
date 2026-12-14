@@ -462,6 +462,14 @@ impl HostCameraFactory for LinuxCameraFactory {
         requested: CameraConfig,
         startup: vnilink::BackendStartup,
     ) -> Result<CameraBackend, Error> {
+        self.open_for_stream(requested, startup, vnilink::camera::CameraStart::Standard)
+    }
+    fn open_for_stream(
+        &self,
+        requested: CameraConfig,
+        startup: vnilink::BackendStartup,
+        start: vnilink::camera::CameraStart,
+    ) -> Result<CameraBackend, Error> {
         startup.check()?;
         requested.validate()?;
         if !self.approved.allows(&requested.device_id) {
@@ -495,7 +503,7 @@ impl HostCameraFactory for LinuxCameraFactory {
             .file_name()
             .and_then(|name| name.to_str())
             .map(str::to_owned);
-        let source = CameraSource::new();
+        let source = CameraSource::with_start(start);
         let mut backend = CameraBackend::new(requested.clone(), source.clone())?;
         let inner: Result<CameraConfig, Error> = {
             #[cfg(target_os = "linux")]
@@ -631,7 +639,7 @@ fn capture(
         fps,
     };
     config.validate()?;
-    let mut rate = CameraRate::new(config.fps as u8);
+    let mut rate = CameraRate::for_source(config.fps as u8, &source);
     // next() holds one buffer until the following poll succeeds. Leave
     // two queued so the driver can start the next picture while it signals
     // completion of the current one. With only two buffers in total some

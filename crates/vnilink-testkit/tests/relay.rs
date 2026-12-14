@@ -78,3 +78,80 @@ fn files_cross_the_relay_exactly() -> TestResult {
     assert!(relay.carried() > 0, "the files crossed the relay");
     Ok(())
 }
+
+#[test]
+fn the_host_selects_a_conservative_camera_start_only_when_audio_shares_the_relay() -> TestResult {
+    let trace = traced();
+    use std::sync::Arc;
+    use vnilink::audio::AudioKind;
+    use vnilink::camera::CameraStart;
+    use vnilink::ServiceKind;
+    use vnilink_testkit::{audio, camera, desktop::keyframe, wait_for, DEFAULT_WAIT};
+
+    let relay = LocalRelay::start();
+    let pair = Pair::relayed(relay.url(), Default::default(), Default::default());
+    let cameras = Arc::new(camera::StandInCameras::default());
+    pair.host.core.set_camera_factory(Some(cameras.clone()))?;
+    pair.host
+        .core
+        .set_audio_factory(Some(Arc::new(audio::StandInAudio::default())))?;
+    for kind in [ServiceKind::Camera, ServiceKind::SystemAudio] {
+        pair.host.core.set_service_sharing(kind, true)?;
+    }
+    let connection = pair.controller.connect_services(&pair.host)?;
+    let first = pair.controller.open_camera(&connection, camera::config())?;
+    let initial = cameras.latest();
+    assert_eq!(
+        initial.start(),
+        CameraStart::Standard,
+        "a camera alone uses its normal rate"
+    );
+    first.close();
+    wait_for("the first camera to close", DEFAULT_WAIT, || {
+        (initial.is_cancelled() && pair.host.core.hosted_services().ok()?.is_empty()).then_some(())
+    });
+    let owner = pair.attach(&connection, ServiceKind::SystemAudio);
+    let sound = pair.controller.core.open_audio_service(
+        owner.id,
+        owner.generation,
+        audio::config(AudioKind::System),
+    )?;
+    let second = pair.controller.open_camera(&connection, camera::config())?;
+    let source = cameras.latest();
+    assert_eq!(
+        source.start(),
+        CameraStart::SharedRelay,
+        "audio is already active on this relay"
+    );
+    let picture = keyframe(42, vec![7; 32 * 1024]);
+    source.publish(picture.clone())?;
+    assert_eq!(
+        second.recv_timeout(DEFAULT_WAIT),
+        Some(picture),
+        "deliver the opening keyframe intact"
+    );
+    let opening = wait_for("the host to receive opening feedback", DEFAULT_WAIT, || {
+        source.opening_delivery()
+    });
+    assert_eq!(
+        opening.bytes,
+        32 * 1024,
+        "measure only the acknowledged payload"
+    );
+    assert!(
+        initial.opening_delivery().is_none(),
+        "feedback belongs to this stream only"
+    );
+    vnilink_testkit::assert_story(
+        expect![[r#"
+        controller:
+          relay: endpoint bound listen=RelayOnly relay=true
+        host:
+          relay: endpoint bound listen=RelayOnly relay=true
+    "#]],
+        || trace.story(&["relay"]),
+    );
+    second.close();
+    sound.close();
+    Ok(())
+}

@@ -70,8 +70,16 @@ impl HostCameraFactory for StandInCameras {
         requested: CameraConfig,
         startup: BackendStartup,
     ) -> Result<CameraBackend, Error> {
+        self.open_for_stream(requested, startup, vnilink::camera::CameraStart::Standard)
+    }
+    fn open_for_stream(
+        &self,
+        requested: CameraConfig,
+        startup: BackendStartup,
+        start: vnilink::camera::CameraStart,
+    ) -> Result<CameraBackend, Error> {
         startup.check()?;
-        let source = CameraSource::new();
+        let source = CameraSource::with_start(start);
         lock(&self.sources).push(Arc::clone(&source));
         CameraBackend::new(requested, source)
     }

@@ -44,7 +44,7 @@ struct RelayFeedback {
     floor: Duration,
     trip: Duration,
     previous_backlog: bool,
-    opening_large_picture: bool,
+    opening_bytes: Option<usize>,
 }
 
 impl RelayFeedback {
@@ -96,7 +96,7 @@ impl InFlight {
                 floor: rtt,
                 trip: Duration::ZERO,
                 previous_backlog: false,
-                opening_large_picture: false,
+                opening_bytes: None,
             });
             relay.floor = relay.floor.min(rtt);
         }
@@ -109,7 +109,7 @@ impl InFlight {
         if let Some(relay) = &self.shared_relay {
             // Until the first acknowledgement the opening keyframe may
             // still occupy the whole uplink. Do not queue deltas behind it.
-            if relay.opening_large_picture {
+            if relay.opening_bytes.is_some() {
                 return false;
             }
             // Stream priority cannot preempt bytes already inside the
@@ -133,7 +133,7 @@ impl InFlight {
     pub(crate) fn camera_sent(&mut self, number: u32, now: Instant, bytes: usize) {
         if self.fastest.is_none() && self.sent.is_empty() && bytes >= Self::LARGE_CAMERA_PICTURE {
             if let Some(relay) = &mut self.shared_relay {
-                relay.opening_large_picture = true;
+                relay.opening_bytes = Some(bytes);
             }
         }
         self.sent(number, now);
@@ -147,24 +147,34 @@ impl InFlight {
     /// The viewer received every picture up to `number`, which it said at
     /// `now`. Numbers wrap; one not sent, or already acknowledged, changes
     /// nothing.
-    pub(crate) fn acknowledged(&mut self, number: u32, now: Instant) {
-        let Some(index) = self.sent.iter().position(|(sent, _)| *sent == number) else {
-            return;
-        };
+    pub(crate) fn acknowledged(
+        &mut self,
+        number: u32,
+        now: Instant,
+    ) -> Option<crate::camera::OpeningDelivery> {
+        let index = self.sent.iter().position(|(sent, _)| *sent == number)?;
         // Queue order also handles acknowledgements across sequence wrap.
         let (_, at) = self.sent[index];
         self.sent.drain(..=index);
         let on_current_path = index >= self.previous_path_count;
         self.previous_path_count = self.previous_path_count.saturating_sub(index + 1);
+        let mut opening = None;
         if on_current_path {
             let trip = now.saturating_duration_since(at);
             if let Some(relay) = &mut self.shared_relay {
-                relay.opening_large_picture = false;
+                opening = relay
+                    .opening_bytes
+                    .take()
+                    .map(|bytes| crate::camera::OpeningDelivery {
+                        bytes,
+                        elapsed: trip,
+                    });
                 relay.previous_backlog = relay.backlog().is_some();
                 relay.trip = trip;
             }
             self.fastest = Some(self.fastest.map_or(trip, |fastest| fastest.min(trip)));
         }
+        opening
     }
 
     /// How many pictures are unacknowledged.

@@ -658,6 +658,15 @@ fn shares_audio(camera: &crate::ServiceInfo, other: &crate::ServiceInfo) -> bool
         )
 }
 
+fn sharing_audio(state: &State, id: u64) -> bool {
+    state.hosted_services.get(&id).is_some_and(|camera| {
+        state
+            .hosted_services
+            .values()
+            .any(|other| shares_audio(&camera.info, &other.info))
+    })
+}
+
 pub(super) async fn serve(
     shared: Arc<Shared>,
     id: u64,
@@ -714,6 +723,13 @@ pub(super) async fn serve(
                 TIMEOUT,
             );
             let _startup_guard = startup.guard();
+            let start = if link.paths().iter().any(|p| p.is_selected() && p.is_relay())
+                && sharing_audio(&lock(&shared.state), id)
+            {
+                CameraStart::SharedRelay
+            } else {
+                CameraStart::Standard
+            };
             let open_shared = Arc::clone(&shared);
             let open = tokio::task::spawn_blocking(move || {
                 let outcome = (|| {
@@ -724,7 +740,7 @@ pub(super) async fn serve(
                         return Err(Error::Unsupported("camera device"));
                     }
                     startup.check()?;
-                    let backend = factory.open(config, startup.clone())?;
+                    let backend = factory.open_for_stream(config, startup.clone(), start)?;
                     startup.check()?;
                     Ok::<_, Error>(backend)
                 })();
@@ -842,7 +858,11 @@ pub(super) async fn serve(
                     [RECEIVED, number @ ..] => {
                         let number =
                             u32::from_be_bytes(number.try_into().map_err(|_| Error::Malformed)?);
-                        lock(&in_flight).acknowledged(number, Instant::now());
+                        if let Some(delivery) =
+                            lock(&in_flight).acknowledged(number, Instant::now())
+                        {
+                            backend.source.delivered_opening(delivery);
+                        }
                         #[cfg(feature = "test-probes")]
                         backend
                             .source
@@ -870,12 +890,7 @@ pub(super) async fn serve(
                     recording_read = Some(Instant::now());
                     let allowed = {
                         let state = lock(&shared.state);
-                        sharing_audio = state.hosted_services.get(&id).is_some_and(|camera| {
-                            state
-                                .hosted_services
-                                .values()
-                                .any(|other| shares_audio(&camera.info, &other.info))
-                        });
+                        sharing_audio = self::sharing_audio(&state, id);
                         state.trust.sharing.recording
                     };
                     if recording != Some(allowed) {

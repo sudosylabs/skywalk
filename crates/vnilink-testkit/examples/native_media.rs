@@ -131,7 +131,15 @@ mod probe {
             config: CameraConfig,
             startup: BackendStartup,
         ) -> std::result::Result<CameraBackend, Error> {
-            let backend = self.factory.open(config, startup)?;
+            self.open_for_stream(config, startup, vnilink::camera::CameraStart::Standard)
+        }
+        fn open_for_stream(
+            &self,
+            config: CameraConfig,
+            startup: BackendStartup,
+            start: vnilink::camera::CameraStart,
+        ) -> std::result::Result<CameraBackend, Error> {
+            let backend = self.factory.open_for_stream(config, startup, start)?;
             self.source
                 .set(backend.source.clone())
                 .map_err(|_| Error::Busy)?;

@@ -87,16 +87,25 @@ impl HostCameraFactory for Selected {
         requested: CameraConfig,
         startup: BackendStartup,
     ) -> Result<CameraBackend, Error> {
+        self.open_for_stream(requested, startup, vnilink::camera::CameraStart::Standard)
+    }
+    fn open_for_stream(
+        &self,
+        requested: CameraConfig,
+        startup: BackendStartup,
+        start: vnilink::camera::CameraStart,
+    ) -> Result<CameraBackend, Error> {
         if requested != request() {
             return Err(Error::Unsupported("camera probe configuration"));
         }
         let (id, factory) = lock(&self.device).take().ok_or(Error::Busy)?;
-        let mut backend = factory.open(
+        let mut backend = factory.open_for_stream(
             CameraConfig {
                 device_id: id,
                 ..requested.clone()
             },
             startup,
+            start,
         )?;
         backend.config.device_id = requested.device_id;
         let source = backend.source.clone();

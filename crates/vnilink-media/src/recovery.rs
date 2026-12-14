@@ -66,6 +66,15 @@ impl RecoveryQp {
         }
     }
 
+    /// With a small opening budget even the normal camera floor can
+    /// leave hundreds of milliseconds of keyframe ahead of the audio.
+    pub fn constrained_camera() -> Self {
+        Self {
+            floor: MAX_QP,
+            learned: false,
+        }
+    }
+
     /// The lowest QP the next recovery keyframe may use.
     pub fn floor(&self) -> u8 {
         self.floor

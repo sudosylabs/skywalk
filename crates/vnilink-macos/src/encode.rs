@@ -116,7 +116,11 @@ impl MacEncoder {
     #[cfg(target_os = "macos")]
     pub fn open_camera(width: u16, height: u16, fps: u8, bitrate: u32) -> Result<Self, Error> {
         let mut encoder = Self::open(width, height, fps, bitrate, false, YuvMatrix::Bt709)?;
-        encoder.recovery_qp = RecoveryQp::camera();
+        encoder.recovery_qp = if bitrate < vnilink_media::CameraRate::MAX_BPS {
+            RecoveryQp::constrained_camera()
+        } else {
+            RecoveryQp::camera()
+        };
         Ok(encoder)
     }
 

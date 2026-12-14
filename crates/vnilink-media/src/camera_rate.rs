@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use vnilink::camera::{CameraBacklog, CameraSource};
+use vnilink::camera::{CameraBacklog, CameraSource, CameraStart, OpeningDelivery};
 
 use crate::{EncodeParams, EncodedSample, Error, RawFrame, VideoEncoder};
 
@@ -21,9 +21,25 @@ const MAX_DEFERRAL: Duration = Duration::from_millis(100);
 const RECOVER_AFTER: Duration = Duration::from_secs(2);
 const MAX_SILENCE: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Startup {
+    Measuring,
+    Probing,
+    Cautious,
+    Done,
+}
+
+/// One picture is a conservative signal, including its whole round trip.
+/// Require room for two 50% increases and audio before probing quickly.
+fn room_to_probe(delivery: OpeningDelivery) -> bool {
+    let bits = delivery.bytes as u128 * 8;
+    bits * 1_000_000_000 >= delivery.elapsed.as_nanos() * u128::from(3 * MIN_BPS)
+}
+
 /// Adjust the encoder's target rate to sustained sender pressure without
 /// changing the negotiated frame rate or replacing the encoder.
 pub struct CameraRate {
+    startup: Startup,
     bitrate: u32,
     fps: u8,
     start: Option<Instant>,
@@ -43,6 +59,7 @@ impl CameraRate {
 
     pub fn new(fps: u8) -> Self {
         Self {
+            startup: Startup::Done,
             bitrate: Self::MAX_BPS,
             fps,
             start: None,
@@ -56,6 +73,17 @@ impl CameraRate {
             deferred_since: None,
             losses_at_floor: 0,
         }
+    }
+
+    /// Begin a shared relay at the floor so the first encoder burst
+    /// leaves room for sound before the sender has feedback.
+    pub fn for_source(fps: u8, source: &CameraSource) -> Self {
+        let mut rate = Self::new(fps);
+        if source.start() == CameraStart::SharedRelay {
+            rate.bitrate = MIN_BPS;
+            rate.startup = Startup::Measuring;
+        }
+        rate
     }
 
     pub fn bitrate_bps(&self) -> u32 {
@@ -131,6 +159,15 @@ impl CameraRate {
         if self.fixed || source.is_cancelled() {
             return;
         }
+        if self.startup == Startup::Measuring {
+            if let Some(delivery) = source.opening_delivery() {
+                self.startup = if room_to_probe(delivery) {
+                    Startup::Probing
+                } else {
+                    Startup::Cautious
+                };
+            }
+        }
         let Some(next) = self.sample(now, source.backlog()) else {
             return;
         };
@@ -163,6 +200,19 @@ impl CameraRate {
         self.dropped = queue.dropped;
         let samples = std::mem::take(&mut self.samples);
         let behind = std::mem::take(&mut self.behind);
+        let clear = !lost && behind * 4 < samples;
+        // Small pictures are pipelined. Without an isolated measurement,
+        // require a clear first window before increasing quickly.
+        if self.startup == Startup::Measuring {
+            self.startup = if clear {
+                Startup::Probing
+            } else {
+                Startup::Done
+            };
+        }
+        if !clear && (self.bitrate > MIN_BPS || self.losses_at_floor > 0) {
+            self.startup = Startup::Done;
+        }
         // A single reset can coincide with reaching the floor. Require
         // losses across two full windows at that rate before deferring.
         // While deferral prevents losses, an empty queue immediately
@@ -175,18 +225,36 @@ impl CameraRate {
             self.clear_since = None;
             (self.bitrate * 7 / 10).max(MIN_BPS)
         } else {
-            if behind * 4 >= samples {
+            if !clear {
                 self.clear_since = None;
                 return None;
             }
-            let clear = *self.clear_since.get_or_insert(start);
-            if now.saturating_duration_since(clear) < RECOVER_AFTER {
-                return None;
-            }
-            self.clear_since = Some(now);
-            (self.bitrate + self.bitrate / 8).min(Self::MAX_BPS)
+            self.increase(start, now)?
         };
         (next != self.bitrate).then_some(next)
+    }
+
+    fn increase(&mut self, start: Instant, now: Instant) -> Option<u32> {
+        // A slow opening can include device or relay startup. Give the
+        // queue two clear seconds before trying smaller steps in that case.
+        let clear = *self.clear_since.get_or_insert(start);
+        if self.startup != Startup::Probing && now.saturating_duration_since(clear) < RECOVER_AFTER
+        {
+            return None;
+        }
+        let step = match self.startup {
+            Startup::Probing => self.bitrate / 2,
+            Startup::Cautious => self.bitrate / 4,
+            Startup::Done | Startup::Measuring => {
+                self.clear_since = Some(now);
+                self.bitrate / 8
+            }
+        };
+        let next = (self.bitrate + step).min(Self::MAX_BPS);
+        if next == Self::MAX_BPS {
+            self.startup = Startup::Done;
+        }
+        Some(next)
     }
 }
 
@@ -221,6 +289,115 @@ mod tests {
         source.publish(vnilink::EncodedFrame::h264(false, 33_333, vec![2])?)?;
         assert_eq!(source.backlog().queued, 2);
         Ok(source)
+    }
+
+    #[test]
+    fn only_a_shared_relay_starts_low_and_a_clear_queue_restores_quality() {
+        let start = Instant::now();
+        let direct = CameraSource::new();
+        assert_eq!(
+            CameraRate::for_source(30, &direct).bitrate_bps(),
+            CameraRate::MAX_BPS,
+            "retain full rate without competing audio"
+        );
+        let relay = CameraSource::with_start(CameraStart::SharedRelay);
+        let mut rate = CameraRate::for_source(30, &relay);
+        let mut encoder = RecordingEncoder::default();
+        assert_eq!(
+            rate.bitrate_bps(),
+            MIN_BPS,
+            "reserve the opening upload for audio"
+        );
+        for ms in (0..=3000).step_by(100) {
+            rate.update(&mut encoder, &relay, start + Duration::from_millis(ms));
+        }
+        assert_eq!(
+            rate.bitrate_bps(),
+            CameraRate::MAX_BPS,
+            "a healthy relay reaches full quality"
+        );
+        assert!(
+            encoder
+                .requests
+                .iter()
+                .all(|&(rate, fps)| rate <= CameraRate::MAX_BPS && fps == 30),
+            "preserve the frame rate and cap"
+        );
+    }
+
+    #[test]
+    fn a_slow_opening_or_fresh_pressure_ends_fast_increases() {
+        let mut rate =
+            CameraRate::for_source(30, &CameraSource::with_start(CameraStart::SharedRelay));
+        let at = Instant::now();
+        for tick in 0..=5 {
+            let change = rate.sample(
+                at + Duration::from_millis(tick * 100),
+                CameraBacklog {
+                    queued: 2,
+                    dropped: 0,
+                },
+            );
+            assert_eq!(change, None, "a backed up relay cannot raise its target");
+        }
+        for tick in 6..25 {
+            let change = rate.sample(
+                at + Duration::from_millis(tick * 100),
+                CameraBacklog::default(),
+            );
+            assert_eq!(change, None, "recovery waits two clear seconds");
+        }
+        assert_eq!(
+            rate.sample(at + Duration::from_millis(2500), CameraBacklog::default()),
+            Some(562_500),
+            "normal increases resume cautiously"
+        );
+        let sample = |ms| OpeningDelivery {
+            bytes: 18750,
+            elapsed: Duration::from_millis(ms),
+        };
+        assert!(room_to_probe(sample(100)), "1.5 Mbit/s permits probing");
+        assert!(
+            !room_to_probe(sample(101)),
+            "slower feedback requires normal recovery"
+        );
+    }
+    #[test]
+    fn a_slow_measured_opening_waits_for_a_drain_then_probes_until_pressure_returns() {
+        let relay = CameraSource::with_start(CameraStart::SharedRelay);
+        let mut rate = CameraRate::for_source(30, &relay);
+        rate.startup = Startup::Cautious;
+        let mut encoder = RecordingEncoder::default();
+        let start = Instant::now();
+        for ms in (0..=1900).step_by(100) {
+            rate.update(&mut encoder, &relay, start + Duration::from_millis(ms));
+        }
+        assert!(encoder.requests.is_empty(), "wait two clear seconds");
+        for ms in (2000..=2500).step_by(100) {
+            rate.update(&mut encoder, &relay, start + Duration::from_millis(ms));
+        }
+        assert_eq!(
+            encoder.requests,
+            [(625_000, 30), (781_250, 30)],
+            "use smaller increases"
+        );
+        for ms in (2600..=3000).step_by(100) {
+            rate.sample(
+                start + Duration::from_millis(ms),
+                CameraBacklog {
+                    queued: 2,
+                    dropped: 0,
+                },
+            );
+        }
+        for ms in (3100..=4900).step_by(100) {
+            rate.update(&mut encoder, &relay, start + Duration::from_millis(ms));
+        }
+        assert_eq!(
+            encoder.requests.len(),
+            2,
+            "pressure ends startup and restores the normal wait"
+        );
     }
 
     #[test]
