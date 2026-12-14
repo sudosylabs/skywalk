@@ -10,3 +10,8 @@ unnecessary shared-library link.
 The borrowed Path in `src/socket/remote_map/remote_state/path_watcher.rs`
 exposes the existing noq path's QUIC PING operation. The caller selects
 the path and owns the timing. A closed path returns false.
+
+In `src/socket/remote_map/remote_state.rs`, a new QUIC Initial can race
+the selected relay against up to eight private or link-local IP addresses
+from the application's most recent dial for that peer. The endpoint skips
+its own sockets. An established connection keeps its path selection.
