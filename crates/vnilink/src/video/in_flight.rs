@@ -31,6 +31,9 @@ pub(crate) struct InFlight {
     /// Current smoothed transport RTT for camera streams. The age gate
     /// stays independent, so a growing queue cannot extend its deadline.
     camera_rtt: Option<Duration>,
+    /// Prefix written before the most recent migration. Feedback still
+    /// releases these pictures, but cannot measure the current route.
+    previous_path_count: usize,
 }
 
 impl InFlight {
@@ -51,6 +54,7 @@ impl InFlight {
     pub(crate) fn camera_path(&mut self, rtt: Duration, changed: bool) {
         if changed {
             self.fastest = None;
+            self.previous_path_count = self.sent.len();
         }
         self.camera_rtt = (!rtt.is_zero()).then_some(rtt);
     }
@@ -77,19 +81,15 @@ impl InFlight {
     /// `now`. Numbers wrap; one not sent, or already acknowledged, changes
     /// nothing.
     pub(crate) fn acknowledged(&mut self, number: u32, now: Instant) {
-        if !self.sent.iter().any(|(sent, _)| *sent == number) {
+        let Some(index) = self.sent.iter().position(|(sent, _)| *sent == number) else {
             return;
-        }
-        let mut newest = None;
-        while let Some(&(sent, at)) = self.sent.front() {
-            // At or before `number`, in wrapping order.
-            if (number.wrapping_sub(sent) as i32) < 0 {
-                break;
-            }
-            newest = Some(at);
-            self.sent.pop_front();
-        }
-        if let Some(at) = newest {
+        };
+        // Queue order also handles acknowledgements across sequence wrap.
+        let (_, at) = self.sent[index];
+        self.sent.drain(..=index);
+        let on_current_path = index >= self.previous_path_count;
+        self.previous_path_count = self.previous_path_count.saturating_sub(index + 1);
+        if on_current_path {
             let trip = now.saturating_duration_since(at);
             self.fastest = Some(self.fastest.map_or(trip, |fastest| fastest.min(trip)));
         }
@@ -232,6 +232,39 @@ mod tests {
             "shrink on the new route"
         );
         assert_eq!(flight.len(), 3, "migration preserves outstanding pictures");
+    }
+
+    #[test]
+    fn old_camera_feedback_releases_pictures_without_teaching_the_new_path() {
+        let start = Instant::now();
+        let mut flight = InFlight::default();
+        flight.camera_path(ms(120), true);
+        flight.sent(u32::MAX, start);
+        flight.sent(0, start + ms(33));
+        let switched = start + ms(450);
+        flight.camera_path(ms(5), true);
+        flight.acknowledged(0, switched);
+        assert!(flight.camera_ready(switched, 30), "free the old pictures");
+        flight.sent(1, switched);
+        assert!(
+            !flight.camera_ready(switched + PICTURE_LAG + ms(1), 30),
+            "an old acknowledgement cannot extend the new route's deadline"
+        );
+        flight.acknowledged(1, switched + ms(110));
+        assert_eq!(flight.fastest, Some(ms(110)), "learn the first new trip");
+    }
+
+    #[test]
+    fn a_cumulative_camera_ack_can_span_routes() {
+        let start = Instant::now();
+        let mut flight = InFlight::default();
+        flight.sent(5, start);
+        flight.camera_path(ms(12), true);
+        flight.sent(6, start + ms(20));
+        flight.acknowledged(7, start + ms(22));
+        flight.acknowledged(6, start + ms(34));
+        assert_eq!(flight.len(), 0, "both pictures arrived");
+        assert_eq!(flight.fastest, Some(ms(14)), "time the newest picture");
     }
 
     #[test]
