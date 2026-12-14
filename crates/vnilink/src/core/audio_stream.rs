@@ -44,6 +44,12 @@ impl RemoteAudioService {
         self.inbox.pop_timed()
     }
 
+    /// Packets evicted locally because the receiving thread fell behind.
+    #[cfg(feature = "test-probes")]
+    pub fn lagged(&self) -> u64 {
+        self.inbox.dropped()
+    }
+
     /// Blocks until a packet has arrived, the service closes, or `limit`
     /// passes, so a playback thread sleeps between packets instead of
     /// polling for them.

@@ -280,6 +280,11 @@ mod tests {
         for _ in 0..40 {
             source.publish(packet(&mut encoder)).unwrap();
         }
+        assert_eq!(
+            source.dropped(),
+            33,
+            "the initial packet and 32 more were evicted"
+        );
         for sequence in 32..40 {
             assert_eq!(source.pop().unwrap().sequence, sequence);
         }

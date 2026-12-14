@@ -166,6 +166,12 @@ fn peer(remote: &mut vnilink_testkit::peer::Remote, report: &mut Report, motion:
             Better::Higher,
         );
     }
+    report.record(
+        "audio receive queue evictions",
+        system.lagged() as f64,
+        "packets",
+        Better::Lower,
+    );
     system.close();
     remote.suite.core.disconnect_session(connection.id).unwrap();
     remote.host.stop().unwrap();

@@ -132,6 +132,12 @@ fn stream_from(
     done.store(true, Ordering::Release);
     let (latency, read_ms) = receiving.join().expect("the receiving thread");
     remote.measured(monitor);
+    report.record(
+        &format!("{name} receive queue drops"),
+        camera.lagged() as f64,
+        "pictures",
+        Better::Lower,
+    );
     camera.close();
     remote
         .suite
