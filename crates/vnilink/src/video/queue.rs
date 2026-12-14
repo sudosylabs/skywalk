@@ -39,6 +39,19 @@ pub(crate) enum VideoPush {
     Skipped,
 }
 
+/// Only the camera receiver may briefly hold extra small deltas while
+/// the first keyframe opens a hardware decoder. Bound the whole chain
+/// by time, number of frames and compressed payload bytes.
+#[derive(Clone, Copy)]
+enum FirstDecode {
+    Inactive,
+    Waiting,
+    Started(Instant),
+}
+const STARTUP_FRAMES: usize = 12;
+const STARTUP_BYTES: usize = 512 * 1024;
+const STARTUP_WINDOW: Duration = Duration::from_millis(400);
+
 /// Drops predicted frames after the queue fills, until a keyframe arrives.
 pub(crate) struct VideoQueue {
     frames: VecDeque<(EncodedFrame, Instant)>,
@@ -49,6 +62,7 @@ pub(crate) struct VideoQueue {
     /// Oldest a waiting frame may be before the queue drops to a keyframe.
     max_age: Option<Duration>,
     camera: bool,
+    first_decode: FirstDecode,
 }
 
 impl VideoQueue {
@@ -61,6 +75,7 @@ impl VideoQueue {
             dropped: 0,
             max_age: None,
             camera: false,
+            first_decode: FirstDecode::Inactive,
         }
     }
 
@@ -81,6 +96,21 @@ impl VideoQueue {
             self.frames.drain(..prefix);
             self.dropped = self.dropped.saturating_add(prefix as u64);
         }
+    }
+
+    fn fits_first_decode(&self, frame: &EncodedFrame, now: Instant) -> bool {
+        let FirstDecode::Started(at) = self.first_decode else {
+            return false;
+        };
+        now.saturating_duration_since(at) < STARTUP_WINDOW
+            && self.frames.len() < STARTUP_FRAMES
+            && self
+                .frames
+                .iter()
+                .fold(frame.payload.len(), |bytes, (queued, _)| {
+                    bytes.saturating_add(queued.payload.len())
+                })
+                <= STARTUP_BYTES
     }
 
     /// Queues `frame`, which arrived at `now`.
@@ -148,7 +178,8 @@ impl VideoQueue {
                 .front()
                 .is_some_and(|(_, at)| now.saturating_duration_since(*at) > max_age)
         });
-        if self.frames.len() >= VIDEO_QUEUE || stale {
+        if stale || (self.frames.len() >= VIDEO_QUEUE && !self.fits_first_decode(&frame, now)) {
+            self.first_decode = FirstDecode::Inactive;
             // A full queue drops predicted frames until the next keyframe. A
             // buffered keyframe stays: the network task may not have sent it,
             // and it is what the decoder restarts from.
@@ -169,6 +200,13 @@ impl VideoQueue {
 
     pub(crate) fn pop(&mut self) -> Option<EncodedFrame> {
         self.frames.pop_front().map(|(mut frame, at)| {
+            self.first_decode = match self.first_decode {
+                FirstDecode::Waiting if frame.keyframe => FirstDecode::Started(at),
+                // Once the reader is catching up, retire the allowance as
+                // soon as another frame fits at the normal depth.
+                FirstDecode::Started(_) if self.frames.len() >= VIDEO_QUEUE => self.first_decode,
+                _ => FirstDecode::Inactive,
+            };
             frame.timing.queued_us = super::micros_since(at);
             frame
         })
@@ -285,8 +323,10 @@ fn inbox_queue() -> VideoQueue {
 
 impl VideoInbox {
     pub(crate) fn camera() -> Self {
+        let mut queue = inbox_queue().camera();
+        queue.first_decode = FirstDecode::Waiting;
         Self {
-            queue: Mutex::new(inbox_queue().camera()),
+            queue: Mutex::new(queue),
             ..Self::new()
         }
     }
@@ -351,8 +391,8 @@ impl VideoInbox {
         self.closed.store(true, Ordering::Release);
         self.close_taps();
         let mut queue = lock(&self.queue);
-        *queue = inbox_queue();
-        self.closed.store(true, Ordering::Release);
+        // The final lag count is still observable after shutdown.
+        queue.frames.clear();
         self.wake.notify_all();
     }
 
@@ -727,6 +767,76 @@ mod tests {
                 assert_eq!(picture.keyframe, index == 2);
             }
             assert!(queue.pop().is_none());
+        }
+    }
+
+    #[test]
+    fn a_camera_keeps_a_small_prediction_chain_during_the_first_decode() {
+        let start = Instant::now();
+        let inbox = VideoInbox::camera();
+        let mut queue = lock(&inbox.queue);
+        queue.push(frame(true, 0), start);
+        assert!(queue.pop().unwrap().keyframe);
+        // Replay the first 292 ms decode with nine arrivals before it
+        // completed. The ninth picture triggered a full chain reset.
+        for index in 1..=9 {
+            assert_eq!(
+                queue.push(
+                    frame(false, index),
+                    start + Duration::from_millis(index * 32)
+                ),
+                VideoPush::Queued
+            );
+        }
+        for index in 1..=9 {
+            assert_eq!(queue.pop().unwrap().timestamp_us, index);
+        }
+        assert_eq!(queue.dropped(), 0);
+        for index in 1..=VIDEO_QUEUE {
+            assert_eq!(
+                queue.push(frame(false, index as u64), start),
+                VideoPush::Queued
+            );
+        }
+        assert_eq!(
+            queue.push(frame(false, 20), start),
+            VideoPush::KeyframeNeeded,
+            "regular depth after startup"
+        );
+        drop(queue);
+        inbox.close();
+        inbox.close();
+        assert_eq!(
+            inbox.dropped(),
+            9,
+            "release payloads without erasing loss evidence"
+        );
+    }
+
+    #[test]
+    fn the_first_camera_decode_is_bounded_even_if_the_reader_never_returns() {
+        let start = Instant::now();
+        for (limit, at, payload) in [
+            (VIDEO_QUEUE, STARTUP_WINDOW, 1),
+            (VIDEO_QUEUE, Duration::ZERO, STARTUP_BYTES),
+            (STARTUP_FRAMES, Duration::ZERO, 1),
+        ] {
+            let inbox = VideoInbox::camera();
+            let mut queue = lock(&inbox.queue);
+            queue.push(frame(true, 0), start);
+            assert!(queue.pop().unwrap().keyframe);
+            for index in 1..=limit {
+                assert_eq!(
+                    queue.push(frame(false, index as u64), start),
+                    VideoPush::Queued
+                );
+            }
+            let mut next = frame(false, 20);
+            next.payload.resize(payload, 1);
+            assert_eq!(queue.push(next, start + at), VideoPush::KeyframeNeeded);
+            assert_eq!(queue.dropped(), limit as u64 + 1);
+            assert_eq!(queue.push(frame(true, 21), start + at), VideoPush::Queued);
+            assert_eq!(queue.pop().unwrap().timestamp_us, 21);
         }
     }
 
