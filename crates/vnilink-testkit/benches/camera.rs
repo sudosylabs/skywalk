@@ -234,6 +234,8 @@ fn native(mut remote: Remote) {
         .suite
         .open_camera(&connection, vnilink_testkit::peer::camera_request())
         .expect("open live camera");
+    let opened = opening.elapsed();
+    let negotiated_fps = camera.config().fps;
     let monitor = remote.monitor(connection.id, "camera-live");
     let mut decoder = vnilink_macos::MacDecoder::new();
     let mut received = Vec::new();
@@ -247,7 +249,7 @@ fn native(mut remote: Remote) {
         let at = clock::now_us();
         let picture = decoder.decode(&frame).expect("decode live H.264");
         let done = clock::now_us();
-        first.get_or_insert(opening.elapsed());
+        first.get_or_insert((opening.elapsed(), done.saturating_sub(at)));
         received.push((
             frame.timestamp_us,
             at,
@@ -267,12 +269,36 @@ fn native(mut remote: Remote) {
     remote.host.stop().expect("stop camera");
     let after = remote.host.clock_offset(PINGS).expect("agent clock");
     report.against(remote.bench_peer_timed(before.bound_us(&after)));
+    let (first, decode_us) = first.expect("live camera pictures");
     report.record(
         "first decoded",
-        first.expect("live camera pictures").as_secs_f64() * 1000.,
+        first.as_secs_f64() * 1000.,
         "ms",
         Better::Lower,
     );
+    report.record(
+        "service open",
+        opened.as_secs_f64() * 1000.,
+        "ms",
+        Better::Lower,
+    );
+    report.record(
+        "first decode",
+        decode_us as f64 / 1000.,
+        "ms",
+        Better::Lower,
+    );
+    // Measure timestamps carried by delivered frames. Missing pictures
+    // lower this rate even when the device itself kept its nominal fps.
+    let span = received.last().unwrap().0.saturating_sub(received[0].0);
+    if span > 0 {
+        report.record(
+            "delivered cadence",
+            (received.len() - 1) as f64 * 1_000_000. / span as f64,
+            "fps",
+            Better::Higher,
+        );
+    }
     report.record(
         "decoded frames",
         received.len() as f64,
@@ -287,7 +313,8 @@ fn native(mut remote: Remote) {
     );
     report.observe(
         json!({"sender":trace,"offset_us":before.offset_us,"stamp_read_host_queue_us":received,
-        "decoded":decoded,"elapsed_us":elapsed.as_micros(),"camera_queue_drops":camera.lagged()}),
+        "decoded":decoded,"elapsed_us":elapsed.as_micros(),"negotiated_fps":negotiated_fps,
+        "camera_queue_drops":camera.lagged()}),
     );
     report.finish();
 }
