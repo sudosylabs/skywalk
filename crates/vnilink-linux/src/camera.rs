@@ -756,26 +756,14 @@ fn decode_frame(bytes: &[u8], format: &Format, time: u64) -> Result<RawFrame, Er
     if w == 0 || h == 0 || w > 4096 || h > 4096 || w % 2 != 0 || h % 2 != 0 {
         return Err(Error::Malformed);
     }
-    let mut bgra = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+    let mut bgra;
     if format.fourcc == FourCC::new(b"MJPG") {
-        let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-        decoder.set_max_decoding_buffer_size(RAW_LIMIT);
-        decoder.read_info().map_err(|_| Error::Malformed)?;
-        let info = decoder.info().ok_or(Error::Malformed)?;
-        if info.width != w
-            || info.height != h
-            || info.pixel_format != jpeg_decoder::PixelFormat::RGB24
-        {
-            return Err(Error::Malformed);
-        }
-        let rgb = decoder.decode().map_err(|_| Error::Malformed)?;
-        if rgb.len() != usize::from(w) * usize::from(h) * 3 {
-            return Err(Error::Malformed);
-        }
-        for p in rgb.as_chunks::<3>().0 {
-            bgra.extend([p[2], p[1], p[0], 255]);
-        }
+        bgra = match mjpeg_pixels(bytes, w, h) {
+            Some(pixels) => pixels,
+            None => compatible_mjpeg(bytes, w, h)?,
+        };
     } else {
+        bgra = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
         let yuyv = format.fourcc == FourCC::new(b"YUYV");
         let row = usize::from(w) * if yuyv { 2 } else { 3 };
         let stride = (format.stride as usize).max(row);
@@ -809,6 +797,60 @@ fn decode_frame(bytes: &[u8], format: &Format, time: u64) -> Result<RawFrame, Er
     }
     RawFrame::bgra(w, h, time, bgra).map_err(|_| Error::Malformed)
 }
+
+/// Decode common three-component USB pictures into the final allocation.
+/// RGBA uses the decoder's vectorized conversion. Swap red and blue in
+/// place. Leave other JPEG variants to the compatibility decoder.
+#[cfg(target_os = "linux")]
+fn mjpeg_pixels(bytes: &[u8], width: u16, height: u16) -> Option<Vec<u8>> {
+    use zune_jpeg::zune_core::{
+        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+    };
+    use zune_jpeg::JpegDecoder;
+
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(width.into())
+        .set_max_height(height.into())
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    let info = decoder.info()?;
+    if (info.width, info.height, info.components) != (width, height, 3)
+        || decoder.input_colorspace()? != ColorSpace::YCbCr
+        || decoder.output_buffer_size()? != usize::from(width) * usize::from(height) * 4
+    {
+        return None;
+    }
+    let mut pixels = decoder.decode().ok()?;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(pixels)
+}
+
+/// Retain the previous decoder for nonstandard camera JPEG streams.
+#[cfg(target_os = "linux")]
+fn compatible_mjpeg(bytes: &[u8], w: u16, h: u16) -> Result<Vec<u8>, Error> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    decoder.set_max_decoding_buffer_size(RAW_LIMIT);
+    decoder.read_info().map_err(|_| Error::Malformed)?;
+    let info = decoder.info().ok_or(Error::Malformed)?;
+    if info.width != w || info.height != h || info.pixel_format != jpeg_decoder::PixelFormat::RGB24
+    {
+        return Err(Error::Malformed);
+    }
+    let rgb = decoder.decode().map_err(|_| Error::Malformed)?;
+    if rgb.len() != usize::from(w) * usize::from(h) * 3 {
+        return Err(Error::Malformed);
+    }
+    let mut bgra = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+    for p in rgb.as_chunks::<3>().0 {
+        bgra.extend([p[2], p[1], p[0], 255]);
+    }
+    Ok(bgra)
+}
+
 #[cfg(target_os = "linux")]
 fn yuv_pixel(y: u8, u: u8, v: u8, format: &Format) -> Result<[u8; 4], Error> {
     use v4l::format::{Colorspace, Quantization};
@@ -895,6 +937,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn camera_mjpeg_decodes_pixels_and_refuses_wrong_dimensions() {
         let bytes = include_bytes!("testdata/camera-red.jpg");
+        let fast = mjpeg_pixels(bytes, 2, 2).expect("a standard YCbCr frame");
+        let compatible = compatible_mjpeg(bytes, 2, 2).expect("the same frame");
+        assert_eq!(fast.len(), compatible.len());
+        assert!(fast.iter().zip(compatible).all(|(a, b)| a.abs_diff(b) <= 2));
+        assert!(mjpeg_pixels(bytes, 4, 2).is_none());
+        assert!(mjpeg_pixels(&bytes[..20], 2, 2).is_none());
         let format = Format::new(2, 2, FourCC::new(b"MJPG"));
         let frame = decode_frame(bytes, &format, 91).unwrap();
         assert_eq!(frame.timestamp_us(), 91);
