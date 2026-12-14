@@ -30,9 +30,19 @@ fn probe_caps() -> Result<vnilink::VideoCodecCaps, FfiError> {
 /// Refresh all installed backends together. Starting capture must preserve the
 /// software capabilities that service admission negotiated at engine startup.
 pub(crate) fn probe_all_codecs() -> Result<vnilink::VideoCodecCaps, FfiError> {
-    let mut caps = probe_caps().unwrap_or_default();
-    caps.additional = vnilink_media::probe_software_codecs();
-    let native = vnilink_macos::probe_hevc();
+    combine_codecs(
+        probe_caps().unwrap_or_default(),
+        vnilink_media::probe_software_codecs(),
+        vnilink_macos::probe_hevc(),
+    )
+}
+
+fn combine_codecs(
+    mut caps: vnilink::VideoCodecCaps,
+    software: Vec<vnilink::CodecSupport>,
+    native: vnilink::CodecSupport,
+) -> Result<vnilink::VideoCodecCaps, FfiError> {
+    caps.additional = software;
     if native.encode && native.decode {
         if let Some(hevc) = caps
             .additional
@@ -55,22 +65,39 @@ pub(crate) fn probe_all_codecs() -> Result<vnilink::VideoCodecCaps, FfiError> {
     }
 }
 
-/// Run only synthetic pixel checks alongside opening the encrypted store.
-/// The scope joins the probe even when opening fails before registration.
+/// Start both H.264 profiles alongside opening the encrypted store. The
+/// installation thread checks the other codecs before joining that worker.
+/// The scope also joins it when opening fails before registration.
 pub(super) fn startup_adapters<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
 ) -> impl FnMut(&VnilinkCore, crate::native::Adapter) -> Result<(), FfiError> + 'scope {
     let mut probe = std::thread::Builder::new()
         .name("video-codecs".into())
-        .spawn_scoped(scope, probe_all_codecs)
+        .spawn_scoped(scope, probe_caps)
         .ok();
     move |core, adapter| {
         if matches!(adapter, crate::native::Adapter::Video) {
             if let Some(worker) = probe.take() {
                 core.prepare_window_decoders()?;
-                let caps = worker
+                let software = vnilink_media::probe_software_codecs();
+                let overlap = !worker.is_finished();
+                let mut hevc = vnilink_macos::probe_hevc();
+                let mut h264 = worker
                     .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    .unwrap_or_default();
+                // Limited hardware sessions can make one concurrent probe
+                // decline or fall back to software. Retry it once alone.
+                if overlap && !h264.hardware {
+                    h264 = probe_caps().unwrap_or(h264);
+                }
+                if overlap && !hevc.hardware {
+                    let retry = vnilink_macos::probe_hevc();
+                    if retry.encode && retry.decode {
+                        hevc = retry;
+                    }
+                }
+                let caps = combine_codecs(h264, software, hevc)?;
                 return core
                     .inner
                     .set_video_codecs(caps)
