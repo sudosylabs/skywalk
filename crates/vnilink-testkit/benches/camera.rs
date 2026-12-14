@@ -5,10 +5,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! On Linux or macOS set VNILINK_BENCH_CAMERA_KBPS for a local relay
+//! On Linux, Windows or macOS set VNILINK_BENCH_CAMERA_KBPS for a local relay
 //! capped at that many kbit/s with 40 ms of added round-trip delay.
 //! A generated 720p page exercises the platform encoder and decoder.
 //! Set VNILINK_BENCH_CAMERA_FIXED=1 to compare the original 4 Mbit/s rate.
+//! Add VNILINK_BENCH_CAMERA_AUDIO=1 to start synthetic system sound first
+//! and measure the first three seconds of audio separately from the full run.
 //!
 //! For one live capture, build the Linux or Windows agent with native-probes
 //! and pass --camera with the exact local device name. For a sustained run
@@ -30,7 +32,7 @@
 //! (`peer::ClockOffset`); a picture's time across is then known within half
 //! the estimate's fastest round trip, which the run records with its peer.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "camera/rate.rs"]
 mod rate;
 
@@ -369,13 +371,14 @@ fn main() {
             std::env::var_os(vnilink_testkit::peer::PEER).is_none(),
             "the rate bench is local"
         );
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         return rate::run(
             kbps.parse().expect("kbit/s"),
             std::env::var("VNILINK_BENCH_CAMERA_FIXED").as_deref() == Ok("1"),
+            std::env::var("VNILINK_BENCH_CAMERA_AUDIO").as_deref() == Ok("1"),
         );
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        panic!("camera rate {kbps} requires Linux or macOS");
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        panic!("camera rate {kbps} requires Linux, Windows or macOS");
     }
     let mut remote = Remote::from_env();
     if std::env::var("VNILINK_BENCH_NATIVE").as_deref() == Ok("1") {
