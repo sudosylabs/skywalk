@@ -5,6 +5,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
+//! On Linux or macOS set VNILINK_BENCH_CAMERA_KBPS for a local relay
+//! capped at that many kbit/s with 40 ms of added round-trip delay.
+//! A generated 720p page exercises the platform encoder and decoder.
+//! Set VNILINK_BENCH_CAMERA_FIXED=1 to compare the original 4 Mbit/s rate.
+//!
 //! For one live capture, build the Linux agent with native-probes and pass
 //! --camera with the exact local device name. On macOS, pair as usual and
 //! set VNILINK_BENCH_NATIVE=1. The receiver decodes for eight seconds and
@@ -20,6 +25,10 @@
 //! computer's clock with the offset estimated just before each run
 //! (`peer::ClockOffset`); a picture's time across is then known within half
 //! the estimate's fastest round trip, which the run records with its peer.
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "camera/rate.rs"]
+mod rate;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -284,6 +293,19 @@ fn native(mut remote: Remote) {
 }
 
 fn main() {
+    if let Ok(kbps) = std::env::var("VNILINK_BENCH_CAMERA_KBPS") {
+        assert!(
+            std::env::var_os(vnilink_testkit::peer::PEER).is_none(),
+            "the rate bench is local"
+        );
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return rate::run(
+            kbps.parse().expect("kbit/s"),
+            std::env::var("VNILINK_BENCH_CAMERA_FIXED").as_deref() == Ok("1"),
+        );
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        panic!("camera rate {kbps} requires Linux or macOS");
+    }
     let mut remote = Remote::from_env();
     if std::env::var("VNILINK_BENCH_NATIVE").as_deref() == Ok("1") {
         #[cfg(target_os = "macos")]

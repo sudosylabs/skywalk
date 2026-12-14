@@ -207,19 +207,17 @@ impl Report {
                 );
             }
         }
-        // A paired suite can stream the result to the other computer
-        // through a pipe. Never compare a pipe to a local baseline.
-        if self.peer.is_some() {
-            if let Some(output) = std::env::var_os("VNILINK_BENCH_PIPE") {
-                use std::io::Write;
-                let mut pipe = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(output)
-                    .expect("open benchmark pipe");
-                pipe.write_all(&serde_json::to_vec(&run).expect("JSON"))
-                    .expect("write benchmark pipe");
-                return Vec::new();
-            }
+        // A local or paired suite can stream results directly to a
+        // collector. A pipe has no previous run to compare against.
+        if let Some(output) = std::env::var_os("VNILINK_BENCH_PIPE") {
+            use std::io::Write;
+            let mut pipe = std::fs::OpenOptions::new()
+                .write(true)
+                .open(output)
+                .expect("open benchmark pipe");
+            pipe.write_all(&serde_json::to_vec(&run).expect("JSON"))
+                .expect("write benchmark pipe");
+            return Vec::new();
         }
         let folder = self.folder();
         std::fs::create_dir_all(&folder).expect("the bench folder");
