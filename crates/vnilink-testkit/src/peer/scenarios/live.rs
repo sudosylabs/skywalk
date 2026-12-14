@@ -25,11 +25,15 @@ use crate::{
     lock, Engine,
 };
 
+use crate::peer::agent::CameraRun;
+
+#[derive(Clone)]
 pub(crate) struct LiveCamera {
     camera: Arc<Selected>,
 }
 
 struct Selected {
+    run: CameraRun,
     // Consumed by the first attempt, including a failed startup.
     device: Mutex<Option<(String, Arc<dyn HostCameraFactory>)>>,
     capture: Mutex<Option<Capture>>,
@@ -51,9 +55,10 @@ impl Drop for Capture {
 }
 
 impl LiveCamera {
-    pub(crate) fn new(id: String, factory: Arc<dyn HostCameraFactory>) -> Self {
+    pub(crate) fn new(id: String, factory: Arc<dyn HostCameraFactory>, run: CameraRun) -> Self {
         Self {
             camera: Arc::new(Selected {
+                run,
                 device: Mutex::new(Some((id, factory))),
                 capture: Mutex::new(None),
             }),
@@ -98,10 +103,11 @@ impl HostCameraFactory for Selected {
         let trace = Trace::attach(&source).map_err(|_| Error::Busy)?;
         let (stop, closed) = mpsc::channel();
         // Bound actual capture independently of the peer and agent idle limit.
+        let limit = self.run.limit();
         let timer = std::thread::Builder::new()
             .name("camera-probe-limit".into())
             .spawn(move || {
-                let _ = closed.recv_timeout(Duration::from_secs(12));
+                let _ = closed.recv_timeout(limit);
                 source.close();
             })
             .map_err(|_| Error::Unsupported("camera probe timer"))?;
@@ -123,7 +129,7 @@ impl Scenario for LiveCamera {
         host.core
             .set_service_sharing(ServiceKind::Camera, true)
             .map_err(|e| e.to_string())?;
-        Ok(json!({}))
+        Ok(json!({"seconds": self.camera.run.duration().as_secs()}))
     }
 
     fn wait(&mut self, _: &Engine, what: &str, _: Duration) -> Result<Value, String> {

@@ -159,7 +159,7 @@ impl Trace {
     }
 
     pub(super) fn finish(self) -> Result<Value, String> {
-        let events: Vec<_> = self.events.try_iter().take(2048).map(|(at,event)| {
+        let events: Vec<_> = self.events.try_iter().take(CameraSource::TRACE_CAPACITY).map(|(at,event)| {
             let at = clock::us_at(at);
             match event {
                 CameraEvent::Published { stamp, captured, bytes, keyframe, waiting } =>

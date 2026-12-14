@@ -38,6 +38,28 @@ pub enum Ending {
 /// How often a waiting agent looks whether it was asked to stop.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
+/// Only the local owner selects how long the camera may run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraRun {
+    #[default]
+    Short,
+    Sustained,
+}
+
+impl CameraRun {
+    pub fn duration(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Short => 8,
+            Self::Sustained => 90,
+        })
+    }
+
+    /// Allow setup and the final reply a little time, even on a slow link.
+    pub fn limit(self) -> Duration {
+        self.duration() + Duration::from_secs(4)
+    }
+}
+
 /// The agent's engine, hosting and listening for its suite.
 pub struct Agent {
     /// Dropped first: the engine stops offering the agent's protocol
@@ -46,10 +68,7 @@ pub struct Agent {
     engine: Engine,
     /// What the agent's owner lets scenarios do here (`--allow`).
     allowed: Vec<Allowance>,
-    camera: Option<(
-        String,
-        std::sync::Arc<dyn vnilink::camera::HostCameraFactory>,
-    )>,
+    camera: Option<scenarios::live::LiveCamera>,
 }
 
 /// What a scenario may do on the agent's computer only when the agent's
@@ -146,7 +165,16 @@ impl Agent {
         id: String,
         factory: std::sync::Arc<dyn vnilink::camera::HostCameraFactory>,
     ) {
-        self.camera = Some((id, factory));
+        self.camera_run(id, factory, CameraRun::Short);
+    }
+
+    pub fn camera_run(
+        &mut self,
+        id: String,
+        factory: std::sync::Arc<dyn vnilink::camera::HostCameraFactory>,
+        run: CameraRun,
+    ) {
+        self.camera = Some(scenarios::live::LiveCamera::new(id, factory, run));
     }
 
     pub fn engine(&self) -> &Engine {
@@ -228,10 +256,7 @@ impl Agent {
             engine: &self.engine,
             allowed: &self.allowed,
             camera_only: self.camera.is_some(),
-            camera: self
-                .camera
-                .as_ref()
-                .map(|(id, factory)| scenarios::live::LiveCamera::new(id.clone(), factory.clone())),
+            camera: self.camera.clone(),
             running: None,
         };
         let ending = session.answer(&channel, idle, stop);

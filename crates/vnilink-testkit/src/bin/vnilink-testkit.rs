@@ -33,7 +33,7 @@ struct Options {
     /// What scenarios may do here beyond the agent's engine.
     allowed: Vec<Allowance>,
     #[cfg(all(feature = "native-probes", target_os = "linux"))]
-    camera: Option<String>,
+    camera: Option<(String, vnilink_testkit::peer::agent::CameraRun)>,
 }
 
 /// Whether the agent serves a suite, whose running scenario a stop request
@@ -172,11 +172,17 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--ttl" => options.ttl = seconds("--ttl", args.next())?,
             "--idle" => options.idle = seconds("--idle", args.next())?,
             #[cfg(all(feature = "native-probes", target_os = "linux"))]
-            "--camera" => {
+            "--camera" | "--camera-90s" => {
                 if options.camera.is_some() {
                     return Err("select only one camera".into());
                 }
-                options.camera = Some(args.next().ok_or("--camera takes an exact camera name")?);
+                use vnilink_testkit::peer::agent::CameraRun;
+                let run = if arg == "--camera-90s" {
+                    CameraRun::Sustained
+                } else {
+                    CameraRun::Short
+                };
+                options.camera = Some((args.next().ok_or("select an exact camera name")?, run));
             }
             "--loopback" => options.reach = Reach::Loopback,
             "--allow" => {
@@ -201,7 +207,7 @@ fn agent(options: &Options) -> Result<Ending, String> {
     }
     let mut agent = Agent::open(options.reach).map_err(|error| error.to_string())?;
     #[cfg(all(feature = "native-probes", target_os = "linux"))]
-    let camera = if let Some(name) = &options.camera {
+    let camera = if let Some((name, run)) = &options.camera {
         use vnilink::camera::CameraApproval;
         if !options.allowed.is_empty() {
             return Err("a camera-only session cannot have additional allowances".into());
@@ -216,8 +222,8 @@ fn agent(options: &Options) -> Result<Ending, String> {
             vnilink_linux::LinuxCameraFactory::new(CameraApproval::Only(vec![id.clone()]))
                 .map_err(|e| e.to_string())?;
         let factory = std::sync::Arc::new(factory);
-        agent.camera_only(id, factory.clone());
-        println!("The approved computer can receive live video from the selected camera once for up to 12 seconds.");
+        agent.camera_run(id, factory.clone(), *run);
+        println!("The approved computer can receive live video from the selected camera once for up to {} seconds.", run.limit().as_secs());
         Some(factory)
     } else {
         None

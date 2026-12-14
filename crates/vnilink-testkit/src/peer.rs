@@ -627,6 +627,23 @@ mod tests {
     }
 
     #[test]
+    fn a_sustained_camera_measurement_requires_the_owners_selection() -> TestResult {
+        let _trace = traced();
+        let mut agent = Agent::open(Reach::Loopback)?;
+        let cameras = std::sync::Arc::new(crate::camera::StandInCameras::default());
+        agent.camera_run("local".into(), cameras.clone(), agent::CameraRun::Sustained);
+        with_configured_agent(agent, |_, _, host| {
+            let facts = host.start("camera-live", json!({}))?;
+            assert_eq!(facts["seconds"], 90);
+            assert_eq!(agent::CameraRun::Sustained.limit().as_secs(), 94);
+            assert_eq!(agent::CameraRun::Short.limit().as_secs(), 12);
+            host.stop()?;
+            assert_eq!(cameras.opened(), 0, "selection alone cannot start capture");
+            Ok(())
+        })
+    }
+
+    #[test]
     fn a_camera_only_agent_serves_one_capture_and_stops_it_with_the_scenario() -> TestResult {
         let _trace = traced();
         let cameras = std::sync::Arc::new(crate::camera::StandInCameras::default());
@@ -637,7 +654,11 @@ mod tests {
                 matches!(host.start("audio", json!({})), Err(PeerError::Refused(_))),
                 "no unrelated service"
             );
-            host.start("camera-live", json!({}))?;
+            let facts = host.start("camera-live", json!({"seconds": 90}))?;
+            assert_eq!(
+                facts["seconds"], 8,
+                "the viewer cannot extend the local limit"
+            );
             let connection = suite.connect_services_to(host.endpoint())?;
             assert!(
                 suite.open_desktop(&connection).is_err(),

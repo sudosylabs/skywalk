@@ -44,10 +44,14 @@ pub(super) struct CameraTrace {
 }
 
 impl CameraSource {
+    /// Four events per picture for 90 seconds at 30 fps plus startup,
+    /// acknowledgements and recovery. Only allocated by an explicit trace.
+    pub const TRACE_CAPACITY: usize = 16_384;
+
     /// One observer per capture. Never block the capture or network task
     /// on a measurement reader. Report any overflow with the final counts.
     pub fn trace_camera(&self) -> Option<Receiver<(Instant, CameraEvent)>> {
-        let (events, receiver) = sync_channel(2048);
+        let (events, receiver) = sync_channel(Self::TRACE_CAPACITY);
         self.trace
             .set(CameraTrace {
                 events,

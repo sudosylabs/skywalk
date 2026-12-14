@@ -246,7 +246,7 @@ mod probe {
         let mut latency = Vec::new();
         let mut warm = Vec::new();
         let mut encoded = [0usize; RUN.as_secs() as usize];
-        for (at, event) in events.try_iter().take(2048) {
+        for (at, event) in events.try_iter().take(CameraSource::TRACE_CAPACITY) {
             if let CameraEvent::Published {
                 stamp,
                 captured,

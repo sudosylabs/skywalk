@@ -11,8 +11,10 @@
 //! Set VNILINK_BENCH_CAMERA_FIXED=1 to compare the original 4 Mbit/s rate.
 //!
 //! For one live capture, build the Linux agent with native-probes and pass
-//! --camera with the exact local device name. On macOS, pair as usual and
-//! set VNILINK_BENCH_NATIVE=1. The receiver decodes for eight seconds and
+//! --camera with the exact local device name. For a sustained measurement
+//! use --camera-90s instead (the local agent stops capture after 94 seconds).
+//! On macOS, pair as usual and
+//! set VNILINK_BENCH_NATIVE=1. The receiver decodes for 8 or 90 seconds and
 //! retains only timing, payload sizes and counts. Set
 //! VNILINK_BENCH_CAMERA_PREFLIGHT=1 to run the application's H.264 check
 //! before opening the camera. Its cost is reported separately.
@@ -229,10 +231,16 @@ fn native(mut remote: Remote) {
             start.elapsed()
         });
     let before = remote.host.clock_offset(PINGS).expect("agent clock");
-    remote
+    let facts = remote
         .host
         .start("camera-live", json!({}))
         .expect("owner-selected camera");
+    use vnilink_testkit::peer::agent::CameraRun;
+    let run = if facts["seconds"] == CameraRun::Sustained.duration().as_secs() {
+        CameraRun::Sustained
+    } else {
+        CameraRun::Short
+    };
     let connection = remote
         .suite
         .connect_services_to(remote.host.endpoint())
@@ -250,7 +258,7 @@ fn native(mut remote: Remote) {
     let mut decoded = Vec::new();
     let mut first = None;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(8) && !camera.is_cancelled() {
+    while start.elapsed() < run.duration() && !camera.is_cancelled() {
         let Some(frame) = camera.recv_timeout(Duration::from_millis(100)) else {
             continue;
         };
@@ -277,6 +285,10 @@ fn native(mut remote: Remote) {
     remote.host.stop().expect("stop camera");
     let after = remote.host.clock_offset(PINGS).expect("agent clock");
     report.against(remote.bench_peer_timed(before.bound_us(&after)));
+    assert!(
+        elapsed >= run.duration(),
+        "live capture ended early after {elapsed:?}"
+    );
     let (first, decode_us) = first.expect("live camera pictures");
     report.record(
         "first decoded",
