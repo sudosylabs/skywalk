@@ -23,6 +23,7 @@ use crate::{Error, ServiceInfo};
 const INTERVAL: Duration = Duration::from_millis(10);
 const IDLE: Duration = Duration::from_millis(200);
 const PROBE_WINDOW: Duration = Duration::from_secs(10);
+const REPEAT_WINDOW: Duration = Duration::from_secs(60);
 
 /// One rate limit across audio and camera readers on a session.
 #[derive(Clone, Default)]
@@ -78,10 +79,23 @@ impl Cadence {
             return;
         };
         let gap = now.saturating_duration_since(last);
+        if gap >= IDLE {
+            self.until = None;
+            self.next = None;
+        }
         // A slow frame rate alone is not evidence of batching. Require
         // a second picture or audio packet almost immediately after a gap.
         if self.delayed && gap <= Duration::from_millis(8) && self.next.is_none() {
-            self.until = Some(now + PROBE_WINDOW);
+            // Some wireless paths resume batching within a few frames of
+            // expiry. Back off how often we retest those paths. Batches
+            // during an active window still cannot extend its deadline.
+            let repeated = self.until.is_some_and(|end| now >= end && now - end < IDLE);
+            let window = if repeated {
+                REPEAT_WINDOW
+            } else {
+                PROBE_WINDOW
+            };
+            self.until = Some(now + window);
             self.next = Some(now);
         }
         self.delayed = gap >= Duration::from_millis(50);
@@ -119,7 +133,11 @@ impl Cadence {
             }
             let now = Instant::now();
             // The runtime may have slept past the idle or probe deadline.
-            if self.deadline(now).is_none() || (self.budget.reserve(now) && !probe()) {
+            if self.deadline(now).is_none() {
+                break;
+            }
+            if self.budget.reserve(now) && !probe() {
+                self.until = None;
                 break;
             }
             self.next = Some(now + INTERVAL);
@@ -181,6 +199,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_bunching_immediately_after_expiry_earns_a_longer_window() {
+        let end = Instant::now();
+        for (gap, window) in [
+            (100, REPEAT_WINDOW),
+            (200, PROBE_WINDOW),
+            (500, PROBE_WINDOW),
+        ] {
+            let mut cadence = Cadence {
+                last: Some(end - Duration::from_millis(10)),
+                next: Some(end),
+                until: Some(end),
+                ..Cadence::default()
+            };
+            cadence
+                .read_with(std::future::ready(()), || panic!("expired probe"))
+                .await;
+            let burst = end + Duration::from_millis(gap);
+            cadence.received(burst - Duration::from_millis(2));
+            cadence.received(burst);
+            assert_eq!(cadence.until, Some(burst + window));
+            assert_eq!(cadence.deadline(burst), Some(burst));
+            assert!(cadence.deadline(burst + IDLE).is_none());
+            cadence.received(burst + Duration::from_millis(80));
+            cadence.received(burst + Duration::from_millis(82));
+            assert_eq!(cadence.until, Some(burst + window));
+        }
+    }
+
+    #[tokio::test]
     async fn a_path_change_keeps_the_partially_read_frame() {
         let now = Instant::now();
         let mut cadence = Cadence::default();
@@ -207,6 +254,7 @@ mod tests {
         assert_eq!(bytes, [7, 8]);
         assert!(remaining.is_none());
         assert!(cadence.next.is_none());
+        assert!(cadence.until.is_none(), "route loss forgets the old window");
     }
 
     #[test]
