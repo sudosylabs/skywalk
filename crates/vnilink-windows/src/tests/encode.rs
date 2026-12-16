@@ -826,3 +826,51 @@ fn an_encoder_opened_on_the_capture_device_reads_its_textures() {
         }
     }
 }
+
+/// A hardware HEVC or AV1 encoder takes the pictures captured on each adapter, across the
+/// keyframes a viewer asks for, whether it reads them there or from memory.
+#[test]
+fn a_hardware_codec_encodes_a_screen_captured_on_each_adapter() {
+    if !vnilink_media::needs::needs("a GPU", gpu_present()) {
+        return;
+    }
+    let page = text_page(1280, 720, 0);
+    for (name, device, context) in adapter_devices() {
+        let gpu = crate::gpu::GpuDevice::new(device.clone());
+        let picture = on_this_device(&page, &device, &context);
+        for codec in [vnilink::VideoCodec::H265, vnilink::VideoCodec::Av1] {
+            let Ok(mut encoder) = WindowsEncoder::open_hardware_codec(
+                codec,
+                1280,
+                720,
+                30,
+                8_000_000,
+                vnilink::YuvMatrix::Bt709,
+                Some(&gpu),
+            ) else {
+                continue;
+            };
+            for index in 0..30u64 {
+                let params = EncodeParams {
+                    force_keyframe: index % 10 == 0,
+                    recovery: index == 10,
+                    bitrate_bps: 8_000_000,
+                    frame_rate: 30,
+                };
+                let picture = picture.clone().with_timestamp(index * 33_333);
+                let sample = encoder
+                    .encode(&picture, &params)
+                    .unwrap_or_else(|err| panic!("{name} {codec:?}: picture {index}: {err}"));
+                assert!(
+                    !params.force_keyframe || sample.keyframe(),
+                    "{name} {codec:?}: picture {index}"
+                );
+            }
+            eprintln!(
+                "{name} {codec:?}: {:?} from {:?}",
+                encoder.vendor(),
+                encoder.implementation().input
+            );
+        }
+    }
+}

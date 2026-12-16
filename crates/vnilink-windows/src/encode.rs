@@ -995,7 +995,7 @@ impl WindowsEncoder {
 #[cfg(windows)]
 fn rejected(operation: &'static str, err: windows::core::Error) -> Error {
     let hresult = err.code().0;
-    tracing::debug!(
+    tracing::warn!(
         target: vnilink::trace::ENCODE,
         operation,
         hresult = format_args!("{hresult:#010x}"),
@@ -1182,12 +1182,11 @@ impl WindowsEncoder {
         })
     }
 
-    /// A hardware encoder of HEVC or AV1 for pictures captured on `device`
-    /// (any adapter's when there is none):
-    /// the first of its adapter's, then the other adapters', that opens. Pictures
-    /// reach it as NV12, converted on the GPU where it can and read back. There
-    /// is no software transform of these, so a computer without one fails and
-    /// the shared software encoder serves.
+    /// A hardware encoder of HEVC or AV1 for pictures captured on `device` (any adapter's
+    /// when there is none): one on its adapter that reads its textures, else the first that
+    /// opens of its adapter's, then the other adapters', reading NV12 from memory. There is
+    /// no software transform of these, so a computer without one fails and the shared
+    /// software encoder serves.
     #[cfg(windows)]
     pub fn open_hardware_codec(
         codec: vnilink::VideoCodec,
@@ -1201,6 +1200,22 @@ impl WindowsEncoder {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(Error::InvalidFrame("NV12 width and height must be even"));
         }
+        let settings = Settings {
+            width,
+            height,
+            frame_rate,
+            bitrate_bps,
+            codec,
+            high: false,
+            matrix,
+        };
+        if let Some(device) = device {
+            // SAFETY: `open_reading_textures` starts COM itself; `device` is a live device whose
+            // context is multithread-protected.
+            if let Some(encoder) = unsafe { Self::open_reading_textures(&settings, device) } {
+                return Ok(encoder);
+            }
+        }
         let foundation = crate::foundation::MediaFoundation::start()
             .map_err(|_| Error::Unsupported("Media Foundation"))?;
         // SAFETY: COM and Media Foundation are started on this thread; the
@@ -1211,22 +1226,7 @@ impl WindowsEncoder {
         for candidate in unsafe { crate::transform::hardware_encoders_of(codec, adapter) } {
             // SAFETY: as above: the candidate's transform is created on this thread and dropped
             // before `foundation`.
-            match unsafe {
-                Self::create_transform(
-                    &candidate,
-                    &Settings {
-                        width,
-                        height,
-                        frame_rate,
-                        bitrate_bps,
-                        codec,
-                        high: false,
-                        matrix,
-                    },
-                    false,
-                    None,
-                )
-            } {
+            match unsafe { Self::create_transform(&candidate, &settings, false, None) } {
                 Ok(mut encoder) => {
                     tracing::info!(
                         target: vnilink::trace::ENCODE,
@@ -1234,7 +1234,6 @@ impl WindowsEncoder {
                         codec = ?codec,
                         "Media Foundation encoder opened"
                     );
-                    encoder.textures = device.cloned();
                     encoder.foundation = Some(foundation);
                     return Ok(encoder);
                 }
@@ -1275,12 +1274,15 @@ impl WindowsEncoder {
         // context is multithread-protected.
         if let Some(encoder) = unsafe {
             Self::open_reading_textures(
-                width,
-                height,
-                frame_rate,
-                bitrate_bps,
-                high,
-                matrix,
+                &Settings {
+                    width,
+                    height,
+                    frame_rate,
+                    bitrate_bps,
+                    codec: vnilink::VideoCodec::H264,
+                    high,
+                    matrix,
+                },
                 device,
             )
         } {
@@ -1306,14 +1308,12 @@ impl WindowsEncoder {
         .map_err(|_| Error::Unsupported("Media Foundation H.264"))
     }
 
+    /// The first hardware transform on `device`'s adapter that takes `device`, and so reads
+    /// textures there. One never given the device must not be handed its textures: Intel's
+    /// HEVC encoder fails on the first.
     #[cfg(windows)]
     unsafe fn open_reading_textures(
-        width: u16,
-        height: u16,
-        frame_rate: u8,
-        bitrate_bps: u32,
-        high: bool,
-        matrix: YuvMatrix,
+        settings: &Settings,
         device: &crate::gpu::GpuDevice,
     ) -> Option<Self> {
         let step = |step: &'static str| {
@@ -1331,39 +1331,27 @@ impl WindowsEncoder {
             .ok()?;
         let manager = device.manager().map_err(step("device manager")).ok()?;
         let adapter = device.adapter().map_err(step("adapter")).ok()?;
-        let opened = crate::transform::hardware_encoders_on(adapter)
+        let opened = crate::transform::hardware_codec_encoders_on(adapter, settings.codec)
             .iter()
             .find_map(|candidate| {
-                Self::create_transform(
-                    candidate,
-                    &Settings {
-                        width,
-                        height,
-                        frame_rate,
-                        bitrate_bps,
-                        codec: vnilink::VideoCodec::H264,
-                        high,
-                        matrix,
-                    },
-                    false,
-                    Some(&manager),
-                )
-                .map_err(|error| {
-                    tracing::debug!(
-                        target: vnilink::trace::ENCODE,
-                        transform = candidate.name.as_str(),
-                        hresult = format_args!("{:#010x}", error.code().0),
-                        "a GPU encoder did not take textures; trying the next"
-                    );
-                })
-                .ok()
-                .inspect(|_| {
-                    tracing::info!(
-                        target: vnilink::trace::ENCODE,
-                        transform = candidate.name.as_str(),
-                        "GPU encoder opened reading textures"
-                    );
-                })
+                Self::create_transform(candidate, settings, false, Some(&manager))
+                    .map_err(|error| {
+                        tracing::debug!(
+                            target: vnilink::trace::ENCODE,
+                            transform = candidate.name.as_str(),
+                            hresult = format_args!("{:#010x}", error.code().0),
+                            "a GPU encoder did not take textures; trying the next"
+                        );
+                    })
+                    .ok()
+                    .inspect(|_| {
+                        tracing::info!(
+                            target: vnilink::trace::ENCODE,
+                            transform = candidate.name.as_str(),
+                            codec = ?settings.codec,
+                            "GPU encoder opened reading textures"
+                        );
+                    })
             });
         if opened.is_none() {
             tracing::info!(
