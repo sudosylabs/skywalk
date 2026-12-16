@@ -72,6 +72,17 @@ impl Platform {
         }
     }
 
+    /// Why the devices can't be read while the system withholds the installation's key, and
+    /// what to do. Windows' Credential Manager has no lock: it refuses a sign-in without the
+    /// person's credentials, as a scheduled task's, so only signing in again helps.
+    pub(crate) fn locked_key_help(self, words: &crate::language::Messages) -> String {
+        match self {
+            Self::MacOs => words.devices_locked_mac(),
+            Self::Windows => words.devices_locked_windows(),
+            Self::Linux => words.devices_locked_linux(),
+        }
+    }
+
     /// Whether the app draws minimise, maximise and close itself.
     pub fn draws_window_controls(self) -> bool {
         !matches!(self, Self::MacOs)
@@ -293,3 +304,21 @@ pub fn show_material(_: &gpui_kit::Window) {}
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn follow_scheme(_: &gpui_kit::Window, _: Scheme) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_withheld_key_names_the_store_each_system_keeps_it_in() {
+        let words = crate::language::english_catalog();
+        for (platform, store) in [
+            (Platform::MacOs, "your keychain"),
+            (Platform::Windows, "Windows Credential Manager"),
+            (Platform::Linux, "your login keyring"),
+        ] {
+            let help = platform.locked_key_help(&words);
+            assert!(help.contains(store), "{platform:?}: {help}");
+        }
+    }
+}

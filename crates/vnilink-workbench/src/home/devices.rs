@@ -30,6 +30,7 @@ use crate::{
     engine::Engine,
     icons::Icon,
     pairing::Pairing,
+    platform::Platform,
     theme::{Theme, inset_ring, motion, size, space, text},
     ui::{
         ButtonKind, Menu, MenuEntry, MenuItem, Segmented, TextButton, Trigger, presence_dot,
@@ -479,7 +480,7 @@ impl DevicesPage {
                     .devices_devices_unavailable()
                     .into(),
                 match reason {
-                    Unavailable::Locked => crate::language::messages(cx).devices_locked(),
+                    Unavailable::Locked => Platform::CURRENT.locked_key_help(words),
                     Unavailable::Unreadable => crate::language::messages(cx).devices_unreadable(),
                     Unavailable::Failed => crate::language::messages(cx).devices_engine_failed(),
                 }
@@ -925,7 +926,7 @@ mod tests {
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::{computers::Sample, platform::Platform, theme::Scheme};
+    use crate::{computers::Sample, theme::Scheme};
 
     #[test]
     fn the_arrows_step_through_rows_of_cards_without_wrapping() {

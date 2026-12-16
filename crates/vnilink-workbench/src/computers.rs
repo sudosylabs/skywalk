@@ -148,7 +148,7 @@ impl System {
 /// Why the engine cannot list the computers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unavailable {
-    /// The key to this computer's installation is in a locked keychain.
+    /// The system's credential store is locked, or refuses to give this installation's key.
     Locked,
     /// This computer's installation was found but cannot be read.
     Unreadable,
