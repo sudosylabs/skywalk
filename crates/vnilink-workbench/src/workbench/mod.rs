@@ -7,7 +7,8 @@
 
 //! The window owns the titlebar, the tab service and the commands that act on them.
 //! F6 and Shift+F6 visit the tabs, any pending host decisions and the active view's
-//! parts. Pairing has its own modal sheet above the workbench.
+//! parts. In full screen the view has the whole window: the titlebar is gone until the window
+//! leaves it. Pairing has its own modal sheet above the workbench.
 
 pub mod camera;
 pub mod files;
@@ -21,8 +22,8 @@ mod activity;
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, Pixels, Render, Role, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, actions, div, prelude::FluentBuilder as _, px,
+    ParentElement, Render, Role, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    actions, div, prelude::FluentBuilder as _,
 };
 
 use self::{
@@ -59,11 +60,6 @@ pub struct Workbench {
     titlebar: Entity<Titlebar>,
     host_activity: FocusHandle,
     pairing: Entity<PairingSheet>,
-    /// In full screen the titlebar is hidden, and shown over the view while the pointer is
-    /// at the top of the screen.
-    titlebar_shown: bool,
-    /// F6 must first mount the full-screen tab list before walking its tab stops.
-    focus_titlebar: bool,
     _tabs_changed: Subscription,
     _engine: Subscription,
     _pairing: Subscription,
@@ -111,16 +107,18 @@ impl Workbench {
             _pairing: shown,
             _activation: activation,
             _closed: closed,
-            titlebar_shown: false,
-            focus_titlebar: false,
             _tabs_changed: subscription,
             _engine: engine,
         }
     }
 
-    /// Host requests and cancellation sit between the titlebar and the current view.
-    fn parts(&self, cx: &App) -> Vec<Part> {
-        let mut parts = vec![self.titlebar.read(cx).part()];
+    /// Host requests and cancellation sit between the titlebar, which full screen hides, and
+    /// the current view.
+    fn parts(&self, window: &Window, cx: &App) -> Vec<Part> {
+        let mut parts = Vec::new();
+        if !window.is_fullscreen() {
+            parts.push(self.titlebar.read(cx).part());
+        }
         if activity::present(cx) {
             parts.push(Part::Within(self.host_activity.clone()));
         }
@@ -133,7 +131,7 @@ impl Workbench {
     /// Moves the keyboard `step` parts on, wrapping; from outside every part, F6 starts at
     /// the first and Shift+F6 at the last.
     fn focus_part(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let parts = self.parts(cx);
+        let parts = self.parts(window, cx);
         let count = parts.len() as isize;
         let next = match parts
             .iter()
@@ -143,12 +141,7 @@ impl Workbench {
             None if step > 0 => 0,
             None => count - 1,
         };
-        if next == 0 && window.is_fullscreen() && !self.titlebar_shown && !activity::present(cx) {
-            self.focus_titlebar = true;
-            cx.notify();
-        } else {
-            parts[next as usize].focus(window, cx);
-        }
+        parts[next as usize].focus(window, cx);
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,28 +156,19 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.tabs.read(cx).active().map(|tab| tab.view());
         let notices = activity::notices(&self.host_activity, cx);
-        // Keep the titlebar in the layout while local decisions are visible.
-        // An overlay could hide Cancel or move it while someone is reaching for it.
-        let overlay_titlebar = window.is_fullscreen() && notices.is_none();
-        if !overlay_titlebar {
-            self.titlebar_shown = false;
+        let full_screen = window.is_fullscreen();
+        // The keyboard leaves with the titlebar: left on a tab that is not drawn, it would
+        // reach none of the window's shortcuts, the one out of full screen among them.
+        if full_screen
+            && self.titlebar.read(cx).part().contains_focus(window, cx)
+            && let Some(part) = self.parts(window, cx).into_iter().next()
+        {
+            window.defer(cx, move |window, cx| part.focus(window, cx));
         }
         let pairing = Pairing::global(cx)
             .read(cx)
             .is_shown()
             .then(|| self.pairing.clone());
-        let focus_titlebar = std::mem::take(&mut self.focus_titlebar) && pairing.is_none();
-        let titlebar = self.titlebar.read(cx).part();
-        let show_titlebar =
-            self.titlebar_shown || focus_titlebar || titlebar.contains_focus(window, cx);
-        if focus_titlebar {
-            let previous = window.focused(cx);
-            window.defer(cx, move |window, cx| {
-                if window.focused(cx) == previous {
-                    titlebar.focus(window, cx);
-                }
-            });
-        }
         let theme = Theme::get(cx);
         div()
             .relative()
@@ -210,15 +194,6 @@ impl Render for Workbench {
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
-            .when(overlay_titlebar, |root| {
-                root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                    let shown = titlebar_shown_at(event.position.y, this.titlebar_shown);
-                    if shown != this.titlebar_shown {
-                        this.titlebar_shown = shown;
-                        cx.notify();
-                    }
-                }))
-            })
             .on_action(|_: &ExportDiagnostics, window, cx| crate::diagnostics::export(window, cx))
             .on_action(|_: &OpenLogsFolder, window, cx| {
                 crate::diagnostics::open_logs_folder(window, cx)
@@ -242,39 +217,17 @@ impl Render for Workbench {
                             .role(Role::Group)
                             .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
                     })
-                    .when(!overlay_titlebar, |content| {
-                        content.child(self.titlebar.clone())
-                    })
+                    .when(!full_screen, |content| content.child(self.titlebar.clone()))
                     .children(notices)
                     .child(div().flex_1().min_h_0().children(active)),
             )
-            .when(overlay_titlebar && show_titlebar, |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .bg(theme.chrome())
-                        .child(self.titlebar.clone()),
-                )
-            })
             .children(pairing)
     }
 }
 
-/// Whether a full-screen window shows its titlebar with the pointer at `y`: once the pointer
-/// reaches the top edge, until it leaves the titlebar.
-fn titlebar_shown_at(y: Pixels, shown: bool) -> bool {
-    y <= REVEAL_EDGE || (shown && y <= crate::theme::size::TITLEBAR)
-}
-
-/// How close to the top of the screen the pointer brings a full-screen titlebar back.
-const REVEAL_EDGE: Pixels = px(2.);
-
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{KeyBinding, TestAppContext};
+    use gpui_kit::{KeyBinding, TestAppContext, px};
 
     use super::*;
     use crate::{
@@ -283,15 +236,6 @@ mod tests {
         theme::Scheme,
         workbench::remote::RemoteTab,
     };
-
-    #[test]
-    fn a_full_screen_titlebar_shows_from_the_top_edge_until_the_pointer_leaves_it() {
-        let titlebar = crate::theme::size::TITLEBAR;
-        assert!(!titlebar_shown_at(px(40.), false));
-        assert!(titlebar_shown_at(px(0.), false));
-        assert!(titlebar_shown_at(titlebar - px(1.), true));
-        assert!(!titlebar_shown_at(titlebar + px(1.), true));
-    }
 
     fn devices_window(
         cx: &mut TestAppContext,
@@ -324,33 +268,39 @@ mod tests {
     }
 
     #[gpui::test]
-    fn f6_reveals_full_screen_tabs_without_a_pointer(cx: &mut TestAppContext) {
+    fn full_screen_hides_the_tabs_and_keeps_the_keyboard_in_the_view(cx: &mut TestAppContext) {
         use gpui_kit::base::test_support::snapshots;
 
         let (_, cx) = devices_window(cx);
-        cx.update(|window, _| window.toggle_fullscreen());
-        cx.run_until_parked();
+        // Whether the Home tab is drawn, and then whether it has the keyboard.
         let home = |cx: &mut gpui_kit::VisualTestContext| {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                assert!(window.is_fullscreen());
                 snapshots(window)
                     .iter()
                     .find(|el| el.label() == Some("Home"))
-                    .and_then(|el| el.focused())
+                    .map(|el| el.focused() == Some(true))
             })
         };
+        cx.simulate_keystrokes("f6");
+        assert_eq!(home(cx), Some(true));
+        let toggle = match Platform::CURRENT {
+            Platform::MacOs => "ctrl-cmd-f",
+            Platform::Windows | Platform::Linux => "f11",
+        };
+        cx.simulate_keystrokes(toggle);
         assert_eq!(home(cx), None);
-        cx.simulate_keystrokes("f6");
-        assert_eq!(home(cx), Some(true));
-        cx.simulate_keystrokes("f6");
-        assert_eq!(home(cx), None, "focus has moved into Devices");
-        cx.simulate_keystrokes("shift-f6");
-        assert_eq!(home(cx), Some(true));
+        for keys in ["f6", "f6", "shift-f6"] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(home(cx), None, "{keys} has no tabs to go to");
+        }
+        cx.simulate_keystrokes(toggle);
+        assert_eq!(home(cx), Some(false));
+        cx.update(|window, _| assert!(!window.is_fullscreen()));
     }
 
     #[gpui::test]
-    fn full_screen_host_actions_stay_below_tabs_and_name_every_peer(cx: &mut TestAppContext) {
+    fn full_screen_shows_host_actions_and_names_every_peer(cx: &mut TestAppContext) {
         use gpui_kit::{base::test_support::snapshots, size};
         let (_, cx) = devices_window(cx);
         cx.simulate_resize(size(px(1024.), px(720.)));
@@ -386,7 +336,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("f6 f6");
+        cx.simulate_keystrokes("f6");
         let cancel = "Cancel the restart requested by Studio Mac";
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -403,7 +353,6 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing control {label}"))
             };
             assert_eq!(control(cancel).focused(), Some(true));
-            assert!(control(cancel).bounds().top() >= crate::theme::size::TITLEBAR);
             assert!(
                 control("Decline the request from Build box").bounds().top()
                     > control(cancel).bounds().bottom()
