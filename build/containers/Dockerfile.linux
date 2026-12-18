@@ -1,17 +1,17 @@
 # The Linux container: builds and tests the workspace on Debian, apart from the
 # checkout it is given. Build and run it from the checkout:
-#   docker build -f build/containers/Dockerfile.linux -t vnilink-linux .
-#   docker run --rm -v "$PWD:/source:ro" vnilink-linux
+#   docker build -f build/containers/Dockerfile.linux -t skywalk-linux .
+#   docker run --rm -v "$PWD:/source:ro" skywalk-linux
 FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254
-ENV DEBIAN_FRONTEND=noninteractive VNILINK_TEST_CONTAINER=1
+ENV DEBIAN_FRONTEND=noninteractive SKYWALK_TEST_CONTAINER=1
 COPY build/packages/debian.txt /tmp/debian.txt
 RUN apt-get update \
     && grep -v '^#' /tmp/debian.txt | xargs apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* /tmp/debian.txt \
     && rustup component add rustfmt clippy
-COPY build/containers/linux-entrypoint.sh /usr/local/bin/vnilink-tests
-RUN chmod +x /usr/local/bin/vnilink-tests
-RUN useradd --create-home --uid 1000 vnilink && mkdir -p /usr/local/cargo/git /usr/local/cargo/registry
+COPY build/containers/linux-entrypoint.sh /usr/local/bin/skywalk-tests
+RUN chmod +x /usr/local/bin/skywalk-tests
+RUN useradd --create-home --uid 1000 skywalk && mkdir -p /usr/local/cargo/git /usr/local/cargo/registry
 # Large native test executables must not link concurrently in Docker Desktop.
 ENV CARGO_BUILD_JOBS=1
-ENTRYPOINT ["/usr/local/bin/vnilink-tests"]
+ENTRYPOINT ["/usr/local/bin/skywalk-tests"]

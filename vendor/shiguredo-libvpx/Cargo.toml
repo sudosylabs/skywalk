@@ -36,7 +36,7 @@ repository = "https://github.com/shiguredo/libvpx-rs"
 [package.metadata.external-dependencies.libvpx]
 url = "https://github.com/webmproject/libvpx"
 version = "v1.16.0"
-# VniLink: the commit the tag must name, and each prebuilt archive's SHA-256 (VNILINK.md).
+# Skywalk: the commit the tag must name, and each prebuilt archive's SHA-256 (SKYWALK.md).
 commit = "1024874c5919305883187e2953de8fcb4c3d7fa6"
 
 [package.metadata.external-dependencies.libvpx.prebuilt-sha256]

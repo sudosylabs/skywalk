@@ -1,6 +1,6 @@
-# `cargo xtask bundle` makes the shippable application; see crates/vnilink-xtask.
+# `cargo xtask bundle` makes the shippable application; see crates/skywalk-xtask.
 [alias]
-xtask = "run --quiet --package vnilink-xtask --"
+xtask = "run --quiet --package skywalk-xtask --"
 
 # Native video libraries and Rust use one ABI on Windows.
 [target.x86_64-pc-windows-gnu]

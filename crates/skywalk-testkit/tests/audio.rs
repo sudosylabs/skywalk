@@ -1,0 +1,395 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! The audio services alone: the host's system sound and microphone heard
+//! on the controller, each under its own grant.
+
+use expect_test::expect;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+
+use skywalk::audio::{
+    AudioBackend, AudioConfig, AudioDevice, AudioKind, AudioSource, HostAudioFactory,
+};
+use skywalk::{BackendStartup, Error, ServiceKind, SessionPhase};
+use skywalk_testkit::audio::{self, check, config, encoder, packet, AudioHost, Stop};
+use skywalk_testkit::{lock, traced, wait_for, TestResult, DEFAULT_WAIT};
+
+/// System sound and the microphone each arrive exactly as sent, and
+/// closing the microphone leaves system sound playing, and Files and the
+/// connection open.
+#[test]
+fn each_source_arrives_as_sent_and_closes_alone() -> TestResult {
+    let trace = traced();
+    check(
+        &trace,
+        &[(AudioKind::Microphone, Stop::ViewerCloses)],
+        expect![[r#"
+        controller:
+          audio: audio ended closed_here=true dropped=0 kind=Microphone service=3
+        host:
+          audio: audio opened channels=2 kind=System service=1 voice=false
+          audio: audio opened channels=2 kind=Microphone service=2 voice=false
+          audio: audio stream ended ended=viewer closed kind=Microphone service=2
+    "#]],
+    )
+}
+
+#[test]
+fn replacing_or_withdrawing_one_sound_keeps_the_other_playing() -> TestResult {
+    let _trace = traced();
+    for (changed, kept) in [
+        (AudioKind::Microphone, AudioKind::System),
+        (AudioKind::System, AudioKind::Microphone),
+    ] {
+        let host = AudioHost::start(&[ServiceKind::SystemAudio, ServiceKind::Microphone])?;
+        let first = host.open(changed)?;
+        let other = host.open(kept)?;
+        let source = host.audio.latest(changed);
+        let mut encoding = encoder();
+        host.assert_arrives(kept, &other, &mut encoding)?;
+        let hosting = &host.pair.host.core;
+        let replacement = Arc::new(audio::StandInAudio::default());
+        hosting.set_audio_source_factory(changed, Some(replacement.clone()))?;
+        wait_for("the previous sound to stop", DEFAULT_WAIT, || {
+            (first.is_cancelled() && source.is_cancelled()).then_some(())
+        });
+        host.assert_arrives(kept, &other, &mut encoding)?;
+        let next = host.open(changed)?;
+        let source = replacement.latest(changed);
+        hosting.set_audio_source_factory(changed, None)?;
+        wait_for("the withdrawn sound to stop", DEFAULT_WAIT, || {
+            (next.is_cancelled() && source.is_cancelled()).then_some(())
+        });
+        let support = host
+            .pair
+            .controller
+            .core
+            .remote_service_support(host.connection.id, host.connection.generation)?;
+        assert_eq!(support.system_audio, kept == AudioKind::System);
+        assert_eq!(support.microphone, kept == AudioKind::Microphone);
+        host.assert_arrives(kept, &other, &mut encoding)?;
+        assert!(host.connection_active());
+    }
+    Ok(())
+}
+
+/// The host offers both sounds before it shares either, lists the devices
+/// of a sound only once it shares it, and the microphone needs its own
+/// grant: system sound alone neither lists nor opens it.
+#[test]
+fn the_microphone_needs_its_own_grant() -> TestResult {
+    let _trace = traced();
+    let host = AudioHost::start(&[])?;
+    let (hosting, controller) = (&host.pair.host.core, &host.pair.controller.core);
+    let connection = &host.connection;
+    let support = controller.remote_service_support(connection.id, connection.generation)?;
+    assert!(
+        support.system_audio && support.microphone,
+        "a host with an audio backend offers both sounds: {support:?}"
+    );
+    assert!(
+        matches!(
+            controller.remote_audio_devices(
+                connection.id,
+                connection.generation,
+                AudioKind::System
+            ),
+            Err(Error::Unauthorized)
+        ),
+        "system sound the host does not share lists no devices"
+    );
+    hosting.set_service_sharing(ServiceKind::SystemAudio, true)?;
+    assert!(
+        !hosting
+            .service_permissions(&host.pair.controller.endpoint())?
+            .microphone,
+        "sharing system sound does not grant the microphone"
+    );
+    assert!(
+        matches!(
+            controller.remote_audio_devices(
+                connection.id,
+                connection.generation,
+                AudioKind::Microphone
+            ),
+            Err(Error::Unauthorized)
+        ),
+        "a microphone the host does not share lists no devices"
+    );
+    assert_eq!(
+        controller.remote_audio_devices(connection.id, connection.generation, AudioKind::System)?,
+        vec![host.audio.devices()?[0].clone()],
+        "shared system sound lists the host's system sound alone"
+    );
+    assert!(
+        host.open(AudioKind::System).is_ok(),
+        "shared system sound opens"
+    );
+    assert!(
+        matches!(host.open(AudioKind::Microphone), Err(Error::Unauthorized)),
+        "a microphone the host does not share does not open"
+    );
+    Ok(())
+}
+
+/// An audio service opens the sound of its own kind, once.
+#[test]
+fn an_audio_service_opens_its_own_kind_once() -> TestResult {
+    let trace = traced();
+    let host = AudioHost::start(&[ServiceKind::SystemAudio, ServiceKind::Microphone])?;
+    let controller = &host.pair.controller.core;
+    let owner = host.pair.attach(&host.connection, ServiceKind::SystemAudio);
+    assert!(
+        matches!(
+            controller.open_audio_service(
+                owner.id,
+                owner.generation,
+                config(AudioKind::Microphone)
+            ),
+            Err(Error::InvalidSetting(_))
+        ),
+        "a system sound service does not open the microphone"
+    );
+    let _system =
+        controller.open_audio_service(owner.id, owner.generation, config(AudioKind::System))?;
+    assert!(
+        matches!(
+            controller.open_audio_service(owner.id, owner.generation, config(AudioKind::System)),
+            Err(Error::Busy)
+        ),
+        "a service opens its sound once"
+    );
+    trace.wait_for_records("audio opened", 1);
+    skywalk_testkit::assert_story(
+        expect![[r#"
+        host:
+          audio: audio opened channels=2 kind=System service=1 voice=false
+    "#]],
+        || trace.story(&["audio"]),
+    );
+    Ok(())
+}
+
+/// A host that stops sharing its microphone stops the microphone alone:
+/// system sound keeps arriving as sent, and Files and the connection stay;
+/// closing system sound then stops it and still leaves them.
+#[test]
+fn withdrawing_the_microphone_stops_it_alone() -> TestResult {
+    let trace = traced();
+    check(
+        &trace,
+        &[
+            (AudioKind::Microphone, Stop::HostWithdraws),
+            (AudioKind::System, Stop::ViewerCloses),
+        ],
+        expect![[r#"
+        controller:
+          audio: audio ended closed_here=false dropped=0 ended=withdrawn kind=Microphone service=3
+          audio: audio ended closed_here=true dropped=0 kind=System service=2
+        host:
+          audio: audio opened channels=2 kind=System service=1 voice=false
+          audio: audio opened channels=2 kind=Microphone service=2 voice=false
+          audio: audio stream ended ended=service closed kind=Microphone service=2
+          audio: audio stream ended ended=viewer closed kind=System service=1
+    "#]],
+    )
+}
+
+/// A microphone that opens on the host only once its grant is withdrawn,
+/// as an operating system call that finishes late.
+struct OpensLate {
+    entered: SyncSender<BackendStartup>,
+    release: Mutex<Receiver<()>>,
+    source: Arc<AudioSource>,
+}
+
+impl HostAudioFactory for OpensLate {
+    fn supports(&self, kind: AudioKind) -> bool {
+        kind == AudioKind::Microphone
+    }
+
+    fn devices(&self) -> Result<Vec<AudioDevice>, Error> {
+        Ok(vec![AudioDevice {
+            id: config(AudioKind::Microphone).device_id,
+            name: "Late microphone".into(),
+            kind: AudioKind::Microphone,
+        }])
+    }
+
+    fn open(&self, config: AudioConfig, startup: BackendStartup) -> Result<AudioBackend, Error> {
+        self.entered
+            .send(startup)
+            .expect("the test waits for the open");
+        lock(&self.release)
+            .recv_timeout(DEFAULT_WAIT)
+            .expect("the test releases the open");
+        AudioBackend::new(config, Arc::clone(&self.source))
+    }
+}
+
+/// A microphone whose grant is withdrawn while it starts learns it from its
+/// startup, and once it opens anyway it is released unused: the viewer's
+/// open fails, and Files and the connection stay.
+#[test]
+fn a_microphone_withdrawn_while_it_starts_is_released_unused() -> TestResult {
+    let trace = traced();
+    let (entered, entering) = sync_channel(1);
+    let (release, released) = sync_channel(1);
+    let source = AudioSource::new();
+    source.publish(packet(&mut encoder()))?;
+    let (pair, connection) = audio::connect(
+        &[ServiceKind::Microphone],
+        Arc::new(OpensLate {
+            entered,
+            release: Mutex::new(released),
+            source: Arc::clone(&source),
+        }),
+    )?;
+    let files = pair.attach(&connection, ServiceKind::Files);
+    let files = pair
+        .controller
+        .core
+        .service_lease(files.id, files.generation)?;
+    let owner = pair.attach(&connection, ServiceKind::Microphone);
+    std::thread::scope(|scope| -> TestResult {
+        let opening = scope.spawn(|| {
+            pair.controller.core.open_audio_service(
+                owner.id,
+                owner.generation,
+                config(AudioKind::Microphone),
+            )
+        });
+        let startup = entering.recv_timeout(DEFAULT_WAIT)?;
+        pair.host
+            .core
+            .set_service_sharing(ServiceKind::Microphone, false)?;
+        wait_for(
+            "the startup to learn its grant is withdrawn",
+            DEFAULT_WAIT,
+            || matches!(startup.check(), Err(Error::NoSession)).then_some(()),
+        );
+        release.send(())?;
+        assert!(
+            opening.join().map_err(|_| "the open panicked")?.is_err(),
+            "a microphone that opened after its grant was withdrawn is not admitted"
+        );
+        Ok(())
+    })?;
+    wait_for("the late microphone to be released", DEFAULT_WAIT, || {
+        source.is_cancelled().then_some(())
+    });
+    assert!(!files.is_cancelled(), "a released microphone leaves Files");
+    assert!(
+        pair.controller
+            .core
+            .controller_session(connection.id)
+            .is_ok_and(|session| session.phase == SessionPhase::Active),
+        "a released microphone keeps the connection"
+    );
+    skywalk_testkit::assert_story(
+        expect![[r#"
+        host:
+          audio: audio stream ended ended=service closed kind=Microphone service=1
+    "#]],
+        || trace.story(&["audio"]),
+    );
+    Ok(())
+}
+
+/// A viewer that does not keep up loses the oldest packets, and the loss
+/// is counted where it happened rather than hidden.
+#[test]
+fn packets_a_slow_viewer_misses_are_counted() -> TestResult {
+    let trace = traced();
+    let host = AudioHost::start(&[ServiceKind::SystemAudio])?;
+    let system = host.open(AudioKind::System)?;
+    let mut encoding = encoder();
+    let source = host.audio.latest(AudioKind::System);
+    // Far more than any queue on the way holds, sent at once and never read.
+    for _ in 0..200 {
+        source.publish(packet(&mut encoding))?;
+    }
+    // Every packet that was kept has gone to the viewer, who reads none.
+    wait_for("the host to send what it kept", DEFAULT_WAIT, || {
+        (source.queued() == 0).then_some(())
+    });
+    system.close();
+    let ended = wait_for("the audio to end", DEFAULT_WAIT, || {
+        let ended = trace.named("audio ended");
+        (!ended.is_empty()).then_some(ended)
+    });
+    let dropped = ended[0]["dropped"].as_u64().unwrap_or(0) + source.dropped();
+    assert!(
+        dropped > 0,
+        "200 unread packets were dropped without a count: {ended:?}"
+    );
+    Ok(())
+}
+
+/// A list that finishes after the owner changes selections must not
+/// disclose the retired devices. Changing only system sound keeps it valid.
+#[test]
+fn a_pending_microphone_list_belongs_to_its_own_selection() -> TestResult {
+    struct Listing {
+        entered: SyncSender<()>,
+        release: Mutex<Receiver<()>>,
+    }
+    impl HostAudioFactory for Listing {
+        fn supports(&self, _: AudioKind) -> bool {
+            true
+        }
+
+        fn devices(&self) -> Result<Vec<AudioDevice>, Error> {
+            self.entered.send(()).expect("the list is awaited");
+            lock(&self.release)
+                .recv_timeout(DEFAULT_WAIT)
+                .expect("the list is released");
+            audio::StandInAudio::default().devices()
+        }
+
+        fn open(&self, _: AudioConfig, _: BackendStartup) -> Result<AudioBackend, Error> {
+            unreachable!("listing should not open a sound source")
+        }
+    }
+
+    let _trace = traced();
+    let (entered, entering) = sync_channel(1);
+    let (release, released) = sync_channel(1);
+    let (pair, connection) = audio::connect(
+        &[ServiceKind::Microphone],
+        Arc::new(Listing {
+            entered,
+            release: Mutex::new(released),
+        }),
+    )?;
+    for changed in [AudioKind::System, AudioKind::Microphone] {
+        std::thread::scope(|scope| -> TestResult {
+            let listing = scope.spawn(|| {
+                pair.controller.core.remote_audio_devices(
+                    connection.id,
+                    connection.generation,
+                    AudioKind::Microphone,
+                )
+            });
+            entering.recv_timeout(DEFAULT_WAIT)?;
+            pair.host.core.set_audio_source_factory(changed, None)?;
+            release.send(())?;
+            let result = listing.join().map_err(|_| "the list panicked")?;
+            if changed == AudioKind::Microphone {
+                assert!(
+                    result.is_err(),
+                    "the old microphone list is no longer shared"
+                );
+            } else {
+                assert_eq!(result?.len(), 1);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

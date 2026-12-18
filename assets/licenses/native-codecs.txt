@@ -16,11 +16,11 @@ notices and terms continue to apply to their respective components.
 To replace the decoder:
 1. Modify relink/source/vendor/hevc/libde265-1.1.3.
 2. From relink/source, run:
-   cargo build --locked --release --target-dir target/relink -p vnilink-workbench
+   cargo build --locked --release --target-dir target/relink -p skywalk-workbench
    (on Windows, add --target x86_64-pc-windows-gnu).
 3. Close VniLink and replace its executable with the result:
-   macOS and Linux: target/relink/release/vnilink-workbench
-   Windows: target/relink/x86_64-pc-windows-gnu/release/vnilink-workbench.exe
+   macOS and Linux: target/relink/release/skywalk-workbench
+   Windows: target/relink/x86_64-pc-windows-gnu/release/skywalk-workbench.exe
 
 Build prerequisites: the Rust version in rust-toolchain.toml, C/C++ compilers,
 CMake and libclang. Windows builds use Rust x86_64-pc-windows-gnu and the

@@ -1,4 +1,4 @@
-// Modified by Sudosy Labs for native VniLink video presentation.
+// Modified by Sudosy Labs for native Skywalk video presentation.
 // Modified by Longbridge for gpui-fast.
 #[path = "fast/frame.rs"]
 mod fast_frame;

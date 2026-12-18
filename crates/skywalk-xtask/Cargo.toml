@@ -1,0 +1,15 @@
+[package]
+name = "skywalk-xtask"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+rust-version.workspace = true
+description = "Builds VniLink's shippable application from the workspace: `cargo xtask bundle`."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"

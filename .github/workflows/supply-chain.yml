@@ -6,9 +6,9 @@ name: supply-chain
 on:
   push:
     branches: [main]
-    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/vnilink/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
+    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
   pull_request:
-    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/vnilink/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
+    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
   workflow_dispatch:
   schedule:
     - cron: '17 4 * * 1'
@@ -38,11 +38,11 @@ jobs:
           cargo audit --json |
             jq -e '{database, vulnerabilities: .vulnerabilities.list, warnings: [.warnings[][] | .advisory.id]} |
               select(.database."last-commit" != null)'
-          cargo audit --no-fetch --file crates/vnilink/fuzz/Cargo.lock
+          cargo audit --no-fetch --file crates/skywalk/fuzz/Cargo.lock
       - name: Record license declarations for review
         run: |
           set -euo pipefail
-          for manifest in Cargo.toml crates/vnilink/fuzz/Cargo.toml; do
+          for manifest in Cargo.toml crates/skywalk/fuzz/Cargo.toml; do
             cargo metadata --format-version 1 --manifest-path "$manifest" --locked |
               jq -er '.packages[] | [.name, .version, (.license // .license_file // "REVIEW")] | @tsv' |
               sort -u

@@ -24,17 +24,17 @@ resources="$app/Contents/Resources"
 metadata="$resources/relink/build.json"
 codesign --verify --strict "$app"
 test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$id"
-program="$CARGO_TARGET_DIR/$target/$profile/vnilink-workbench"
+program="$CARGO_TARGET_DIR/$target/$profile/skywalk-workbench"
 digest=$(shasum -a 256 "$program" | cut -d' ' -f1)
 jq -e --arg digest "$digest" --arg target "$target" --arg profile "$profile" --argjson dev "$dev" \
     '.beforeSigningSha256 == $digest and .target == $target and .profile == $profile and .devChannel == $dev' \
     "$metadata"
 test -s "$resources/licenses/native-codecs/libde265-lgpl.txt"
-test -s "$resources/licenses/vnilink.txt"
+test -s "$resources/licenses/skywalk.txt"
 test -s "$resources/licenses/phosphor-icons.txt"
 # Never execute commands extracted from a notice.
 args=(--locked --profile "$profile" --target "$target" ${features[@]+"${features[@]}"}
-    --target-dir target/relink -p vnilink-workbench --bin vnilink-workbench)
+    --target-dir target/relink -p skywalk-workbench --bin skywalk-workbench)
 grep -Fx "   cargo build ${args[*]}" "$resources/licenses/native-codecs/native-codecs.txt"
 scratch=$(mktemp -d)
 echo "Rebuilding in $scratch"
@@ -43,8 +43,8 @@ cd "$scratch/source"
 unset CARGO_TARGET_DIR GIT_DIR GIT_WORK_TREE
 cargo build "${args[@]}" --message-format=json-render-diagnostics > artifacts.jsonl
 jq -es --argjson dev "$dev" '
-    [ .[] | select(.reason == "compiler-artifact" and .target.name == "vnilink-workbench"
+    [ .[] | select(.reason == "compiler-artifact" and .target.name == "skywalk-workbench"
         and .executable != null) ] |
     length == 1 and (.[0].features | contains(["dev-channel"])) == $dev
 ' artifacts.jsonl
-lipo "target/relink/$target/$profile/vnilink-workbench" -verify_arch arm64
+lipo "target/relink/$target/$profile/skywalk-workbench" -verify_arch arm64

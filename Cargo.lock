@@ -9385,6 +9385,241 @@ dependencies = [
 ]
 
 [[package]]
+name = "skywalk"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "bytes",
+ "enigo",
+ "futures-core",
+ "iroh",
+ "iroh-relay",
+ "jpeg-decoder",
+ "jpeg-encoder",
+ "libc",
+ "loom",
+ "nix 0.28.0",
+ "notify 8.2.1",
+ "portable-pty",
+ "rand 0.10.3",
+ "reed-solomon-simd",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "skywalk-audio",
+ "skywalk-rename",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "trash",
+ "x11rb 0.14.0",
+ "zstd",
+]
+
+[[package]]
+name = "skywalk-app"
+version = "0.0.1"
+dependencies = [
+ "arboard",
+ "chacha20poly1305",
+ "dirs",
+ "getrandom 0.2.17",
+ "keyring",
+ "libc",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "skywalk",
+ "skywalk-audio",
+ "skywalk-linux",
+ "skywalk-log",
+ "skywalk-macos",
+ "skywalk-media",
+ "skywalk-windows",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows 0.61.3",
+ "windows 0.62.2",
+ "zeroize",
+]
+
+[[package]]
+name = "skywalk-audio"
+version = "0.0.1"
+dependencies = [
+ "cpal",
+ "opus",
+ "rtrb",
+ "rubato",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "skywalk-hevc"
+version = "0.0.1"
+dependencies = [
+ "cc",
+ "shiguredo_cmake",
+]
+
+[[package]]
+name = "skywalk-linux"
+version = "0.0.1"
+dependencies = [
+ "ashpd",
+ "futures-util",
+ "jpeg-decoder",
+ "libc",
+ "libloading 0.9.0",
+ "libva",
+ "pipewire",
+ "skywalk",
+ "skywalk-macos",
+ "skywalk-media",
+ "tokio",
+ "tracing",
+ "v4l",
+ "x11rb 0.14.0",
+ "zbus 5.19.0",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "skywalk-log"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "skywalk-macos"
+version = "0.0.1"
+dependencies = [
+ "apple-cf",
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "opus",
+ "screencapturekit 11.0.0",
+ "skywalk",
+ "skywalk-audio",
+ "skywalk-media",
+ "tracing",
+ "videotoolbox",
+]
+
+[[package]]
+name = "skywalk-media"
+version = "0.0.1"
+dependencies = [
+ "nix 0.28.0",
+ "serde_json",
+ "shiguredo_aom",
+ "shiguredo_libvpx",
+ "skywalk",
+ "skywalk-hevc",
+ "skywalk-rename",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "skywalk-rename"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "skywalk-testkit"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "expect-test",
+ "iroh-relay",
+ "libc",
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "skywalk",
+ "skywalk-audio",
+ "skywalk-linux",
+ "skywalk-log",
+ "skywalk-macos",
+ "skywalk-media",
+ "skywalk-windows",
+ "syn 2.0.119",
+ "tempfile",
+ "tokio",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "skywalk-windows"
+version = "0.0.1"
+dependencies = [
+ "skywalk",
+ "skywalk-media",
+ "tokio",
+ "tracing",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
+]
+
+[[package]]
+name = "skywalk-workbench"
+version = "0.0.1"
+dependencies = [
+ "alacritty_terminal",
+ "dirs",
+ "fluent-typed",
+ "futures",
+ "gpui-fast-apple",
+ "gpui-fast-d3d11",
+ "gpui-kit",
+ "jiff 1.1.0",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-service-management",
+ "png",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "skywalk-app",
+ "skywalk-log",
+ "sys-locale",
+ "tempfile",
+ "tracing",
+ "windows 0.62.2",
+ "windows-registry 0.6.1",
+]
+
+[[package]]
+name = "skywalk-xtask"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10637,241 +10872,6 @@ checksum = "e9e3873dc5eb56496b2dc65af88d46bc09ceabdb14d71d17128afe1181f1b0b8"
 dependencies = [
  "apple-cf",
  "doom-fish-utils",
-]
-
-[[package]]
-name = "vnilink"
-version = "0.0.1"
-dependencies = [
- "blake3",
- "bytes",
- "enigo",
- "futures-core",
- "iroh",
- "iroh-relay",
- "jpeg-decoder",
- "jpeg-encoder",
- "libc",
- "loom",
- "nix 0.28.0",
- "notify 8.2.1",
- "portable-pty",
- "rand 0.10.3",
- "reed-solomon-simd",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "trash",
- "vnilink-audio",
- "vnilink-rename",
- "x11rb 0.14.0",
- "zstd",
-]
-
-[[package]]
-name = "vnilink-app"
-version = "0.0.1"
-dependencies = [
- "arboard",
- "chacha20poly1305",
- "dirs",
- "getrandom 0.2.17",
- "keyring",
- "libc",
- "objc2-core-foundation",
- "objc2-core-video",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "thiserror 2.0.21",
- "tracing",
- "vnilink",
- "vnilink-audio",
- "vnilink-linux",
- "vnilink-log",
- "vnilink-macos",
- "vnilink-media",
- "vnilink-windows",
- "windows 0.61.3",
- "windows 0.62.2",
- "zeroize",
-]
-
-[[package]]
-name = "vnilink-audio"
-version = "0.0.1"
-dependencies = [
- "cpal",
- "opus",
- "rtrb",
- "rubato",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "vnilink-hevc"
-version = "0.0.1"
-dependencies = [
- "cc",
- "shiguredo_cmake",
-]
-
-[[package]]
-name = "vnilink-linux"
-version = "0.0.1"
-dependencies = [
- "ashpd",
- "futures-util",
- "jpeg-decoder",
- "libc",
- "libloading 0.9.0",
- "libva",
- "pipewire",
- "tokio",
- "tracing",
- "v4l",
- "vnilink",
- "vnilink-macos",
- "vnilink-media",
- "x11rb 0.14.0",
- "zbus 5.19.0",
- "zune-jpeg",
-]
-
-[[package]]
-name = "vnilink-log"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "vnilink-macos"
-version = "0.0.1"
-dependencies = [
- "apple-cf",
- "block2 0.6.2",
- "dispatch2",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-av-foundation",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "opus",
- "screencapturekit 11.0.0",
- "tracing",
- "videotoolbox",
- "vnilink",
- "vnilink-audio",
- "vnilink-media",
-]
-
-[[package]]
-name = "vnilink-media"
-version = "0.0.1"
-dependencies = [
- "nix 0.28.0",
- "serde_json",
- "shiguredo_aom",
- "shiguredo_libvpx",
- "thiserror 2.0.21",
- "tracing",
- "vnilink",
- "vnilink-hevc",
- "vnilink-rename",
-]
-
-[[package]]
-name = "vnilink-rename"
-version = "0.0.1"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vnilink-testkit"
-version = "0.0.1"
-dependencies = [
- "blake3",
- "expect-test",
- "iroh-relay",
- "libc",
- "proc-macro2",
- "serde",
- "serde_json",
- "syn 2.0.119",
- "tempfile",
- "tokio",
- "vnilink",
- "vnilink-audio",
- "vnilink-linux",
- "vnilink-log",
- "vnilink-macos",
- "vnilink-media",
- "vnilink-windows",
- "windows 0.61.3",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vnilink-windows"
-version = "0.0.1"
-dependencies = [
- "tokio",
- "tracing",
- "vnilink",
- "vnilink-media",
- "windows 0.61.3",
- "windows-core 0.61.2",
-]
-
-[[package]]
-name = "vnilink-workbench"
-version = "0.0.1"
-dependencies = [
- "alacritty_terminal",
- "dirs",
- "fluent-typed",
- "futures",
- "gpui-fast-apple",
- "gpui-fast-d3d11",
- "gpui-kit",
- "jiff 1.1.0",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-video",
- "objc2-service-management",
- "png",
- "raw-window-handle",
- "serde",
- "serde_json",
- "sys-locale",
- "tempfile",
- "tracing",
- "vnilink-app",
- "vnilink-log",
- "windows 0.62.2",
- "windows-registry 0.6.1",
-]
-
-[[package]]
-name = "vnilink-xtask"
-version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

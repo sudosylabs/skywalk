@@ -1,0 +1,81 @@
+[package]
+name = "skywalk-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Application adapters for the VniLink shared library"
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "skywalk_app"
+crate-type = ["rlib"]
+
+[features]
+# Developer-only installation reset binary. Normal application builds omit it.
+reset-installation = []
+# Loopback fixture for native workbench integration tests.
+test-probes = []
+
+[dependencies]
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+skywalk = { path = "../skywalk" }
+skywalk-audio = { path = "../skywalk-audio", features = ["native"] }
+skywalk-media = { path = "../skywalk-media" }
+arboard = { version = "=3.6.1", default-features = false, features = ["wayland-data-control"] }
+thiserror = "2"
+serde = { version = "=1.0.230", features = ["derive"] }
+skywalk-log = { path = "../skywalk-log" }
+# The encrypted installation store (`installation`).
+chacha20poly1305 = "=0.11.0"
+getrandom = "=0.2.17"
+# `hooks` is compiled so tests can turn COMMIT into a rollback. Production
+# never registers a hook.
+rusqlite = { version = "=0.44.0", features = ["bundled", "limits", "hooks"] }
+sha2 = "=0.11.0"
+zeroize = "=1.9.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.189"
+
+# Where the installation store lives off Linux (`installation::paths`).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+dirs = "=5.0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+skywalk-macos = { path = "../skywalk-macos" }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVPixelBuffer", "CVBuffer", "CVImageBuffer"] }
+keyring = { version = "=3.6.3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+skywalk-linux = { path = "../skywalk-linux" }
+keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+skywalk-windows = { path = "../skywalk-windows" }
+windows-render = { package = "windows", version = "=0.62.2", features = ["Win32_Graphics_Direct3D11"] }
+keyring = { version = "=3.6.3", features = ["windows-native"] }
+windows = { version = "=0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+[[bin]]
+name = "skywalk-reset-installation"
+path = "src/bin/skywalk-reset-installation.rs"
+required-features = ["reset-installation"]
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+# The core's probes, for this crate's own tests of the store and the core.
+skywalk = { path = "../skywalk", features = ["test-probes"] }

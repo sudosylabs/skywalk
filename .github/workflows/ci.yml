@@ -43,8 +43,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: macos
-      - run: cargo clippy --locked --workspace --exclude vnilink-linux --exclude vnilink-windows --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-linux --exclude vnilink-windows
+      - run: cargo clippy --locked --workspace --exclude skywalk-linux --exclude skywalk-windows --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-linux --exclude skywalk-windows
 
   # The application as a Mac installs it: built in release, bundled with an ad-hoc signature
   # and put in a disk image, which the run keeps for a week.
@@ -68,7 +68,7 @@ jobs:
         run: bash build/check-macos-bundle.sh "${{ matrix.channel }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: vnilink-macos-${{ matrix.channel }}
+          name: skywalk-macos-${{ matrix.channel }}
           path: target/bundle/macos/*.dmg
           retention-days: 7
 
@@ -85,8 +85,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ubuntu
-      - run: cargo clippy --locked --workspace --exclude vnilink-macos --exclude vnilink-windows --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-macos --exclude vnilink-windows
+      - run: cargo clippy --locked --workspace --exclude skywalk-macos --exclude skywalk-windows --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-windows
       - run: ./build/linux-session-tests.sh
 
   fedora:
@@ -97,7 +97,7 @@ jobs:
       image: fedora:43@sha256:a651ddf48ea28a06ed4e1e6519f51c9f47e7a5a138722ade87369b8fbb7e5b42
       options: --shm-size=2g --init
     env:
-      VNILINK_TEST_CONTAINER: '1'
+      SKYWALK_TEST_CONTAINER: '1'
     steps:
       - name: Install checkout prerequisites
         run: dnf install -y git tar xz
@@ -117,7 +117,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: fedora
-      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-macos --exclude vnilink-windows
+      - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-windows
       - run: ./build/linux-session-tests.sh
 
   windows:
@@ -145,15 +145,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows
-      - run: cargo clippy --locked --workspace --exclude vnilink-macos --exclude vnilink-linux --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast --workspace --exclude vnilink-macos --exclude vnilink-linux
+      - run: cargo clippy --locked --workspace --exclude skywalk-macos --exclude skywalk-linux --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-linux
 
   loom:
     name: Loom models
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      RUSTFLAGS: --cfg vnilink_loom
+      RUSTFLAGS: --cfg skywalk_loom
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install packages
@@ -164,4 +164,4 @@ jobs:
         with:
           key: loom
       # Optimised: loom runs each model once per interleaving.
-      - run: cargo test --locked --release -p vnilink loom_
+      - run: cargo test --locked --release -p skywalk loom_

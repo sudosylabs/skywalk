@@ -112,7 +112,7 @@ fn download_prebuilt(out_dir: &Path) -> PathBuf {
     }
 
     // SHA256 を検証
-    // VniLink: checked against the hash recorded in Cargo.toml, not one fetched beside the archive.
+    // Skywalk: checked against the hash recorded in Cargo.toml, not one fetched beside the archive.
     verify_sha256(&archive_path, &pinned_prebuilt_sha256(&target));
 
     // tar で展開
@@ -714,7 +714,7 @@ fn git_clone_external_lib(build_dir: &Path) {
     if !success {
         panic!("failed to clone {LIB_NAME} repository");
     }
-    // VniLink: a tag can be moved, so the clone must be the commit recorded in Cargo.toml.
+    // Skywalk: a tag can be moved, so the clone must be the commit recorded in Cargo.toml.
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(build_dir.join(LIB_NAME))
@@ -752,7 +752,7 @@ fn get_url_and_version() -> (String, String) {
     }
 }
 
-// VniLink: a field of [package.metadata.external-dependencies.{LIB_NAME}], which must exist.
+// Skywalk: a field of [package.metadata.external-dependencies.{LIB_NAME}], which must exist.
 fn external_dependency() -> shiguredo_toml::Value {
     let cargo_toml = shiguredo_toml::Value::Table(
         shiguredo_toml::from_str(include_str!("Cargo.toml")).expect("failed to parse Cargo.toml"),
@@ -774,7 +774,7 @@ fn external_dependency_field(name: &str) -> String {
         .to_string()
 }
 
-// VniLink: the SHA-256 recorded for `target`'s prebuilt archive; a target without one is refused.
+// Skywalk: the SHA-256 recorded for `target`'s prebuilt archive; a target without one is refused.
 fn pinned_prebuilt_sha256(target: &str) -> String {
     external_dependency()
         .get("prebuilt-sha256")

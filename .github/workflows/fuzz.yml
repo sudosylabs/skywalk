@@ -1,7 +1,7 @@
 name: fuzz
 
 # Every fuzz target for a bounded time, nightly and on demand: the parsers of
-# what a peer or a pairing file sends (`vnilink::fuzzing`). A crash fails the
+# what a peer or a pairing file sends (`skywalk::fuzzing`). A crash fails the
 # run and its input is kept as an artifact, to become a regression test
 # beside the parser.
 on:
@@ -30,10 +30,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: fuzz
-          workspaces: crates/vnilink/fuzz
+          workspaces: crates/skywalk/fuzz
       # Each target for a minute; a crash stops the run and leaves its input in artifacts/.
       - name: Run every target
-        working-directory: crates/vnilink/fuzz
+        working-directory: crates/skywalk/fuzz
         run: |
           for target in $(cargo +nightly-2026-12-01 fuzz list); do
             cargo +nightly-2026-12-01 fuzz run "$target" -- -max_total_time=60
@@ -43,5 +43,5 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-artifacts
-          path: crates/vnilink/fuzz/artifacts
+          path: crates/skywalk/fuzz/artifacts
           if-no-files-found: ignore
