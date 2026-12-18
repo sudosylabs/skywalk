@@ -23,7 +23,6 @@ path = [
     "crates/**",
     "assets/*.png",
     "assets/*.svg",
-    "assets/android/**",
     "assets/apple/**",
     "assets/desktop/**",
     "assets/linux/**",

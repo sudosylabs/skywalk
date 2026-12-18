@@ -129,7 +129,7 @@ fn session_of(pid: u32) -> u32 {
 /// process that leaves its parent stays findable under it (Linux only;
 /// elsewhere it does nothing). Call it once, before starting any.
 pub fn adopt_orphans() {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     // SAFETY: PR_SET_CHILD_SUBREAPER takes one integer and changes only
     // whom this process's descendants are reparented to.
     unsafe {
@@ -140,14 +140,14 @@ pub fn adopt_orphans() {
 /// Whether this process adopts its descendants' orphans.
 #[cfg(unix)]
 fn adopts_orphans() -> bool {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     {
         let mut adopts: libc::c_int = 0;
         // SAFETY: PR_GET_CHILD_SUBREAPER writes one integer to the pointer.
         let read = unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut adopts, 0, 0, 0) };
         read == 0 && adopts != 0
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(target_os = "linux"))]
     false
 }
 
