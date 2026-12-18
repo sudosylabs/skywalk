@@ -8,8 +8,7 @@
 //! The product's identity, read from `product.json` at the workspace root: the names, the
 //! application identifier, the invitation file type and what each platform ships.
 //!
-//! Only the fields a bundle needs are read; the workbench's build script reads `appId` from the
-//! same file, so the two never disagree.
+//! The shared channel type supplies the identity used by both the executable and its bundle.
 
 use std::path::Path;
 

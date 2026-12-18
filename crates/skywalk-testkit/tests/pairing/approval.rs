@@ -125,7 +125,7 @@ fn the_controller_waits_while_the_host_owner_types_the_digits() -> TestResult {
     skywalk_testkit::assert_story(
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=300
@@ -150,7 +150,7 @@ fn the_host_rejects_a_control_request_whose_digits_do_not_match() -> TestResult 
         },
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
@@ -202,7 +202,7 @@ fn a_file_without_the_control_switch_does_not_ask_the_host() -> TestResult {
     skywalk_testkit::assert_story(
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
           pairing: pairing file exported allow_control=false direct=1 relays=0 ttl_s=60
@@ -225,7 +225,7 @@ fn rejecting_the_control_request_leaves_the_file_usable() -> TestResult {
         },
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
@@ -258,7 +258,7 @@ fn approving_control_after_the_window_expires_is_refused() -> TestResult {
         },
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=2
@@ -357,10 +357,10 @@ fn remembered_peer_denied_by_global_policy_never_prompts_again() -> TestResult {
         expect![[r#"
         controller:
           pairing: pairing file exported allow_control=false direct=1 relays=0 ttl_s=60
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
-          pairing: pairing file opened bytes=296
+          pairing: pairing file opened bytes=300
           pairing: invitation accepted
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
     "#]],
@@ -383,7 +383,7 @@ fn the_digits_follow_the_connection_not_the_controllers_key() -> TestResult {
         },
         expect![[r#"
             controller:
-              pairing: pairing file opened bytes=284
+              pairing: pairing file opened bytes=288
               pairing: invitation accepted
             host:
               pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
@@ -416,7 +416,7 @@ fn three_wrong_answers_close_the_window() -> TestResult {
         },
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
@@ -469,7 +469,7 @@ fn a_window_shows_a_bounded_number_of_requests() -> TestResult {
         },
         expect![[r#"
             controller:
-              pairing: pairing file opened bytes=284
+              pairing: pairing file opened bytes=288
               pairing: invitation accepted
             host:
               pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60

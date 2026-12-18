@@ -64,7 +64,7 @@ pub const OUTPUT_FILE: &str = "output.txt";
 
 /// What ends that output. The command line that asks for it never holds
 /// it, so the shell's echo of that line is not taken for the end.
-pub const OUTPUT_END: &str = "VNI_42";
+pub const OUTPUT_END: &str = "SKY_42";
 
 /// About `bytes` of full lines that fit [`SIZE`], [`OUTPUT_END`] last, so
 /// the console neither wraps nor reflows them.

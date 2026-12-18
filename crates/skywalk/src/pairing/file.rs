@@ -38,7 +38,7 @@ const HEADER_LEN: usize = 4 + 1 + 4;
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingFile {
     pub bytes: Vec<u8>,
-    /// Three digits to show next to the file.
+    /// Six digits to show next to the file.
     pub check: String,
     /// Unix milliseconds when the invitation inside the file expires.
     pub expires_at_ms: u64,
@@ -62,7 +62,7 @@ impl std::fmt::Debug for PairingFile {
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingPreview {
     pub endpoint_id: String,
-    /// Three digits. They must match the screen that wrote the file.
+    /// Six digits. They must match the screen that wrote the file.
     pub check: String,
     pub expires_at_ms: u64,
     pub(crate) token: String,

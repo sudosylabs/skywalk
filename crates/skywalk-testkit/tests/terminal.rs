@@ -34,11 +34,11 @@ fn a_shell_runs_what_is_typed_and_ends_with_its_exit_code() -> TestResult {
         Typed {
             size: None,
             lines: if cfg!(windows) {
-                &["echo VNI_^READY", "exit 7"]
+                &["echo SKY_^READY", "exit 7"]
             } else {
-                &["printf 'VNI_%s\\n' READY", "exit 7"]
+                &["printf 'SKY_%s\\n' READY", "exit 7"]
             },
-            shows: &["VNI_READY"],
+            shows: &["SKY_READY"],
         },
         expect![[r#"
             host:
@@ -90,11 +90,11 @@ fn text_outside_ascii_passes_intact() -> TestResult {
         Typed {
             size: None,
             lines: if cfg!(windows) {
-                &["chcp 65001 >nul", "echo VNI_^α€", "exit 0"]
+                &["chcp 65001 >nul", "echo SKY_^α€", "exit 0"]
             } else {
-                &["printf 'VNI_\\316\\261\\342\\202\\254\\n'", "exit 0"]
+                &["printf 'SKY_\\316\\261\\342\\202\\254\\n'", "exit 0"]
             },
-            shows: &["VNI_α€"],
+            shows: &["SKY_α€"],
         },
         expect![[r#"
             host:
@@ -144,9 +144,9 @@ fn closing_the_terminal_ends_the_shell() -> TestResult {
     let hosting = Hosting::shell()?;
     let terminal = hosting.open()?;
     let ready = if cfg!(windows) {
-        "echo VNI_^READY"
+        "echo SKY_^READY"
     } else {
-        "printf 'VNI_%s\\n' READY"
+        "printf 'SKY_%s\\n' READY"
     };
     terminal.input(format!("{ready}{ENTER}").as_bytes())?;
     let mut output = Vec::new();
@@ -155,7 +155,7 @@ fn closing_the_terminal_ends_the_shell() -> TestResult {
         &mut output,
         "the shell",
         DEFAULT_WAIT,
-        |output| contains(output, "VNI_READY"),
+        |output| contains(output, "SKY_READY"),
     );
     assert_eq!(exit, None, "the shell runs until the terminal closes");
     terminal.close();

@@ -341,7 +341,7 @@ fn compile_icon(
 ) -> Result<(), Error> {
     let darwin = &product.platforms.darwin;
     let folder = root.join(&darwin.icon_directory).join(channel.stem());
-    let version = crate::run_output(&mut Command::new("xcodebuild").arg("-version"))?;
+    let version = crate::run_output(Command::new("xcodebuild").arg("-version"))?;
     let major = version
         .strip_prefix("Xcode ")
         .and_then(|v| v.split(['.', '\n']).next())

@@ -59,7 +59,7 @@ impl Shell {
             // The shell echoes the command line: the marker it prints is
             // computed, so only its output ends with it.
             format!(
-                "head -c {} /dev/zero | tr '\\0' a; echo; echo VNI_$((6*7))\n",
+                "head -c {} /dev/zero | tr '\\0' a; echo; echo SKY_$((6*7))\n",
                 self.output_bytes()
             )
         }
@@ -91,10 +91,10 @@ fn read(
 /// is `shell`.
 fn measure(terminal: &RemoteTerminalService, shell: Shell, report: &mut Report) {
     terminal
-        .input(format!("echo VNI_READY{}", shell.enter()).as_bytes())
+        .input(format!("echo SKY_READY{}", shell.enter()).as_bytes())
         .unwrap();
     read(terminal, "the shell", Duration::from_secs(10), |output| {
-        String::from_utf8_lossy(output).contains("VNI_READY")
+        String::from_utf8_lossy(output).contains("SKY_READY")
     });
 
     // Each key alone, waiting for its echo before the next, as a person types.

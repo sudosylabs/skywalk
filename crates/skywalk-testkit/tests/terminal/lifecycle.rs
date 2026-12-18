@@ -72,8 +72,8 @@ fn a_terminal_ends_with_its_shell_and_leaves_its_connection_and_siblings() -> Te
         columns: 117,
     })?;
     let typed = command(
-        "printf 'VNI_%s\\n' READY; stty size; printf 'VNI_\\316\\261\\n'; exit 7",
-        "chcp 65001 >nul& echo VNI_^READY& mode con& echo VNI_^α& exit 7",
+        "printf 'SKY_%s\\n' READY; stty size; printf 'SKY_\\316\\261\\n'; exit 7",
+        "chcp 65001 >nul& echo SKY_^READY& mode con& echo SKY_^α& exit 7",
     );
     terminal.input(format!("{typed}{ENTER}").as_bytes())?;
     let (text, exit) = read_to_exit(&terminal)?;
@@ -87,7 +87,7 @@ fn a_terminal_ends_with_its_shell_and_leaves_its_connection_and_siblings() -> Te
         assert!(text.contains(shown), "the resize reached the shell: {text}");
     }
     assert!(
-        text.contains("VNI_READY") && text.contains("VNI_α"),
+        text.contains("SKY_READY") && text.contains("SKY_α"),
         "text outside ASCII arrives intact: {text}"
     );
     hosting.wait_ended(&terminal);
@@ -120,7 +120,7 @@ fn a_terminal_ends_with_its_shell_and_leaves_its_connection_and_siblings() -> Te
     );
     trace.assert_unrecorded(
         "terminal content",
-        &["VNI_READY", "stty", "mode con", "39 117", "VNI_α"],
+        &["SKY_READY", "stty", "mode con", "39 117", "SKY_α"],
     );
     Ok(())
 }
@@ -213,9 +213,9 @@ fn changing_the_offered_shell_waits_for_running_shells() -> TestResult {
     // Arguments reach the shell exactly: with -c, the next two become $0
     // and $1.
     let args: &[&str] = if cfg!(windows) {
-        &["/d", "/c", "echo VNI_ARGS:zero:one& exit 3"]
+        &["/d", "/c", "echo SKY_ARGS:zero:one& exit 3"]
     } else {
-        &["-c", "echo VNI_ARGS:$0:$1; exit 3", "zero", "one"]
+        &["-c", "echo SKY_ARGS:$0:$1; exit 3", "zero", "one"]
     };
     let second = ShellChoice {
         id: "custom".into(),
@@ -247,7 +247,7 @@ fn changing_the_offered_shell_waits_for_running_shells() -> TestResult {
     let (text, exit) = read_to_exit(&terminal)?;
     assert_eq!(exit, 3, "the next terminal runs the new shell");
     assert!(
-        text.contains("VNI_ARGS:zero:one"),
+        text.contains("SKY_ARGS:zero:one"),
         "the new shell's arguments arrive exactly: {text}"
     );
     trace.wait_for_records("terminal stream ended", 2);
@@ -263,7 +263,7 @@ fn changing_the_offered_shell_waits_for_running_shells() -> TestResult {
     "#]],
         || trace.story(&["terminal"]),
     );
-    trace.assert_unrecorded("terminal content", &["VNI_ARGS"]);
+    trace.assert_unrecorded("terminal content", &["SKY_ARGS"]);
     Ok(())
 }
 
@@ -284,7 +284,7 @@ fn flood_unread(terminal: &RemoteTerminalService) -> Result<(), Error> {
             .is_err(),
         "a size without columns is refused"
     );
-    let flood = command("yes VNI_STREAM", "for /L %i in (0,0,1) do @echo VNI_STREAM");
+    let flood = command("yes SKY_STREAM", "for /L %i in (0,0,1) do @echo SKY_STREAM");
     terminal.input(format!("{flood}{ENTER}").as_bytes())?;
     // Deliberately leave the bounded controller queue unread.
     holds(
@@ -333,7 +333,7 @@ fn closing_a_terminal_does_not_wait_for_unread_output() -> TestResult {
                 .to_string()
         },
     );
-    trace.assert_unrecorded("terminal content", &["VNI_STREAM"]);
+    trace.assert_unrecorded("terminal content", &["SKY_STREAM"]);
     Ok(())
 }
 
@@ -355,7 +355,7 @@ fn disconnecting_does_not_wait_for_unread_terminal_output() -> TestResult {
         .core
         .disconnect_session(hosting.connection.id)?;
     hosting.wait_ended(&terminal);
-    trace.assert_unrecorded("terminal content", &["VNI_STREAM"]);
+    trace.assert_unrecorded("terminal content", &["SKY_STREAM"]);
     Ok(())
 }
 

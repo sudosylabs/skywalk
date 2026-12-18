@@ -51,8 +51,8 @@ fn a_persistent_shell_resumes_with_its_identity_history_and_environment() -> Tes
     let metadata = terminal.session();
     assert!(metadata.process_id > 0, "the shell's process is named");
     let before = command(
-        "VNI_KEEP=kept; printf 'BEFORE_%s\\n' DETACH",
-        "set VNI_KEEP=kept& echo BEFORE_^DETACH",
+        "SKY_KEEP=kept; printf 'BEFORE_%s\\n' DETACH",
+        "set SKY_KEEP=kept& echo BEFORE_^DETACH",
     );
     terminal.input(format!("{before}{ENTER}").as_bytes())?;
     let mut before = Vec::new();
@@ -99,8 +99,8 @@ fn a_persistent_shell_resumes_with_its_identity_history_and_environment() -> Tes
         "the resumed terminal runs the same process"
     );
     let after = command(
-        "printf 'AFTER:%s\\n' \"$VNI_KEEP\"; stty size",
-        "echo AFTER:%VNI_KEEP%& mode con",
+        "printf 'AFTER:%s\\n' \"$SKY_KEEP\"; stty size",
+        "echo AFTER:%SKY_KEEP%& mode con",
     );
     resumed.input(format!("{after}{ENTER}").as_bytes())?;
     let resized: &[&str] = if cfg!(windows) {
@@ -145,7 +145,7 @@ fn a_persistent_shell_resumes_with_its_identity_history_and_environment() -> Tes
                 .to_string()
         },
     );
-    trace.assert_unrecorded("terminal content", &["VNI_KEEP", "BEFORE_", "AFTER:"]);
+    trace.assert_unrecorded("terminal content", &["SKY_KEEP", "BEFORE_", "AFTER:"]);
     Ok(())
 }
 

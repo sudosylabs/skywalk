@@ -13,7 +13,7 @@
 set -euo pipefail
 if [[ "${1:-}" != --prepared ]]; then
     mkdir -p /work
-    tar -C /source --exclude=./target --exclude=./.build --exclude=./docs --exclude=./.claude -cf - . | tar -C /work -xf -
+    tar -C /source --exclude=target --exclude=./proof --exclude=./dist --exclude=./.build --exclude=./docs --exclude=./.claude -cf - . | tar -C /work -xf -
     chown -R skywalk:skywalk /work /usr/local/cargo/registry /usr/local/cargo/git
     exec runuser -u skywalk -- /usr/local/bin/skywalk-tests --prepared "$@"
 fi

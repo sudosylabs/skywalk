@@ -490,7 +490,7 @@ fn an_uncertain_control_approval_fences_before_the_peer_is_saved() -> TestResult
     skywalk_testkit::assert_story(
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60

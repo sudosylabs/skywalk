@@ -202,3 +202,43 @@ pub(super) fn remove(path: &Path) -> Result<(), Error> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cargo_artifacts_must_match_the_distribution_target_and_build() {
+        let root = crate::workspace_root();
+        for (target, binary) in [
+            ("x86_64-pc-windows-gnu", "skywalk-workbench.exe"),
+            ("x86_64-unknown-linux-gnu", "skywalk-workbench"),
+            ("aarch64-apple-darwin", "skywalk-workbench"),
+        ] {
+            for (channel, profile, features) in [
+                (Channel::Stable, "release", vec![]),
+                (Channel::Dev, "release-dev-channel", vec!["dev-channel"]),
+                (
+                    Channel::PreRelease,
+                    "release-pre-channel",
+                    vec!["pre-channel"],
+                ),
+            ] {
+                let program = root.join("target").join(target).join(profile).join(binary);
+                let mut artifact = serde_json::json!({
+                    "reason":"compiler-artifact",
+                    "manifest_path":root.join("crates/skywalk-workbench/Cargo.toml"),
+                    "target":{"name":"skywalk-workbench","kind":["bin"]},
+                    "executable":program,
+                    "features":features
+                });
+                assert_eq!(
+                    executable(&root, &artifact.to_string(), channel, target).unwrap(),
+                    program
+                );
+                artifact["features"] = serde_json::json!(["dev-channel", "pre-channel"]);
+                assert!(executable(&root, &artifact.to_string(), channel, target).is_err());
+            }
+        }
+    }
+}

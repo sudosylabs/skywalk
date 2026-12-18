@@ -812,13 +812,13 @@ mod tests {
         backend
             .commands
             .send(TerminalCommand::Input(
-                "chcp 65001\r\necho VNI_CONPTY_RE^ADY_α\r\n"
+                "chcp 65001\r\necho SKY_CONPTY_RE^ADY_α\r\n"
                     .as_bytes()
                     .to_vec(),
             ))
             .unwrap();
         let process = open_process(&backend);
-        output_until(&mut backend, "VNI_CONPTY_READY_α", Duration::from_secs(5));
+        output_until(&mut backend, "SKY_CONPTY_READY_α", Duration::from_secs(5));
         drop(backend);
         assert_eq!(
             // SAFETY: `process` is an open handle owned by this test.
@@ -890,12 +890,12 @@ mod tests {
         backend
             .commands
             .send(TerminalCommand::Input(
-                "start \"\" /min ping -n 100 127.0.0.1\r\necho VNI_CHILD_STAR^TED\r\n"
+                "start \"\" /min ping -n 100 127.0.0.1\r\necho SKY_CHILD_STAR^TED\r\n"
                     .as_bytes()
                     .to_vec(),
             ))
             .unwrap();
-        output_until(&mut backend, "VNI_CHILD_STARTED", Duration::from_secs(5));
+        output_until(&mut backend, "SKY_CHILD_STARTED", Duration::from_secs(5));
         let child = children_of(backend.process_id)
             .into_iter()
             .next()
@@ -930,13 +930,13 @@ mod tests {
         backend
             .commands
             .send(TerminalCommand::Input(
-                "for /l %i in (1,1,1000000) do @echo VNI_FLOOD_%i\r\n"
+                "for /l %i in (1,1,1000000) do @echo SKY_FLOOD_%i\r\n"
                     .as_bytes()
                     .to_vec(),
             ))
             .unwrap();
         let process = open_process(&backend);
-        output_until(&mut backend, "VNI_FLOOD_1", Duration::from_secs(5));
+        output_until(&mut backend, "SKY_FLOOD_1", Duration::from_secs(5));
         // Nothing reads further: the queue fills behind the shell.
         assert_eq!(
             // SAFETY: `process` is an open handle owned by this test.
@@ -973,11 +973,11 @@ mod tests {
         backend
             .commands
             .send(TerminalCommand::Input(
-                "Write-Output ('VNI_PWSH_' + 'READY_α')\r\n"
+                "Write-Output ('SKY_PWSH_' + 'READY_α')\r\n"
                     .as_bytes()
                     .to_vec(),
             ))
             .unwrap();
-        output_until(&mut backend, "VNI_PWSH_READY_α", Duration::from_secs(15));
+        output_until(&mut backend, "SKY_PWSH_READY_α", Duration::from_secs(15));
     }
 }

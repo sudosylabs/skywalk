@@ -132,6 +132,14 @@ fn linux(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_builds_are_refused_before_staging() {
+        for args in [["--dev", "--pre"], ["--pre", "--dev"], ["--dev", "--dev"]] {
+            assert!(parse(args.into_iter().map(str::to_owned)).is_err());
+        }
+    }
+
     #[test]
     fn channels_have_distinct_launchers_and_open_the_same_invitation_type() -> Result<(), Error> {
         let root = crate::workspace_root();

@@ -208,7 +208,7 @@ fn a_pairing_file_and_its_digits_pair_both_computers() -> TestResult {
     skywalk_testkit::assert_story(
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
           pairing: invitation accepted refused=invitation replayed
         host:
@@ -239,7 +239,11 @@ fn mismatched_digits_save_nothing() -> TestResult {
     let file = host.core.export_pairing_file(FILE_LIFETIME, true)?;
     let preview = controller.core.open_pairing_file(&file.bytes)?;
     let events = controller.core.subscribe()?;
-    let wrong = if file.check == "000" { "111" } else { "000" };
+    let wrong = if file.check == "000000" {
+        "111111"
+    } else {
+        "000000"
+    };
     assert!(
         matches!(
             controller.core.confirm_pairing(&preview, wrong),
@@ -255,7 +259,7 @@ fn mismatched_digits_save_nothing() -> TestResult {
     skywalk_testkit::assert_story(
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288
           pairing: pairing digits did not match
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
@@ -302,8 +306,8 @@ fn a_damaged_file_is_refused_and_a_file_pairs_once() -> TestResult {
     skywalk_testkit::assert_story(
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284 reason=signature does not match refused=invalid invitation
-          pairing: pairing file opened bytes=284
+          pairing: pairing file opened bytes=288 reason=signature does not match refused=invalid invitation
+          pairing: pairing file opened bytes=288
           pairing: invitation accepted
           pairing: invitation accepted refused=invitation replayed
         host:
@@ -323,7 +327,19 @@ fn a_file_that_is_not_one_or_is_ones_own_is_refused() -> TestResult {
     let host = Engine::start("host");
     let controller = Engine::start("controller");
     let file = host.core.export_pairing_file(FILE_LIFETIME, true)?;
-    assert!(file.bytes.starts_with(b"SKWF"), "a pairing file says so");
+    assert!(
+        file.bytes.starts_with(b"SKWF\x01"),
+        "the Skywalk envelope carries its version"
+    );
+    let payload = &file.bytes[9..];
+    assert_eq!(
+        u32::from_be_bytes(file.bytes[5..9].try_into()?) as usize,
+        payload.len()
+    );
+    assert!(
+        payload.starts_with(b"skywalk1."),
+        "the file contains a Skywalk invitation"
+    );
     assert!(
         !format!("{file:?}").contains("skywalk1."),
         "a file's Debug hides the invitation"
@@ -354,11 +370,11 @@ fn a_file_that_is_not_one_or_is_ones_own_is_refused() -> TestResult {
     skywalk_testkit::assert_story(
         expect![[r#"
         controller:
-          pairing: pairing file opened bytes=284 refused=invalid pairing file
+          pairing: pairing file opened bytes=288 refused=invalid pairing file
           pairing: pairing file opened bytes=4 refused=invalid pairing file
         host:
           pairing: pairing file exported allow_control=true direct=1 relays=0 ttl_s=60
-          pairing: pairing file opened bytes=284 refused=own invitation
+          pairing: pairing file opened bytes=288 refused=own invitation
     "#]],
         || trace.story(&["pairing"]),
     );

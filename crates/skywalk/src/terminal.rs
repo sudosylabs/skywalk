@@ -813,7 +813,7 @@ mod tests {
         backend
             .commands
             .send(crate::terminal::TerminalCommand::Input(
-                b"echo VNI_PID:$$; sleep 60\n".to_vec(),
+                b"echo SKY_PID:$$; sleep 60\n".to_vec(),
             ))
             .unwrap();
         let mut bytes = Vec::new();
@@ -826,7 +826,7 @@ mod tests {
             }
             let text = String::from_utf8_lossy(&bytes);
             for line in text.lines() {
-                if let Some(value) = line.trim().rsplit_once("VNI_PID:").map(|(_, value)| value) {
+                if let Some(value) = line.trim().rsplit_once("SKY_PID:").map(|(_, value)| value) {
                     pid = value.parse::<i32>().ok();
                 }
             }
