@@ -278,7 +278,7 @@ fn assert_nothing_landed(pair: &Pair) -> TestResult {
         .parent()
         .ok_or("the engine's folder inside its scratch folder")?
         .to_path_buf();
-    let leftovers = files_named(&folders, ".vnlpub.");
+    let leftovers = files_named(&folders, ".skywalk-publish.");
     assert!(
         leftovers.is_empty(),
         "a revoked publication leaves no sibling copy: {leftovers:?}"

@@ -51,7 +51,7 @@ fn a_watched_folder_says_when_it_changes() -> TestResult {
 }
 
 /// VniLink's own temporary entries are never listed, and writing them is
-/// not a change to the folder: a pane neither shows `.vnlpub.0.tmp` while
+/// not a change to the folder: a pane neither shows `.skywalk-publish.0.tmp` while
 /// a copy is staged beside its destination, nor lists its folder again for
 /// it. The rename that lands the file is a change.
 #[test]
@@ -61,10 +61,10 @@ fn temporary_entries_are_never_listed_or_watched() -> TestResult {
     let folder = &disk.folder;
     std::fs::write(folder.join("kept.txt"), b"kept")?;
     for name in [
-        ".vnlpub.0.tmp",
-        ".vnlpart.7.3",
-        ".vnlcase.1.tmp",
-        ".vnldelete.0f",
+        ".skywalk-publish.0.tmp",
+        ".skywalk-part.7.3",
+        ".skywalk-case.1.tmp",
+        ".skywalk-delete.0f",
     ] {
         std::fs::write(folder.join(name), b"temp")?;
     }
@@ -89,7 +89,7 @@ fn temporary_entries_are_never_listed_or_watched() -> TestResult {
     let watch = core.watch_folder(location.root, &location.path(""))?;
     // The watch may report its own start; let it settle first.
     settle(&events);
-    let staged = folder.join(".vnlpub.1.tmp");
+    let staged = folder.join(".skywalk-publish.1.tmp");
     std::fs::write(&staged, vec![7u8; 64 * 1024])?;
     // kqueue on macOS names no entry reliably, so only where the watch
     // names what changed are writes to a temporary entry left out.

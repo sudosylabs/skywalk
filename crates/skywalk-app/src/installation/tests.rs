@@ -135,11 +135,11 @@ fn linux_paths_follow_absolute_xdg_then_home() {
             Channel::Stable
         )
         .unwrap(),
-        PathBuf::from("/var/data/vnilink")
+        PathBuf::from("/var/data/skywalk")
     );
     assert_eq!(
         linux_app_dir(Some(home), Some(std::ffi::OsStr::new("")), Channel::Stable).unwrap(),
-        PathBuf::from("/home/someone/.local/share/vnilink")
+        PathBuf::from("/home/someone/.local/share/skywalk")
     );
     assert_eq!(
         linux_app_dir(
@@ -148,7 +148,7 @@ fn linux_paths_follow_absolute_xdg_then_home() {
             Channel::Stable
         )
         .unwrap(),
-        PathBuf::from("/home/someone/.local/share/vnilink")
+        PathBuf::from("/home/someone/.local/share/skywalk")
     );
     assert_eq!(
         linux_app_dir(
@@ -157,7 +157,7 @@ fn linux_paths_follow_absolute_xdg_then_home() {
             Channel::Stable
         )
         .unwrap(),
-        PathBuf::from("/var/data/vnilink")
+        PathBuf::from("/var/data/skywalk")
     );
     assert!(linux_app_dir(
         None,
@@ -169,14 +169,50 @@ fn linux_paths_follow_absolute_xdg_then_home() {
 }
 
 #[test]
-fn a_dev_build_keeps_its_installation_apart_from_the_release() {
+fn builds_have_separate_settings_data_and_credentials() {
+    let channels = [Channel::Stable, Channel::PreRelease, Channel::Dev];
+    assert_eq!(
+        channels.map(Channel::folder),
+        ["Skywalk", "Skywalk Pre-release", "Skywalk Dev"]
+    );
     #[cfg(unix)]
     assert_eq!(
-        linux_app_dir(Some(Path::new("/home/someone")), None, Channel::Dev).unwrap(),
-        PathBuf::from("/home/someone/.local/share/vnilink-dev")
+        channels.map(Channel::linux_folder),
+        ["skywalk", "skywalk-pre", "skywalk-dev"]
     );
-    assert_ne!(Channel::Dev.folder(), Channel::Stable.folder());
-    assert_ne!(Channel::Dev.key_service(), Channel::Stable.key_service());
+    assert_eq!(
+        channels.map(Channel::key_service),
+        [
+            "fr.sudosy.skywalk.storage",
+            "fr.sudosy.skywalk.pre.storage",
+            "fr.sudosy.skywalk.dev.storage"
+        ]
+    );
+}
+
+#[test]
+fn reset_requires_confirmation_and_one_explicit_installation() {
+    let parse = |args: &str| super::reset_channel(args.split_whitespace().map(str::to_owned));
+    assert_eq!(
+        parse("--pre --confirm-forget-installation"),
+        Some(Channel::PreRelease)
+    );
+    assert_eq!(
+        parse("--dev --confirm-forget-installation"),
+        Some(Channel::Dev)
+    );
+    assert_eq!(
+        parse("--confirm-forget-installation --stable"),
+        Some(Channel::Stable)
+    );
+    for args in [
+        "--confirm-forget-installation",
+        "--dev",
+        "--pre --dev --confirm-forget-installation",
+        "--preview --confirm-forget-installation",
+    ] {
+        assert_eq!(parse(args), None);
+    }
 }
 
 #[test]
@@ -1296,7 +1332,7 @@ fn reset_cli_stops_before_resolving_a_path_without_confirmation() {
 #[test]
 #[ignore = "writes one unique Keychain entry and may prompt"]
 fn keychain_round_trip_uses_a_disposable_entry() {
-    let service = format!("com.vnilink.storage.test.{}", unique());
+    let service = format!("fr.sudosy.skywalk.storage.test.{}", unique());
     assert_ne!(service, Channel::Stable.key_service());
     assert_ne!(service, Channel::Dev.key_service());
     let vault = Arc::new(KeyringVault::named(&service, "installation-key-test"));
@@ -1320,7 +1356,7 @@ fn an_application_folder_with_other_files_can_contain_a_private_engine_store() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::new();
-    let app = fixture.root.join("VniLink");
+    let app = fixture.root.join("Skywalk");
     fs::create_dir(&app).unwrap();
     fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
     let settings = app.join("settings.json");

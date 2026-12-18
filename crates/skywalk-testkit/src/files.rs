@@ -662,7 +662,7 @@ pub fn set_aside(folder: &Path) -> Vec<String> {
         .expect("a readable folder")
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(".vnldelete."))
+        .filter(|name| name.starts_with(".skywalk-delete."))
         .collect()
 }
 

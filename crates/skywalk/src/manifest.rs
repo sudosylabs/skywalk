@@ -801,7 +801,7 @@ fn commit_across_volumes(
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let parent = dest.parent().ok_or(error)?;
             let sibling = parent.join(format!(
-                ".vnlpub.{}.{}",
+                ".skywalk-publish.{}.{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -958,7 +958,7 @@ mod tests {
             std::fs::read_dir(&dest)
                 .unwrap()
                 .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .filter(|name| name.starts_with(".vnlpub."))
+                .filter(|name| name.starts_with(".skywalk-publish."))
                 .count()
         };
         let crossing = |rename: fn(&Path, &Path) -> std::io::Result<()>| {

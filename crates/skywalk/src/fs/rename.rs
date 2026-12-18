@@ -202,7 +202,7 @@ fn rename_case_only_anchored(
 ) -> Result<(), Error> {
     use skywalk_rename::anchored::AsDir;
     for attempt in 0..8u32 {
-        let temp = format!(".vnlcase.{attempt}.tmp");
+        let temp = format!(".skywalk-case.{attempt}.tmp");
         // Skip occupied temp names without touching them.
         if stat_anchored(dir, &temp, skywalk_rename::VolumeIds::Stable).is_ok() {
             continue;
@@ -248,7 +248,7 @@ fn dest_exists_pointing_at(dest: &std::path::Path, source: EntryToken) -> bool {
 fn rename_case_only(source: &std::path::Path, dest: &std::path::Path) -> Result<(), Error> {
     let parent = source.parent().ok_or(Error::InvalidSetting(UNSAFE_NAME))?;
     for attempt in 0..8u32 {
-        let temp = parent.join(format!(".vnlcase.{attempt}.tmp"));
+        let temp = parent.join(format!(".skywalk-case.{attempt}.tmp"));
         if std::fs::symlink_metadata(&temp).is_ok() {
             continue;
         }

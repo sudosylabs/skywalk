@@ -23,8 +23,8 @@ pub(crate) const TAG_LEN: usize = 16;
 pub(crate) const MAX_PLAINTEXT: usize = 1_048_576;
 pub(crate) const MAX_CIPHERTEXT: usize = MAX_PLAINTEXT + TAG_LEN;
 
-const KEY_ID_PREFIX: &[u8] = b"com.vnilink.storage/key-id\0";
-const RECORD_PREFIX: &[u8] = b"com.vnilink.storage/installation-record\0";
+const KEY_ID_PREFIX: &[u8] = b"fr.sudosy.skywalk.storage/key-id\0";
+const RECORD_PREFIX: &[u8] = b"fr.sudosy.skywalk.storage/installation-record\0";
 const RECORD_VERSION: u64 = 1;
 
 pub(crate) fn key_id(key: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {

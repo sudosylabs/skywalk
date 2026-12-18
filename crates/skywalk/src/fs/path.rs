@@ -37,9 +37,14 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
 
 /// Prefixes of the names VniLink gives what it is still writing into, or
 /// moving out of, a folder: a copy staged beside its destination
-/// (`.vnlpub.`), a file arriving in place (`.vnlpart.`), a name changing
-/// only its case (`.vnlcase.`) and a folder being deleted (`.vnldelete.`).
-const ENGINE_TEMP_PREFIXES: [&str; 4] = [".vnlpub.", ".vnlpart.", ".vnlcase.", ".vnldelete."];
+/// (`.skywalk-publish.`), a file arriving in place (`.skywalk-part.`), a name changing
+/// only its case (`.skywalk-case.`) and a folder being deleted (`.skywalk-delete.`).
+const ENGINE_TEMP_PREFIXES: [&str; 4] = [
+    ".skywalk-publish.",
+    ".skywalk-part.",
+    ".skywalk-case.",
+    ".skywalk-delete.",
+];
 
 /// Whether `name` is one of VniLink's own temporary entries. They are not
 /// the user's: listings, folder fingerprints and watches leave them out,

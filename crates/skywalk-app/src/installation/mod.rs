@@ -9,11 +9,11 @@
 //!
 //! Rust decides when a record is written. This adapter stores that opaque
 //! record as one authenticated row and keeps only the 32-byte key in the
-//! platform credential store (`com.vnilink.storage` / `installation-key`).
+//! platform credential store (`fr.sudosy.skywalk.storage` / `installation-key`).
 //! The database is `installation.sqlite3` under the per-user engine directory:
-//! `~/Library/Application Support/VniLink/engine` on macOS,
-//! `%LOCALAPPDATA%\VniLink\engine` on Windows, and
-//! `$XDG_DATA_HOME/vnilink/engine` or `~/.local/share/vnilink/engine` on Linux.
+//! `~/Library/Application Support/Skywalk/engine` on macOS,
+//! `%LOCALAPPDATA%\Skywalk\engine` on Windows, and
+//! `$XDG_DATA_HOME/skywalk/engine` or `~/.local/share/skywalk/engine` on Linux.
 //!
 //! `load` returns nothing only while this process has just created an empty
 //! database and has not committed a row. A missing key, a missing database,
@@ -30,7 +30,7 @@
 //! store refused the record ([`crate::SkywalkCore::open_installation`] with
 //! `start_fresh`). The same reset is a developer command with the
 //! `reset-installation` feature:
-//! `cargo run -p skywalk-app --features reset-installation --bin skywalk-reset-installation -- --confirm-forget-installation`
+//! `cargo run -p skywalk-app --features reset-installation --bin skywalk-reset-installation -- --stable --confirm-forget-installation`
 
 mod crypto;
 mod database;
@@ -40,13 +40,13 @@ mod recover;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Which application's installation this is: the release, or a development
-/// build beside it. Each keeps its own data folder and credential entry, so
+/// Which application's installation this is: release, pre-release or development. Each keeps its own data folder and credential entry, so
 /// neither opens the other's installation nor asks for the other's keychain
 /// item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     Stable,
+    PreRelease,
     Dev,
 }
 
@@ -64,8 +64,9 @@ impl Channel {
     /// and Windows, which the application's own files (its settings) share.
     pub fn folder(self) -> &'static str {
         match self {
-            Self::Stable => "VniLink",
-            Self::Dev => "VniLink Dev",
+            Self::Stable => "Skywalk",
+            Self::PreRelease => "Skywalk Pre-release",
+            Self::Dev => "Skywalk Dev",
         }
     }
 
@@ -73,16 +74,25 @@ impl Channel {
     #[cfg(any(target_os = "linux", all(test, unix)))]
     pub(crate) fn linux_folder(self) -> &'static str {
         match self {
-            Self::Stable => "vnilink",
-            Self::Dev => "vnilink-dev",
+            Self::Stable => "skywalk",
+            Self::PreRelease => "skywalk-pre",
+            Self::Dev => "skywalk-dev",
         }
+    }
+
+    pub fn settings_folder(self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        return self.linux_folder();
+        #[cfg(not(target_os = "linux"))]
+        self.folder()
     }
 
     /// The credential service the installation key is kept under.
     pub(crate) fn key_service(self) -> &'static str {
         match self {
-            Self::Stable => "com.vnilink.storage",
-            Self::Dev => "com.vnilink.storage.dev",
+            Self::Stable => "fr.sudosy.skywalk.storage",
+            Self::PreRelease => "fr.sudosy.skywalk.pre.storage",
+            Self::Dev => "fr.sudosy.skywalk.dev.storage",
         }
     }
 }
@@ -613,17 +623,27 @@ pub(crate) fn recover_installation(
     recover::recover(paths, vault)
 }
 
+#[cfg(any(test, feature = "reset-installation"))]
+fn reset_channel(args: impl Iterator<Item = String>) -> Option<Channel> {
+    let mut confirmed = false;
+    let mut channel = None;
+    for arg in args {
+        match arg.as_str() {
+            "--confirm-forget-installation" if !confirmed => confirmed = true,
+            "--stable" if channel.is_none() => channel = Some(Channel::Stable),
+            "--pre" if channel.is_none() => channel = Some(Channel::PreRelease),
+            "--dev" if channel.is_none() => channel = Some(Channel::Dev),
+            _ => return None,
+        }
+    }
+    channel.filter(|_| confirmed)
+}
+
 #[cfg(feature = "reset-installation")]
 pub fn reset_installation_cli() -> i32 {
-    if !std::env::args().any(|arg| arg == "--confirm-forget-installation") {
-        eprintln!("pass --confirm-forget-installation to forget the installation");
+    let Some(channel) = reset_channel(std::env::args().skip(1)) else {
+        eprintln!("choose --stable, --pre or --dev and pass --confirm-forget-installation");
         return 2;
-    }
-    // `--dev` forgets a dev build's installation; the release's otherwise.
-    let channel = if std::env::args().any(|arg| arg == "--dev") {
-        Channel::Dev
-    } else {
-        Channel::Stable
     };
     let paths = match paths::production_paths(channel) {
         Ok(paths) => paths,

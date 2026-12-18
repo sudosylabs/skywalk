@@ -818,7 +818,7 @@ pub struct SiblingStage<'a> {
 impl<'a> SiblingStage<'a> {
     pub fn create(dir: DirRef<'a>) -> io::Result<Self> {
         for attempt in 0..32u32 {
-            let temp = component(&format!(".vnlpub.{attempt}.tmp"))?;
+            let temp = component(&format!(".skywalk-publish.{attempt}.tmp"))?;
             match create_at(
                 dir,
                 &temp,
@@ -1036,7 +1036,7 @@ impl DeleteCandidate {
         let mut random = [0u8; 16];
         crate::windows::random_bytes(&mut random)?;
         let private_name = format!(
-            ".vnldelete.{}",
+            ".skywalk-delete.{}",
             random
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
@@ -1328,8 +1328,8 @@ mod tests {
         );
         rename_at_noreplace(root.as_dir(), "a", "c").unwrap();
         // A case-only rename goes through a temporary name, as `skywalk` does.
-        rename_at_noreplace(root.as_dir(), "c", ".vnlcase.0.tmp").unwrap();
-        rename_at_noreplace(root.as_dir(), ".vnlcase.0.tmp", "C").unwrap();
+        rename_at_noreplace(root.as_dir(), "c", ".skywalk-case.0.tmp").unwrap();
+        rename_at_noreplace(root.as_dir(), ".skywalk-case.0.tmp", "C").unwrap();
         assert_eq!(names(root.as_dir()), ["C", "b"]);
         assert_eq!(std::fs::read(scratch.root().join("C")).unwrap(), b"a");
         assert_eq!(std::fs::read(scratch.root().join("b")).unwrap(), b"b");

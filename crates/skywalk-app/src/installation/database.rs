@@ -349,7 +349,7 @@ impl InstallationDatabase {
             target: skywalk::trace::STORAGE,
             code,
             rolled_back,
-            "an installation write's outcome is uncertain: VniLink must restart before writing again"
+            "an installation write's outcome is uncertain: Skywalk must restart before writing again"
         );
         WriteResult::Uncertain { code }
     }

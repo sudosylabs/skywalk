@@ -17,7 +17,7 @@ use crate::invitation::{self, ReplayCache, MAX_DIRECT_ADDRS};
 use crate::relay::{CustomRelay, RelaySettings, MAX_CUSTOM_RELAYS};
 use crate::trust::{Device, Trust, MAX_DEVICES};
 
-const MAGIC: &[u8; 4] = b"VNLK";
+const MAGIC: &[u8; 4] = b"SKWK";
 /// Installation record layout.
 const VERSION: u8 = 1;
 const MAX_RECORD_BYTES: usize = 1024 * 1024;

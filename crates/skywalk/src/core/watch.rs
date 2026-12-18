@@ -193,10 +193,14 @@ mod tests {
         roots.set_filesystem().unwrap();
         let (root, rel) = roots.locate(&folder).unwrap();
         let before = fingerprint(&roots, root, &rel).unwrap();
-        std::fs::write(folder.join(".vnlpub.0.tmp"), b"staging").unwrap();
-        std::fs::write(folder.join(".vnlpart.3.1"), b"arriving").unwrap();
+        std::fs::write(folder.join(".skywalk-publish.0.tmp"), b"staging").unwrap();
+        std::fs::write(folder.join(".skywalk-part.3.1"), b"arriving").unwrap();
         let during = fingerprint(&roots, root, &rel).unwrap();
-        std::fs::rename(folder.join(".vnlpub.0.tmp"), folder.join("landed.txt")).unwrap();
+        std::fs::rename(
+            folder.join(".skywalk-publish.0.tmp"),
+            folder.join("landed.txt"),
+        )
+        .unwrap();
         let after = fingerprint(&roots, root, &rel).unwrap();
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(during, before);

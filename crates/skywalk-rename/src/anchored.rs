@@ -233,7 +233,7 @@ pub fn delete_file_checked(
     let mut random = [0u8; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     let aside = format!(
-        ".vnldelete.{}",
+        ".skywalk-delete.{}",
         random
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -754,7 +754,7 @@ impl<'a> SiblingStage<'a> {
     pub fn create(dir: BorrowedFd<'a>) -> io::Result<Self> {
         use std::os::unix::io::{AsRawFd, FromRawFd};
         for attempt in 0..32u32 {
-            let temp = cstr_name(&format!(".vnlpub.{attempt}.tmp"))?;
+            let temp = cstr_name(&format!(".skywalk-publish.{attempt}.tmp"))?;
             // SAFETY: `openat` with borrowed dir fd + name; the fd is
             // converted to `File` exactly once on success.
             let fd = unsafe {
@@ -1198,7 +1198,7 @@ impl DeleteCandidate {
         let mut random = [0u8; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
         let private_name = format!(
-            ".vnldelete.{}",
+            ".skywalk-delete.{}",
             random
                 .iter()
                 .map(|byte| format!("{byte:02x}"))

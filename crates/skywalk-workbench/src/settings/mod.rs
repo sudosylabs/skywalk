@@ -102,7 +102,8 @@ impl Settings {
     /// settings.json in the application folder of `channel`, beside its installation on
     /// macOS, so a development build never reads the release's settings.
     pub fn default_path(channel: skywalk_app::Channel) -> Option<PathBuf> {
-        dirs::config_dir().map(|folder| folder.join(channel.folder()).join("settings.json"))
+        dirs::config_dir()
+            .map(|folder| folder.join(channel.settings_folder()).join("settings.json"))
     }
 
     pub fn set_global(settings: Entity<Self>, cx: &mut App) {

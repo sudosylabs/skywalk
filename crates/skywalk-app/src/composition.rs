@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn registration_uses_channel_paths_and_losing_adapters_keeps_files_available() {
-        for channel in [Channel::Stable, Channel::Dev] {
+        for channel in [Channel::Stable, Channel::PreRelease, Channel::Dev] {
             let installation = Installation::new(channel);
             let engine = installation.engine();
             let mut capture = None;
