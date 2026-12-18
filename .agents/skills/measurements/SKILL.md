@@ -1,6 +1,6 @@
 ---
 name: measurements
-description: "Measure VniLink's speed, latency or resource cost before and after a change, with the test kit's benches and the impaired-network tests. Use when a change claims to be faster, smoother or cheaper, when investigating a slow, laggy or CPU-heavy path, or when a measurement run fails or looks wrong."
+description: "Measure Skywalk's speed, latency or resource cost before and after a change, with the test kit's benches and the impaired-network tests. Use when a change claims to be faster, smoother or cheaper, when investigating a slow, laggy or CPU-heavy path, or when a measurement run fails or looks wrong."
 ---
 
 # Measurements
@@ -11,10 +11,10 @@ A speed change is kept when the same measurement, run before and after on the sa
 
 | Run | Measures | Evidence | Proves |
 |---|---|---|---|
-| `cargo bench -p vnilink-testkit --bench <service>` | A service's throughput and latency in the test kit (`crates/vnilink-testkit/benches/<service>.rs`), both engines on this computer | `.build/bench/<service>/<run>.json` (or `VNILINK_BENCH_DIR`), compared with the previous run (`vnilink_testkit::bench`) | The engine's own path on loopback and simulated round trips (Files: small and large files, loopback and `rtt40`) |
-| The impaired-network tests (`impaired_transfer_matrix` in `vnilink`, `impaired_desktop_stream` in `vnilink-media`) | The engines over a Linux `tc netem` link with loss, delay and rate limits | What the test writes under `VNILINK_IMPAIRED_OUT` | Transport, jobs, keyframe recovery, adaptation and stills under impairment, with a synthetic source and encoder: nothing about a real capture or GPU |
+| `cargo bench -p skywalk-testkit --bench <service>` | A service's throughput and latency in the test kit (`crates/skywalk-testkit/benches/<service>.rs`), both engines on this computer | `.build/bench/<service>/<run>.json` (or `SKYWALK_BENCH_DIR`), compared with the previous run (`skywalk_testkit::bench`) | The engine's own path on loopback and simulated round trips (Files: small and large files, loopback and `rtt40`) |
+| The impaired-network tests (`impaired_transfer_matrix` in `skywalk`, `impaired_desktop_stream` in `skywalk-media`) | The engines over a Linux `tc netem` link with loss, delay and rate limits | What the test writes under `SKYWALK_IMPAIRED_OUT` | Transport, jobs, keyframe recovery, adaptation and stills under impairment, with a synthetic source and encoder: nothing about a real capture or GPU |
 
-The impaired tests are `#[ignore]`d: they need two network namespaces joined by a netem veth pair, named in `VNILINK_IMPAIRED_HOST_NS` and `VNILINK_IMPAIRED_VIEW_NS`, which nothing in the repository sets up any more; their module docs list the other variables. Glass-to-glass latency through the application has no harness yet.
+The impaired tests are `#[ignore]`d: they need two network namespaces joined by a netem veth pair, named in `SKYWALK_IMPAIRED_HOST_NS` and `SKYWALK_IMPAIRED_VIEW_NS`, which nothing in the repository sets up any more; their module docs list the other variables. Glass-to-glass latency through the application has no harness yet.
 
 ## Running one
 

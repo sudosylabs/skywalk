@@ -1,4 +1,4 @@
-# Contributing to VniLink
+# Contributing to Skywalk
 
 Contributions can include code, bug reports, documentation, tests, design,
 accessibility work, and platform validation. Follow the
@@ -19,12 +19,12 @@ relay credentials, live pairing files, or another person's screen or files.
 
 ## Set up a checkout
 
-Fork [sudosylabs/VniLink](https://github.com/sudosylabs/VniLink), clone your fork,
+Fork this repository, clone your fork,
 and create a branch from the current upstream `main`. Branch names should
 describe the change, for example `feat/device-status`, `fix/input-cleanup`, or
 `docs/platform-setup`. Open pull requests against `main`.
 
-VniLink is a Cargo workspace. Install rustup from <https://rustup.rs>; the
+Skywalk is a Cargo workspace. Install rustup from <https://rustup.rs>; the
 first `cargo` command in the checkout installs the toolchain
 `rust-toolchain.toml` names. Then install what your OS needs.
 
@@ -83,30 +83,30 @@ archives its platform takes, into `target/`.
 ## The development loop
 
 ```sh
-cargo run -p vnilink-workbench                    # the application
-cargo run -p vnilink-workbench -- --page general  # opened on one Home page
-cargo run -p vnilink-workbench -- --devices cards # on sample computers, without the engine
-cargo run -p vnilink-workbench -- --devices empty --pairing approve  # one pairing step
-cargo run -p vnilink-workbench -- --devices list --remote waiting    # a computer's tab in one state
-cargo run -p vnilink-workbench -- --devices list --remote live:more  # with its More menu open
-cargo test -p vnilink-workbench                   # its view tests
+cargo run -p skywalk-workbench                    # the application
+cargo run -p skywalk-workbench -- --page general  # opened on one Home page
+cargo run -p skywalk-workbench -- --devices cards # on sample computers, without the engine
+cargo run -p skywalk-workbench -- --devices empty --pairing approve  # one pairing step
+cargo run -p skywalk-workbench -- --devices list --remote waiting    # a computer's tab in one state
+cargo run -p skywalk-workbench -- --devices list --remote live:more  # with its More menu open
+cargo test -p skywalk-workbench                   # its view tests
 ```
 
-A debug build opens the Dev installation and settings (`VniLink Dev`), never
+A debug build opens the Dev installation and settings (`Skywalk Dev`), never
 the ones a release build uses; the first run asks the system keychain for the
 installation's key. Rust is not watched: quit the window and run it again after a change.
 [`.agents/skills/workbench/SKILL.md`](.agents/skills/workbench/SKILL.md) says
 how the workbench is written and how a change to what it shows is checked.
 
-A service's behaviour across two engines is tested in its `vnilink-testkit`
+A service's behaviour across two engines is tested in its `skywalk-testkit`
 suite and measured in its bench:
 
 ```sh
-cargo test -p vnilink-testkit --test <service>
-cargo bench -p vnilink-testkit --bench <service>
+cargo test -p skywalk-testkit --test <service>
+cargo bench -p skywalk-testkit --bench <service>
 ```
 
-Both run the two engines on this computer. `cargo run -p vnilink-testkit --
+Both run the two engines on this computer. `cargo run -p skywalk-testkit --
 agent` starts the host half on a second computer built from the same commit,
 for the peer scenarios; the agent shares a computer's terminal or whole disk
 only when started with `--allow terminal` or `--allow files`.
@@ -118,12 +118,14 @@ of dependencies between them. In short:
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/vnilink/` | Identity, pairing, grants, networking, sessions, input, clipboard, transfer, and encoded-frame transport |
-| `crates/vnilink-app/` | The facade the application calls, composing the core and the platform backends |
-| `crates/vnilink-workbench/` | The GPUI application: windows, tabs, Home, settings, controls and theme |
-| `crates/vnilink-media/`, `vnilink-audio/`, `vnilink-hevc/` | Frame formats, pacing, codecs and audio |
-| `crates/vnilink-macos/`, `vnilink-windows/`, `vnilink-linux/` | Native capture, input and codec adapters of each OS |
-| `crates/vnilink-testkit/` | Engines on one computer, service suites and benches |
+| `crates/skywalk/` | Identity, pairing, grants, networking, sessions, input, clipboard, transfer, and encoded-frame transport |
+| `crates/skywalk-product/` | Build channels and installation identities |
+| `crates/skywalk-xtask/` | Native distribution staging and source for relinking |
+| `crates/skywalk-app/` | The facade the application calls, composing the core and the platform backends |
+| `crates/skywalk-workbench/` | The GPUI application: windows, tabs, Home, settings, controls and theme |
+| `crates/skywalk-media/`, `skywalk-audio/`, `skywalk-hevc/` | Frame formats, pacing, codecs and audio |
+| `crates/skywalk-macos/`, `skywalk-windows/`, `skywalk-linux/` | Native capture, input and codec adapters of each OS |
+| `crates/skywalk-testkit/` | Engines on one computer, service suites and benches |
 | `build/` | Package lists, the Linux test container and the Linux session-test script |
 | `assets/` | Branding and icons |
 
@@ -160,9 +162,9 @@ CI runs, on each OS, the whole workspace without the other systems' backends.
 To run the same on this computer:
 
 ```sh
-cargo test --locked --workspace --exclude vnilink-linux --exclude vnilink-windows   # macOS
-cargo test --locked --workspace --exclude vnilink-macos --exclude vnilink-windows   # Linux
-cargo test --locked --workspace --exclude vnilink-macos --exclude vnilink-linux     # Windows
+cargo test --locked --workspace --exclude skywalk-linux --exclude skywalk-windows   # macOS
+cargo test --locked --workspace --exclude skywalk-macos --exclude skywalk-windows   # Linux
+cargo test --locked --workspace --exclude skywalk-macos --exclude skywalk-linux     # Windows
 ```
 
 [`build/containers/Dockerfile.linux`](build/containers/Dockerfile.linux) runs
@@ -171,15 +173,15 @@ the Linux checks, with the session tests of
 computer with Docker:
 
 ```sh
-docker build -f build/containers/Dockerfile.linux -t vnilink-linux .
-docker run --rm --init --shm-size=2g -v "$PWD:/source:ro" vnilink-linux
+docker build -f build/containers/Dockerfile.linux -t skywalk-linux .
+docker run --rm --init --shm-size=2g -v "$PWD:/source:ro" skywalk-linux
 ```
 
 Models of the lock-free state and the parsers' fuzz targets run apart:
 
 ```sh
-RUSTFLAGS="--cfg vnilink_loom" cargo test --release -p vnilink loom_ --target-dir target/loom
-cd crates/vnilink/fuzz && cargo +nightly fuzz run <target> -- -max_total_time=60
+RUSTFLAGS="--cfg skywalk_loom" cargo test --release -p skywalk loom_ --target-dir target/loom
+cd crates/skywalk/fuzz && cargo +nightly fuzz run <target> -- -max_total_time=60
 ```
 
 Validate platform-specific window, input and media behavior on its real OS.
@@ -207,10 +209,10 @@ Use concise commit messages describing the outcome. Maintainers may request
 changes to scope, design, tests, security, accessibility, or documentation.
 Review and merge timing depends on maintainer availability.
 
-VniLink is licensed under the GNU Affero General Public License, version 3
+Skywalk is licensed under the GNU Affero General Public License, version 3
 only ([LICENSE](LICENSE)), and a contribution is submitted under that license.
 Every source file starts with its license notice, which
-`crates/vnilink-testkit/tests/tidy.rs` checks under `cargo test`;
+`crates/skywalk-testkit/tests/tidy.rs` checks under `cargo test`;
 [`.agents/skills/licensing/SKILL.md`](.agents/skills/licensing/SKILL.md) says
 which notice a file takes, how to add a file copied from another project, and
 what stays outside the project's license (`vendor/`). Preserve applicable

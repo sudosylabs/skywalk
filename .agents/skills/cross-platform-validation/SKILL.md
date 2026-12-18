@@ -7,7 +7,7 @@ description: "Choose and run the environments a change needs beyond this compute
 
 ## Choose environments by affected behavior
 
-VniLink targets macOS, Windows and Linux. Inspect the changed dependency/OS branches and the OS jobs in `.github/workflows/ci.yml` before selecting checks. Shared protocol, native build, session and window-chrome changes require evidence beyond the development OS. Platform-only work exercises that backend and relevant shared contracts, without unrelated matrix runs as a ritual.
+Skywalk targets macOS, Windows and Linux. Inspect the changed dependency/OS branches and the OS jobs in `.github/workflows/ci.yml` before selecting checks. Shared protocol, native build, session and window-chrome changes require evidence beyond the development OS. Platform-only work exercises that backend and relevant shared contracts, without unrelated matrix runs as a ritual.
 
 | Environment | Establishes | Does not establish |
 |---|---|---|
@@ -21,7 +21,7 @@ VniLink targets macOS, Windows and Linux. Inspect the changed dependency/OS bran
 
 Check availability before promising a result. Record OS/version, architecture, target triple, toolchain/profile, desktop/session type and relevant permissions/devices. Read current Cargo manifests, toolchain files, build scripts and CI rather than copying stale package lists.
 
-- **Linux from macOS or Windows:** verify the Docker daemon and the intended image architecture, then `docker build -f build/containers/Dockerfile.linux -t vnilink-linux .` and `docker run --rm -v "$PWD:/source:ro" vnilink-linux`, which copies the checkout and runs fmt, clippy, the tests and `build/linux-session-tests.sh` as an unprivileged user; arguments after the image name run instead (`... vnilink-linux cargo test -p vnilink-linux`). Packages come from `build/packages/debian.txt`, shared with CI. Never reuse the host's `target/`. On a Linux workstation, run natively for desktop behavior and keep the container for the CI baseline.
+- **Linux from macOS or Windows:** verify the Docker daemon and the intended image architecture, then `docker build -f build/containers/Dockerfile.linux -t skywalk-linux .` and `docker run --rm -v "$PWD:/source:ro" skywalk-linux`, which copies the checkout and runs fmt, clippy, the tests and `build/linux-session-tests.sh` as an unprivileged user; arguments after the image name run instead (`... skywalk-linux cargo test -p skywalk-linux`). Packages come from `build/packages/debian.txt`, shared with CI. Never reuse the host's `target/`. On a Linux workstation, run natively for desktop behavior and keep the container for the CI baseline.
 - **Windows:** the native libraries build for the GNU target with MSYS2's MinGW tools (`build/packages/msys2.txt`, `.cargo/config.toml`): `CARGO_BUILD_TARGET=x86_64-pc-windows-gnu`, `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc`, `CMAKE_GENERATOR="MinGW Makefiles"` and MSYS2's `mingw64\bin` first on `PATH` (the Windows job in `ci.yml` sets the same). A native runner, VM or reachable Windows machine is required for Windows execution; record how it will be reached and which tests can run in its desktop session. Availability of CI configuration is not a successful run.
 - **macOS:** off macOS, a Mac or a macOS runner is required. Distinguish synthetic probes, headless checks and interactive permission/hardware behavior. Use temporary test profiles and avoid changing the user's real grants or configuration merely to prepare a test.
 

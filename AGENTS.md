@@ -1,6 +1,6 @@
-# VniLink Agent Instructions
+# Skywalk Agent Instructions
 
-VniLink is a cross-platform remote-access application written in Rust. The engine crates own identity, pairing, authorization, connections, remote services, media and transfers; the GPUI workbench (`crates/vnilink-workbench`) owns the application, its windows, presentation and local integration. `crates/AGENTS.md` owns the crate map and the dependency direction between them.
+Skywalk is a cross-platform remote-access application written in Rust. The engine crates own identity, pairing, authorization, connections, remote services, media and transfers; the GPUI workbench (`crates/skywalk-workbench`) owns the application, its windows, presentation and local integration. `crates/AGENTS.md` owns the crate map and the dependency direction between them.
 
 ## Standard and analysis
 

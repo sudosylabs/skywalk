@@ -2,14 +2,14 @@
   <img src="assets/desktop/skywalk.svg" alt="" width="112" height="112">
 </p>
 
-<h1 align="center">VniLink</h1>
+<h1 align="center">Skywalk</h1>
 
 <p align="center">
   Reach your other computers from anywhere: see and control their screens, move files, and open a terminal.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sudosylabs/VniLink/actions/workflows/ci.yml"><img src="https://github.com/sudosylabs/VniLink/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/sudosylabs/skywalk/actions/workflows/ci.yml"><img src="https://github.com/sudosylabs/skywalk/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platforms: macOS, Windows, Linux">
   <img src="https://img.shields.io/badge/status-pre--release-orange" alt="Status: pre-release">
@@ -18,13 +18,13 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme/devices-dark.png">
-    <img src=".github/readme/devices-light.png" alt="VniLink's Devices page on macOS, inviting another computer" width="800">
+    <img src=".github/readme/devices-light.png" alt="Skywalk's Devices page on macOS, inviting another computer" width="800">
   </picture>
 </p>
 
 ## What it does
 
-VniLink connects paired computers in either direction. Each host chooses which services to share. Pairing alone grants no service access. Files access covers the host's whole disk, subject to operating system permissions.
+Skywalk connects paired computers in either direction. Each host chooses which services to share. Pairing alone grants no service access. Files access covers the host's whole disk, subject to operating system permissions.
 
 | Feature | Workbench and engine | Native requirements and limits |
 | --- | --- | --- |
@@ -41,13 +41,13 @@ Unless unattended access is enabled, the host approves each paired computer for 
 
 One computer creates a signed `.skywalk` invitation. Send it to the other computer and compare the six digits. The inviting computer also confirms the digits shown by the joining computer before remembering it. Each installation keeps its own identity and sharing choices.
 
-Connections are end-to-end encrypted with [iroh](https://www.iroh.computer). They go directly between the computers whenever the networks allow it, and through a relay otherwise, with no ports to open on a router. By default VniLink uses iroh's public relays; an installation can name its own relays instead. A relay only forwards encrypted traffic.
+Connections are end-to-end encrypted with [iroh](https://www.iroh.computer). They go directly between the computers whenever the networks allow it, and through a relay otherwise, with no ports to open on a router. By default Skywalk uses iroh's public relays; an installation can name its own relays instead. A relay only forwards encrypted traffic.
 
-VniLink is written in Rust. Pairing, permissions, connections, the desktop stream, files and the terminal are an engine with native capture, encoding and input for each operating system. The desktop application is a [GPUI](https://www.gpui.rs) workbench: one window whose titlebar holds the open tabs, with Home first. [ARCHITECTURE.md](ARCHITECTURE.md) describes the contracts that span the engine's modules.
+Skywalk is written in Rust. Pairing, permissions, connections, the desktop stream, files and the terminal are an engine with native capture, encoding and input for each operating system. The desktop application is a [GPUI](https://www.gpui.rs) workbench: one window whose titlebar holds the open tabs, with Home first. [ARCHITECTURE.md](ARCHITECTURE.md) describes the contracts that span the engine's modules.
 
 ## Status
 
-VniLink is in development. There is no published release yet. The [product configuration](product.json) defines the targets below. A CI build exercises a particular environment. It cannot certify hardware, permissions or a desktop session.
+Skywalk is in development. There is no published release yet. The [product configuration](product.json) defines the targets below. A CI build exercises a particular environment. It cannot certify hardware, permissions or a desktop session.
 
 | Target | Automated coverage and limitations |
 | --- | --- |
@@ -63,13 +63,27 @@ An existing unreadable settings file keeps hosting, cameras and audio off. Home 
 [CONTRIBUTING.md](CONTRIBUTING.md#set-up-a-checkout) lists what each operating system needs. Then, from the repository root:
 
 ```sh
-cargo run -p vnilink-workbench    # builds and starts the application
-cargo test --workspace --exclude vnilink-linux --exclude vnilink-windows    # on macOS
+cargo run -p skywalk-workbench    # builds and starts the application
+cargo test --workspace --exclude skywalk-linux --exclude skywalk-windows    # on macOS
 ```
 
-On Linux and Windows, exclude the other two systems' backends instead (`vnilink-macos` and one of `vnilink-linux`, `vnilink-windows`).
+On Linux and Windows, exclude the other two systems' backends instead (`skywalk-macos` and one of `skywalk-linux`, `skywalk-windows`).
 
-On a Mac, `cargo xtask bundle` builds `target/bundle/macos/VniLink.app`, signed ad-hoc for this computer; `--dmg` adds a disk image, `--dev` makes a "VniLink Dev" that keeps a development build's installation instead of the release's, and `cargo xtask help` lists signing and notarization options. There are no installers for Windows and Linux yet.
+## Desktop builds
+
+Run `cargo xtask bundle` on the target system. Each channel has its own identity, credentials, paired computers, settings and sign-in entry. All channels exchange signed `.skywalk` invitations. A normal debug run uses the development installation.
+
+| Command | Application | Icon | Executable |
+| --- | --- | --- | --- |
+| `cargo xtask bundle` | Skywalk | Purple | `skywalk` |
+| `cargo xtask bundle --pre` | Skywalk Pre-release | Orange PRE | `skywalk-pre` |
+| `cargo xtask bundle --dev` | Skywalk Dev | Blue DEV | `skywalk-dev` |
+
+- macOS builds a signed application in `target/bundle/macos/`. Add `--dmg` for a disk image. Local builds use an ad-hoc signature by default. See `cargo xtask help` for signing and notarization.
+- Windows stages an unpacked build in `target/bundle/windows/<executable>/`. The optional `Register-Invitation.ps1` there adds this copy to Open With for the current user. Run it with `-Unregister` before removing the copy.
+- Linux stages a prefix in `target/bundle/linux/<executable>/`. Install its `bin` and `share` together under a prefix on the desktop session's search paths. Refresh the MIME database and desktop and icon caches after installation.
+
+The unpacked distributions include notices and relink source. Keep these with the application when redistributing it.
 
 For a sample window without opening a real installation, pass `--devices list` and a temporary `--user-data` folder after Cargo's `--` separator. Using `--user-data` alone redirects only workbench settings. Identity, pairings and transfer storage still belong to the selected installation channel.
 
@@ -79,6 +93,6 @@ Contributions are welcome: code, bug reports, testing on your platform, document
 
 ## License
 
-VniLink is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Anyone who uses a modified version over a network is entitled to its source, as section 13 of the license provides.
+Skywalk is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Anyone who uses a modified version over a network is entitled to its source, as section 13 of the license provides.
 
 `vendor/` holds third-party sources under their own licenses, and the line icons are Phosphor's (MIT). Each source file states its license, and `cargo test` verifies it; [REUSE.toml](REUSE.toml) covers files that cannot carry a notice.

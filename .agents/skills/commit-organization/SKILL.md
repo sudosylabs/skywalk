@@ -9,7 +9,7 @@ Default to several coherent commits when the work contains distinct changes. Eac
 
 ## Establish scope
 
-Inspect the branch, staged and unstaged diffs, untracked files, renames, ignored-file policy and any user-selected scope. Account for existing staged changes before staging anything. A request to commit all changes includes eligible new files, while repository exclusions still apply; VniLink's ignored `docs/` stays untracked unless the user explicitly changes that policy.
+Inspect the branch, staged and unstaged diffs, untracked files, renames, ignored-file policy and any user-selected scope. Account for existing staged changes before staging anything. A request to commit all changes includes eligible new files, while repository exclusions still apply; Skywalk's ignored `docs/` stays untracked unless the user explicitly changes that policy.
 
 Use the session's existing authorization and comparison point. Committing the current working tree does not require choosing an upstream base. When the user requests an authorship audit, or ownership affects the authorized scope, read [authorship.md](references/authorship.md). Working-tree changes have no reliable author attribution from Git alone.
 

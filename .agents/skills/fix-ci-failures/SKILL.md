@@ -26,7 +26,7 @@ Name the commit, the job, the step and the first failing test or command. A gree
 | Clippy or tests on Ubuntu or Fedora | The Linux container (`cross-platform-validation`), or a Linux computer with `build/packages/*.txt` installed |
 | Linux session tests | `build/linux-session-tests.sh` in the container |
 | Windows | The job's commands on a Windows computer with MSYS2 and the GNU target (`cross-platform-validation`) |
-| Loom models | `RUSTFLAGS="--cfg vnilink_loom" cargo test --release -p vnilink loom_` |
+| Loom models | `RUSTFLAGS="--cfg skywalk_loom" cargo test --release -p skywalk loom_` |
 | Packages | The package list in `build/packages/` the job reads |
 
 A test that times real seconds can fail under a full suite's load and pass alone. Run it alone several times, and under load, before calling it flaky, and name it as flaky in the report rather than skipping it. Windows failures are diagnosed from Windows logs and runs, Linux ones from Linux: a macOS pass says nothing about either.

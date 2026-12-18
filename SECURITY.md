@@ -1,12 +1,12 @@
-# VniLink security policy
+# Skywalk security policy
 
-VniLink is a remote desktop application. A security failure can expose a
+Skywalk is a remote desktop application. A security failure can expose a
 computer's screen, inject keyboard or pointer input, disclose clipboard text,
 or write files. Reports affecting these boundaries should be made privately.
 
 ## Maintained versions
 
-VniLink is in development. Security fixes target the latest `main` branch;
+Skywalk is in development. Security fixes target the latest `main` branch;
 older commits and unofficial builds do not have a separate maintenance track.
 This policy will be updated when versioned releases have a support policy.
 The workspace version is not a claim that a production release is available.
@@ -17,8 +17,8 @@ not establish secure, complete remote desktop support on every platform.
 
 ## Report a vulnerability
 
-Email [support@sudosy.fr](mailto:support@sudosy.fr?subject=%5BVniLink%20Security%5D)
-with the subject prefix `[VniLink Security]`.
+Email [support@sudosy.fr](mailto:support@sudosy.fr?subject=%5BSkywalk%20Security%5D)
+with the subject prefix `[Skywalk Security]`.
 
 Do not publish vulnerability details in issues, discussions, or pull requests.
 If email is unavailable, open an issue titled **Security contact request** with
@@ -74,7 +74,7 @@ times depend on severity, complexity, and maintainer availability; no fixed
 deadline is promised.
 
 For a third-party dependency issue, also report it to that dependency's
-maintainers. Notify VniLink privately if its use of the dependency is affected.
+maintainers. Notify Skywalk privately if its use of the dependency is affected.
 
 ## Research boundaries
 

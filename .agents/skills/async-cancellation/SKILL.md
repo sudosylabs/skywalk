@@ -7,7 +7,7 @@ description: "Keep background work owned and cancellable: session and service ge
 
 ## Where it lives
 
-- **Rust core:** a session or service is addressed by id and generation, and every action looks it up again before it acts (`runtime(state, id, generation, hosted)` in `crates/vnilink/src/core/desktop_stream.rs` is the pattern). A replaced owner answers `Error::StaleSession`; one that is gone answers `Error::NoSession`.
+- **Rust core:** a session or service is addressed by id and generation, and every action looks it up again before it acts (`runtime(state, id, generation, hosted)` in `crates/skywalk/src/core/desktop_stream.rs` is the pattern). A replaced owner answers `Error::StaleSession`; one that is gone answers `Error::NoSession`.
 - **Workbench:** work a view starts is a GPUI `Task` it keeps in a field (dropping it cancels it) or detaches on purpose; after an `.await` it goes back through a `WeakEntity`, whose `update` fails once the view is gone (`SettingsPage::save_after_pause` replaces the pending save on each edit). Changes to a shared value are serialised by their owner (`Settings::update` chains each change after the previous save).
 
 ## Owner and generation

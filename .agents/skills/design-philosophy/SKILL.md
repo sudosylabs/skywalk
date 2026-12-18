@@ -1,9 +1,9 @@
 ---
 name: design-philosophy
-description: "VniLink's product design direction: window and tab continuity, hierarchy, truthful state and wording. Use when designing or reviewing a page, dialog, setting or visual change, or choosing the labels and messages people read."
+description: "Skywalk's product design direction: window and tab continuity, hierarchy, truthful state and wording. Use when designing or reviewing a page, dialog, setting or visual change, or choosing the labels and messages people read."
 ---
 
-# VniLink Design Philosophy
+# Skywalk Design Philosophy
 
 ## Product direction
 

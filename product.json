@@ -6,7 +6,7 @@
   "applicationName": "skywalk",
   "appId": "fr.sudosy.skywalk",
   "publisherName": "Sudosy Labs",
-  "repositoryUrl": "https://github.com/sudosylabs/VniLink",
+  "repositoryUrl": "https://github.com/sudosylabs/skywalk",
   "supportEmail": "support@sudosy.fr",
   "invitation": {
     "extension": "skywalk",

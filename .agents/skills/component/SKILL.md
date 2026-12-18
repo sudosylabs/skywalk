@@ -10,7 +10,7 @@ For a substantial new component or an unclear boundary, write the design before 
 ## What the design answers
 
 - **Purpose and scope:** the capability people get, the state and operations it owns, its neighbours, and whether it is a global default, a per-device override or a runtime action.
-- **Owner and shape:** the crate, the owning Rust types or entities, what each is given, where it is created (a `Global`, a view's field), and the dependency direction. Reaching the engine names the facade (`vnilink-app`) call or event it uses.
+- **Owner and shape:** the crate, the owning Rust types or entities, what each is given, where it is created (a `Global`, a view's field), and the dependency direction. Reaching the engine names the facade (`skywalk-app`) call or event it uses.
 - **Contracts:** inputs and outputs, effects, permissions, persistence and how a write is read back, error categories (`error-doc-voice`).
 - **Lifecycle:** start, replacement, cancellation, failure and disposal (`async-cancellation`, `memory-leak-audit`).
 - **Presentation:** states (loading, empty, error, unavailable), keyboard and accessibility, themes and layout (`design-philosophy`).

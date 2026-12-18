@@ -1,11 +1,11 @@
 ---
 name: workbench
-description: "Write or review the GPUI workbench (crates/vnilink-workbench): views and entities, services, settings, controls, the theme, platform differences, its tests and the visual check of a change. Use when adding or changing a page, a setting, a control, a tab or anything the window shows."
+description: "Write or review the GPUI workbench (crates/skywalk-workbench): views and entities, services, settings, controls, the theme, platform differences, its tests and the visual check of a change. Use when adding or changing a page, a setting, a control, a tab or anything the window shows."
 ---
 
 # The GPUI Workbench
 
-`crates/vnilink-workbench` is the desktop application. Its crate doc (`src/lib.rs`) maps the modules; each module's header says what it owns. Zed is the reference for GPUI idioms; VS Code's workbench is the reference for behaviour (tabs, a permanent Home, settings that apply at once), never for TypeScript shapes.
+`crates/skywalk-workbench` is the desktop application. Its crate doc (`src/lib.rs`) maps the modules; each module's header says what it owns. Zed is the reference for GPUI idioms; VS Code's workbench is the reference for behaviour (tabs, a permanent Home, settings that apply at once), never for TypeScript shapes.
 
 ## Shape
 
@@ -29,14 +29,14 @@ The engine is the global `engine::Engine`: it opens the installation of the buil
 
 ## Tests
 
-`#[gpui::test]` with `TestAppContext`; `cx.add_window_view` for a view that needs a window. Set the globals a view reads first: `Theme::new(..)` and `Settings::set_for_test`. Drive the entity's methods or dispatch actions, `cx.run_until_parked()`, then assert on state the person sees (a saved value, a refusal, the selected tab). Run `cargo test -p vnilink-workbench`, `cargo clippy -p vnilink-workbench --all-targets -- -D warnings` and `cargo fmt`.
+`#[gpui::test]` with `TestAppContext`; `cx.add_window_view` for a view that needs a window. Set the globals a view reads first: `Theme::new(..)` and `Settings::set_for_test`. Drive the entity's methods or dispatch actions, `cx.run_until_parked()`, then assert on state the person sees (a saved value, a refusal, the selected tab). Run `cargo test -p skywalk-workbench`, `cargo clippy -p skywalk-workbench --all-targets -- -D warnings` and `cargo fmt`.
 
 ## Seeing a change
 
 Run the app on a fresh profile and look at the page in each scheme it changes:
 
 ```bash
-cargo run -p vnilink-workbench -- --page remote-desktop --scheme dark --user-data "$(mktemp -d)"
+cargo run -p skywalk-workbench -- --page remote-desktop --scheme dark --user-data "$(mktemp -d)"
 ```
 
 `--page` names a Home page (`PageId::parse`), `--scheme` is `dark`, `light` or `contrast`, `--devices` picks a device sample, `--pairing` a pairing step, `--remote` a computer tab's state, `--files` a Files tab's, `--user-data` keeps the real settings untouched, and `--quit-after <seconds>` ends the run. On macOS `screencapture -l <window id>` captures the window. Compare with the design canvas; check keyboard focus, hover and disabled states, and say which platforms were not seen (`cross-platform-validation`).
