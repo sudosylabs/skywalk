@@ -124,7 +124,11 @@ mod system {
                 .and_then(|key| match (on, command()) {
                     (true, Some(command)) => key.set_string(VALUE, command.as_str()),
                     (true, None) => Ok(()),
-                    (false, _) if key.get_string(VALUE).is_ok() => key.remove_value(VALUE),
+                    (false, Some(command))
+                        if key.get_string(VALUE).ok().as_ref() == Some(&command) =>
+                    {
+                        key.remove_value(VALUE)
+                    }
                     (false, _) => Ok(()),
                 });
         result.map_err(|error| {

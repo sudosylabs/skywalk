@@ -27,6 +27,7 @@ const INPUTS: &[&str] = &[
     "assets/licenses",
     "vendor",
     "assets/icons/phosphor",
+    "assets/windows",
 ];
 
 /// Copies the relink source into `destination`, returning how many files it holds.

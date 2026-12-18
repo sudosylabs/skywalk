@@ -31,7 +31,7 @@ fn main() {
     println!("cargo:rerun-if-changed=windows/app.manifest.xml");
     println!("cargo:rerun-if-changed=windows/app.rc");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_manifest();
+        embed_resources(channel);
     }
 }
 
@@ -53,35 +53,53 @@ fn build_messages() {
     fluent_typed::try_build_from_locales_folder(options).expect("workbench catalogs are valid");
 }
 
-/// Links the manifest into the program with the target's own tools: MSVC's linker embeds it
-/// itself, and the GNU toolchain links it as a resource compiled by `windres`. The choice
-/// follows the target, not the host the build script runs on, since CI builds the GNU
-/// target from an MSVC host.
-fn embed_manifest() {
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
-    )
-    .join("windows");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        let manifest = directory.join("app.manifest.xml");
+/// Keep the manifest and icon in the same resource on GNU. The MSVC linker
+/// merges its own manifest, so rc.exe only supplies the icon and version.
+fn embed_resources(channel: skywalk_product::Channel) {
+    use std::{env, fs, path::PathBuf, process::Command};
+
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
+    let icon = format!("../../assets/windows/{}.ico", channel.stem());
+    println!("cargo:rerun-if-changed={icon}");
+    fs::copy(icon, out.join("app.ico")).expect("copy channel icon");
+    fs::copy("windows/app.manifest.xml", out.join("app.manifest.xml"))
+        .expect("copy Windows manifest");
+    let script = include_str!("windows/app.rc")
+        .replace("{major}", env!("CARGO_PKG_VERSION_MAJOR"))
+        .replace("{minor}", env!("CARGO_PKG_VERSION_MINOR"))
+        .replace("{patch}", env!("CARGO_PKG_VERSION_PATCH"))
+        .replace("{version}", env!("CARGO_PKG_VERSION"))
+        .replace("{publisher}", skywalk_product::PUBLISHER)
+        .replace("{stem}", channel.stem())
+        .replace("{name}", channel.name());
+    fs::write(out.join("app.rc"), script).expect("write channel resources");
+    let (mut compiler, file) = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
-            manifest.display()
+            out.join("app.manifest.xml").display()
         );
-        return;
-    }
-    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
-        .join("app.res.o");
-    let status = std::process::Command::new("windres")
-        .arg("--input-format=rc")
-        .arg("--output-format=coff")
-        .arg("--include-dir")
-        .arg(&directory)
-        .arg(directory.join("app.rc"))
-        .arg(&output)
+        let mut rc = Command::new("rc.exe");
+        rc.args(["/nologo", "/dSKYWALK_MSVC", "/fo", "app.res", "app.rc"]);
+        (rc, "app.res")
+    } else {
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        let mut windres = Command::new(env::var_os("WINDRES").unwrap_or_else(|| "windres".into()));
+        windres.args([
+            "--input-format=rc",
+            "--output-format=coff",
+            "app.rc",
+            "app.res.o",
+        ]);
+        (windres, "app.res.o")
+    };
+    let status = compiler
+        .current_dir(&out)
         .status()
-        .expect("windres, from MinGW, is on PATH");
-    assert!(status.success(), "windres compiles windows/app.rc");
-    println!("cargo:rustc-link-arg-bins={}", output.display());
+        .expect("run the target Windows resource compiler");
+    assert!(
+        status.success(),
+        "Windows resources failed to compile: {status}"
+    );
+    println!("cargo:rustc-link-arg-bins={}", out.join(file).display());
 }

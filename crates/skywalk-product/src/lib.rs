@@ -8,6 +8,8 @@
 //! Installation identities shared by the facade, workbench build and distribution tools.
 //! Channel selection happens at build time. It never changes which peers can connect.
 
+pub const PUBLISHER: &str = env!("PRODUCT_PUBLISHER");
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Channel {
     #[default]

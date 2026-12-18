@@ -37,6 +37,13 @@ pub struct Invitation {
 #[derive(Debug, Deserialize)]
 pub struct Platforms {
     pub darwin: Darwin,
+    pub win32: Desktop,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Desktop {
+    pub targets: Vec<Target>,
 }
 
 #[derive(Debug, Deserialize)]

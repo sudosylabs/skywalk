@@ -12,6 +12,8 @@
 //! Every input comes from `product.json` and the workspace; the output is generated and lives
 //! under `target/`.
 
+mod desktop;
+mod distribution;
 mod macos;
 mod plist;
 mod product;
@@ -24,7 +26,7 @@ use std::process::{Command, ExitCode, ExitStatus};
 const USAGE: &str = "\
 Usage: cargo xtask bundle [options]
 
-Builds Skywalk in release and makes the macOS application, target/bundle/macos/Skywalk.app.
+Builds the native Skywalk distribution under target/bundle. Signing and DMG options are macOS-only.
 
 Options:
   --sign <identity>      Sign with this codesign identity, such as \"Developer ID Application: …\".
@@ -87,10 +89,13 @@ fn run_task(arguments: Vec<String>) -> Result<(), Error> {
     let mut arguments = arguments.into_iter();
     match arguments.next().as_deref() {
         Some("bundle") => {
-            let options = macos::Options::parse(arguments)?;
             let root = workspace_root();
             let product = product::Product::read(&root)?;
-            let output = macos::bundle(&root, &product, &options)?;
+            let output = if cfg!(target_os = "windows") {
+                desktop::bundle(&root, &product, arguments)?
+            } else {
+                macos::bundle(&root, &product, &macos::Options::parse(arguments)?)?
+            };
             for path in output {
                 println!("{}", path.display());
             }

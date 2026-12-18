@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::distribution::{self, copy, create, remove, write};
 use crate::plist::{self, Value, dictionary};
 use crate::product::Product;
 use crate::{Error, relink, run};
@@ -90,13 +91,6 @@ fn write_localizations(root: &Path, resources: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
-
-/// Notices under `assets/licenses` that concern only the Windows build's toolchain runtime.
-const WINDOWS_ONLY_NOTICES: [&str; 3] = [
-    "gcc-gpl.txt",
-    "gcc-runtime-exception.txt",
-    "mingw-runtime.txt",
-];
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
@@ -180,7 +174,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     write(&contents.join("PkgInfo"), "APPL????")?;
     compile_icon(root, product, identity, &resources, &output)?;
     write_localizations(root, &resources)?;
-    copy_notices(root, &resources.join("licenses"), options.channel)?;
+    distribution::copy_notices(root, &resources.join("licenses"), options.channel, TARGET)?;
     relink::copy_sources(root, &resources.join("relink/source"))?;
     // Signing changes the executable. Keep the identity of the input to
     // signing alongside the source and verify the signed bundle separately.
@@ -229,77 +223,11 @@ fn release_program(root: &Path, product: &Product, options: &Options) -> Result<
             "Expected one Apple silicon target in product.json.",
         ));
     }
-    let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    cargo.current_dir(root).args([
-        "build",
-        "--locked",
-        "--message-format=json-render-diagnostics",
-        "--target",
-        TARGET,
-        "--profile",
-        options.channel.profile(),
-        "-p",
-        "skywalk-workbench",
-        "--bin",
-        "skywalk-workbench",
-    ]);
-    if let Some(feature) = options.channel.feature() {
-        cargo.args(["--features", feature]);
-    }
-    let program = executable(root, &crate::run_output(&mut cargo)?, options.channel)?;
+    let program = distribution::program(root, TARGET, options.channel)?;
     run(Command::new("lipo")
         .arg(&program)
         .args(["-verify_arch", "arm64"]))?;
     Ok(program)
-}
-
-fn executable(root: &Path, messages: &str, channel: Channel) -> Result<PathBuf, Error> {
-    #[derive(serde::Deserialize)]
-    struct Artifact {
-        reason: String,
-        manifest_path: PathBuf,
-        executable: Option<PathBuf>,
-        target: Target,
-        features: Vec<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Target {
-        name: String,
-        kind: Vec<String>,
-    }
-    let manifest = root.join("crates/skywalk-workbench/Cargo.toml");
-    let mut matches = messages.lines().filter_map(|line| {
-        let artifact: Artifact = serde_json::from_str(line).ok()?;
-        if artifact.reason == "compiler-artifact"
-            && artifact.manifest_path == manifest
-            && artifact.target.name == "skywalk-workbench"
-            && artifact.target.kind.iter().any(|kind| kind == "bin")
-            && Channel::from_features(
-                artifact.features.iter().any(|f| f == "pre-channel"),
-                artifact.features.iter().any(|f| f == "dev-channel"),
-                false,
-            ) == Some(channel)
-        {
-            artifact.executable
-        } else {
-            None
-        }
-    });
-    let missing = Error::Unsupported("Cargo did not report the expected workbench executable.");
-    let path = matches.next().ok_or(missing)?;
-    if matches.next().is_some()
-        || !path.is_absolute()
-        || !path.ends_with(
-            Path::new(TARGET)
-                .join(channel.profile())
-                .join("skywalk-workbench"),
-        )
-    {
-        return Err(Error::Unsupported(
-            "Cargo reported ambiguous workbench executables.",
-        ));
-    }
-    Ok(path)
 }
 
 fn info(product: &Product, identity: Channel, descriptions: &UsageDescriptions) -> Value {
@@ -471,63 +399,6 @@ fn flat_icon(picture: &Path, icns: &Path, output: &Path) -> Result<(), Error> {
     remove(&set)
 }
 
-/// The project's license and the notices of what the program is built with.
-fn copy_notices(root: &Path, licenses: &Path, channel: Channel) -> Result<(), Error> {
-    create(&licenses.join("native-codecs"))?;
-    copy(&root.join("LICENSE"), &licenses.join("skywalk.txt"))?;
-    copy(
-        &root.join("assets/icons/phosphor/LICENSE"),
-        &licenses.join("phosphor-icons.txt"),
-    )?;
-    let notices = root.join("assets/licenses");
-    let entries = std::fs::read_dir(&notices).map_err(|source| Error::io(&notices, source))?;
-    for entry in entries {
-        let entry = entry.map_err(|source| Error::io(&notices, source))?;
-        let name = entry.file_name();
-        if WINDOWS_ONLY_NOTICES.iter().any(|skipped| name == *skipped) {
-            continue;
-        }
-        let destination = licenses.join("native-codecs").join(&name);
-        if name == "native-codecs.txt" {
-            let text = std::fs::read_to_string(entry.path())
-                .map_err(|source| Error::io(&entry.path(), source))?;
-            std::fs::write(&destination, relink_instructions(&text, channel)?)
-                .map_err(|source| Error::io(&destination, source))?;
-        } else {
-            copy(&entry.path(), &destination)?;
-        }
-    }
-    Ok(())
-}
-
-fn relink_instructions(text: &str, channel: Channel) -> Result<String, Error> {
-    let invalid = Error::Unsupported("The native codec notice is missing relink instructions.");
-    let (preamble, instructions) = text
-        .split_once("2. From relink/source, run:")
-        .ok_or(invalid)?;
-    let (_, prerequisites) =
-        instructions
-            .split_once("Build prerequisites:")
-            .ok_or(Error::Unsupported(
-                "The native codec notice is missing its prerequisites.",
-            ))?;
-    let name = channel.name();
-    let stem = channel.stem();
-    let profile = channel.profile();
-    let feature = channel
-        .feature()
-        .map(|name| format!(" --features {name}"))
-        .unwrap_or_default();
-    Ok(format!(
-        "{preamble}2. From relink/source, run:\n   \
-        cargo build --locked --profile {profile} --target {TARGET}{feature} \
-        --target-dir target/relink -p skywalk-workbench --bin skywalk-workbench\n\
-        3. Close {name} and replace Contents/MacOS/{stem} with:\n   \
-        target/relink/{TARGET}/{profile}/skywalk-workbench\n\n\
-        Build prerequisites:{prerequisites}"
-    ))
-}
-
 fn sign(path: &Path, entitlements: Option<&Path>, signature: &Signature) -> Result<(), Error> {
     let mut codesign = Command::new("codesign");
     codesign.args(["--force", "--options", "runtime"]);
@@ -599,31 +470,15 @@ fn notarize(image: &Path, profile: &str) -> Result<(), Error> {
     run(Command::new("xcrun").args(["stapler", "staple"]).arg(image))
 }
 
-fn create(path: &Path) -> Result<(), Error> {
-    std::fs::create_dir_all(path).map_err(|source| Error::io(path, source))
-}
-
-fn copy(from: &Path, to: &Path) -> Result<(), Error> {
-    std::fs::copy(from, to)
-        .map(drop)
-        .map_err(|source| Error::io(from, source))
-}
-
-fn write(path: &Path, text: &str) -> Result<(), Error> {
-    std::fs::write(path, text).map_err(|source| Error::io(path, source))
-}
-
-/// Removes an earlier output, which only this task makes.
-fn remove(path: &Path) -> Result<(), Error> {
-    match std::fs::remove_dir_all(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Error::io(path, error)),
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn executable(root: &Path, messages: &str, channel: Channel) -> Result<PathBuf, Error> {
+        distribution::executable(root, messages, channel, TARGET)
+    }
+    fn relink_instructions(text: &str, channel: Channel) -> Result<String, Error> {
+        distribution::relink_instructions(text, channel, TARGET)
+    }
 
     #[test]
     fn only_the_requested_artifact_and_channel_can_be_bundled() -> Result<(), Error> {
