@@ -42,11 +42,8 @@ pub struct Platforms {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Darwin {
-    pub executable_name: String,
     pub minimum_system_version: String,
-    pub icon: String,
-    /// The flat icon an Xcode older than Icon Composer documents builds from.
-    pub fallback_icon_source: String,
+    pub icon_directory: String,
     pub targets: Vec<Target>,
 }
 
@@ -78,7 +75,13 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let product = Product::read(&root).unwrap();
         assert_eq!(product.app_id, skywalk_product::Channel::Stable.id());
-        assert_eq!(product.platforms.darwin.executable_name, "Skywalk");
+        for channel in skywalk_product::Channel::ALL {
+            let folder = root
+                .join(&product.platforms.darwin.icon_directory)
+                .join(channel.stem());
+            assert!(folder.join("AppIcon.icon/icon.json").is_file());
+            assert!(folder.join("fallback.png").is_file());
+        }
         assert!(
             product
                 .platforms

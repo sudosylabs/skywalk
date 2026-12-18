@@ -11,11 +11,11 @@
 set -euo pipefail
 : "${CARGO_TARGET_DIR:?Set an absolute build directory}"
 case "$1" in
-    stable) name=Skywalk; id=fr.sudosy.skywalk; profile=release
+    stable) name=Skywalk; stem=skywalk; id=fr.sudosy.skywalk; profile=release
             feature=""; flags=(); features=() ;;
-    pre)    name="Skywalk Pre-release"; id=fr.sudosy.skywalk.pre; profile=release-pre-channel
+    pre)    name="Skywalk Pre-release"; stem=skywalk-pre; id=fr.sudosy.skywalk.pre; profile=release-pre-channel
             feature=pre-channel; flags=(--pre); features=(--features pre-channel) ;;
-    dev)    name="Skywalk Dev"; id=fr.sudosy.skywalk.dev; profile=release-dev-channel
+    dev)    name="Skywalk Dev"; stem=skywalk-dev; id=fr.sudosy.skywalk.dev; profile=release-dev-channel
             feature=dev-channel; flags=(--dev); features=(--features dev-channel) ;;
     *) exit 2 ;;
 esac
@@ -26,6 +26,9 @@ resources="$app/Contents/Resources"
 metadata="$resources/relink/build.json"
 codesign --verify --strict "$app"
 test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$id"
+test "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = "$stem"
+test -x "$app/Contents/MacOS/$stem"
+test -s "$resources/AppIcon.icns"
 program="$CARGO_TARGET_DIR/$target/$profile/skywalk-workbench"
 digest=$(shasum -a 256 "$program" | cut -d' ' -f1)
 jq -e --arg digest "$digest" --arg target "$target" --arg profile "$profile" --arg channel "$1" \

@@ -15,17 +15,15 @@
   },
   "platforms": {
     "darwin": {
-      "executableName": "Skywalk",
       "minimumSystemVersion": "14.0",
-      "icon": "assets/apple/Skywalk/Resources/skywalk/AppIcon.icon",
-      "fallbackIconSource": "assets/apple/Skywalk/Resources/skywalk/fallback.png",
       "signing": "developer-id-and-notarization",
       "targets": [
         {
           "architecture": "arm64",
           "rustTarget": "aarch64-apple-darwin"
         }
-      ]
+      ],
+      "iconDirectory": "assets/apple/Skywalk/Resources"
     },
     "win32": {
       "executableName": "skywalk",

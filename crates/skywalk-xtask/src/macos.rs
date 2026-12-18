@@ -7,7 +7,7 @@
 
 //! The macOS application bundle.
 //!
-//! `Skywalk.app` holds the release program as `Contents/MacOS/Skywalk`, the `Info.plist` that
+//! `Skywalk.app` holds the release program as `Contents/MacOS/skywalk`, the `Info.plist` that
 //! names it, claims invitation files and explains each permission it asks for, the icon
 //! `actool` compiles from the Icon Composer document, the notices and the relink source. It is
 //! signed with the hardened runtime and the entitlements below: ad-hoc unless an identity is
@@ -159,7 +159,6 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
             "The macOS application is bundled on macOS, which has actool and codesign.",
         ));
     }
-    let darwin = &product.platforms.darwin;
     let output = root.join("target/bundle/macos");
     let program = release_program(root, product, options)?;
 
@@ -171,7 +170,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     create(&contents.join("MacOS"))?;
     create(&resources)?;
 
-    let installed = contents.join("MacOS").join(&darwin.executable_name);
+    let installed = contents.join("MacOS").join(identity.stem());
     copy(&program, &installed)?;
     run(Command::new("cmp").arg(&program).arg(&installed))?;
     write(
@@ -179,7 +178,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
         &plist::document(&info(product, identity, &usage_descriptions(root, "en")?)),
     )?;
     write(&contents.join("PkgInfo"), "APPL????")?;
-    compile_icon(root, product, &resources, &output)?;
+    compile_icon(root, product, identity, &resources, &output)?;
     write_localizations(root, &resources)?;
     copy_notices(root, &resources.join("licenses"), options.channel)?;
     relink::copy_sources(root, &resources.join("relink/source"))?;
@@ -310,7 +309,7 @@ fn info(product: &Product, identity: Channel, descriptions: &UsageDescriptions) 
     let mut entries = vec![
         ("CFBundleDevelopmentRegion", "en".into()),
         ("CFBundleDisplayName", identity.name().into()),
-        ("CFBundleExecutable", darwin.executable_name.as_str().into()),
+        ("CFBundleExecutable", identity.stem().into()),
         ("CFBundleIconFile", "AppIcon".into()),
         ("CFBundleIconName", "AppIcon".into()),
         ("CFBundleIdentifier", identity.id().into()),
@@ -339,7 +338,15 @@ fn info(product: &Product, identity: Channel, descriptions: &UsageDescriptions) 
             Value::Array(vec![dictionary([
                 ("CFBundleTypeName", invitation.name.as_str().into()),
                 ("CFBundleTypeRole", "Viewer".into()),
-                ("LSHandlerRank", "Owner".into()),
+                (
+                    "LSHandlerRank",
+                    if identity == Channel::Stable {
+                        "Owner"
+                    } else {
+                        "Alternate"
+                    }
+                    .into(),
+                ),
                 (
                     "LSItemContentTypes",
                     Value::Array(vec![product.invitation_type().into()]),
@@ -347,7 +354,11 @@ fn info(product: &Product, identity: Channel, descriptions: &UsageDescriptions) 
             ])]),
         ),
         (
-            "UTExportedTypeDeclarations",
+            if identity == Channel::Stable {
+                "UTExportedTypeDeclarations"
+            } else {
+                "UTImportedTypeDeclarations"
+            },
             Value::Array(vec![dictionary([
                 ("UTTypeIdentifier", product.invitation_type().into()),
                 ("UTTypeDescription", invitation.name.as_str().into()),
@@ -396,13 +407,28 @@ fn entitlements() -> Value {
 fn compile_icon(
     root: &Path,
     product: &Product,
+    channel: Channel,
     resources: &Path,
     output: &Path,
 ) -> Result<(), Error> {
     let darwin = &product.platforms.darwin;
-    let compiled = run(Command::new("xcrun")
+    let folder = root.join(&darwin.icon_directory).join(channel.stem());
+    let version = crate::run_output(&mut Command::new("xcodebuild").arg("-version"))?;
+    let major = version
+        .strip_prefix("Xcode ")
+        .and_then(|v| v.split(['.', '\n']).next())
+        .and_then(|n| n.parse::<u32>().ok())
+        .ok_or(Error::Unsupported("Could not determine the Xcode version."))?;
+    if major < 26 {
+        return flat_icon(
+            &folder.join("fallback.png"),
+            &resources.join("AppIcon.icns"),
+            output,
+        );
+    }
+    run(Command::new("xcrun")
         .arg("actool")
-        .arg(root.join(&darwin.icon))
+        .arg(folder.join("AppIcon.icon"))
         .arg("--compile")
         .arg(resources)
         .args(["--platform", "macosx", "--app-icon", "AppIcon"])
@@ -413,14 +439,11 @@ fn compile_icon(
         .arg("--output-partial-info-plist")
         .arg(output.join("icon.plist"))
         .args(["--output-format", "human-readable-text"])
-        .stdout(std::process::Stdio::null()));
-    if let Err(error) = compiled {
-        eprintln!("xtask: {error}; the application gets the flat icon instead.");
-        flat_icon(
-            &root.join(&darwin.fallback_icon_source),
-            &resources.join("AppIcon.icns"),
-            output,
-        )?;
+        .stdout(std::process::Stdio::null()))?;
+    if !resources.join("Assets.car").is_file() || !resources.join("AppIcon.icns").is_file() {
+        return Err(Error::Unsupported(
+            "Icon Composer did not generate both macOS icon resources.",
+        ));
     }
     Ok(())
 }
@@ -488,6 +511,8 @@ fn relink_instructions(text: &str, channel: Channel) -> Result<String, Error> {
             .ok_or(Error::Unsupported(
                 "The native codec notice is missing its prerequisites.",
             ))?;
+    let name = channel.name();
+    let stem = channel.stem();
     let profile = channel.profile();
     let feature = channel
         .feature()
@@ -497,7 +522,7 @@ fn relink_instructions(text: &str, channel: Channel) -> Result<String, Error> {
         "{preamble}2. From relink/source, run:\n   \
         cargo build --locked --profile {profile} --target {TARGET}{feature} \
         --target-dir target/relink -p skywalk-workbench --bin skywalk-workbench\n\
-        3. Close Skywalk and replace Contents/MacOS/Skywalk with:\n   \
+        3. Close {name} and replace Contents/MacOS/{stem} with:\n   \
         target/relink/{TARGET}/{profile}/skywalk-workbench\n\n\
         Build prerequisites:{prerequisites}"
     ))
@@ -699,7 +724,7 @@ mod tests {
             ),
             &Value::Array(vec!["skywalk".into()])
         );
-        assert_eq!(entry(&info, "CFBundleExecutable"), &Value::from("Skywalk"));
+        assert_eq!(entry(&info, "CFBundleExecutable"), &Value::from("skywalk"));
     }
 
     #[test]
@@ -751,7 +776,9 @@ mod tests {
         create(&output).unwrap();
         let icns = output.join("AppIcon.icns");
         flat_icon(
-            &root.join(&product().platforms.darwin.fallback_icon_source),
+            &root
+                .join(&product().platforms.darwin.icon_directory)
+                .join("skywalk/fallback.png"),
             &icns,
             &output,
         )
@@ -759,6 +786,25 @@ mod tests {
         let header = std::fs::read(&icns).unwrap();
         remove(&output).unwrap();
         assert_eq!(&header[..4], b"icns");
+    }
+
+    #[test]
+    fn preview_builds_offer_to_open_invitations_without_claiming_ownership() {
+        for channel in [Channel::PreRelease, Channel::Dev] {
+            let info = info(&product(), channel, &english());
+            let Value::Array(types) = entry(&info, "CFBundleDocumentTypes") else {
+                panic!("missing document type")
+            };
+            assert_eq!(entry(&types[0], "LSHandlerRank"), &Value::from("Alternate"));
+            assert_eq!(
+                entry(&info, "CFBundleExecutable"),
+                &Value::from(channel.stem())
+            );
+            assert!(matches!(
+                entry(&info, "UTImportedTypeDeclarations"),
+                Value::Array(_)
+            ));
+        }
     }
 
     #[test]
