@@ -699,7 +699,7 @@ mod tests {
     /// dial naming that protocol fails its handshake.
     #[test]
     fn an_engine_without_an_agent_refuses_its_protocol() {
-        const AGENT_PROTOCOL: &[u8] = b"vnilink-agent/1";
+        const AGENT_PROTOCOL: &[u8] = b"skywalk-agent/1";
         #[cfg(feature = "test-probes")]
         assert_eq!(AGENT_PROTOCOL, super::super::agent::AGENT_ALPN);
         let host = crate::test_support::loopback_core();

@@ -20,8 +20,8 @@
 
 use sha2::{Digest, Sha256};
 
-const FILE_DOMAIN: &[u8] = b"vnilink-pairing-file-v2";
-const CONTROL_LABEL: &[u8] = b"vnilink-control-request-v2";
+const FILE_DOMAIN: &[u8] = b"skywalk-pairing-file-v2";
+const CONTROL_LABEL: &[u8] = b"skywalk-control-request-v2";
 
 /// Digits typed for one check.
 pub(crate) const CHECK_DIGITS: usize = 6;
@@ -83,7 +83,7 @@ mod tests {
         let endpoint = [7u8; 32];
         let nonce = [9u8; 16];
         let check = file_digits(&endpoint, &nonce, 50);
-        assert_eq!(check, file_digits(&endpoint, &nonce, 50));
+        assert_eq!(check, "021429");
         assert_eq!(check.len(), CHECK_DIGITS);
         assert!(check.bytes().all(|byte| byte.is_ascii_digit()));
         assert_ne!(check, file_digits(&endpoint, &nonce, 51));

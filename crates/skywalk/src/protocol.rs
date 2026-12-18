@@ -46,7 +46,7 @@ const BT601_CODECS: u8 = 1 | 4 | 8 | 16 | 32;
 
 /// QUIC ALPN for the VniLink control channel. Bytes, not a string type, so the
 /// value matches what Iroh negotiates.
-pub const ALPN: &[u8] = b"vnilink/1";
+pub const ALPN: &[u8] = b"skywalk/1";
 
 /// QUIC close code for a connection closed because its engine shut down,
 /// on control and files connections alike. The close is flushed with the

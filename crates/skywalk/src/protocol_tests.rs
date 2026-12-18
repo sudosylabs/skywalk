@@ -259,9 +259,9 @@ fn oversized_and_unknown_frames_are_malformed() {
 fn finished_text_hides_the_characters_and_rejects_bad_bytes() {
     let message = ControlMessage::Text {
         stamp: SessionStamp::new(4, 9),
-        text: KeyText("vnl-secret-héllo".to_owned()),
+        text: KeyText("skywalk-secret-héllo".to_owned()),
     };
-    assert!(!format!("{message:?}").contains("vnl-secret"));
+    assert!(!format!("{message:?}").contains("skywalk-secret"));
     assert!(!format!("{message:?}").contains("héllo"));
     assert_eq!(ControlMessage::decode(&message.encode()).unwrap(), message);
     let chord = ControlMessage::Chord {

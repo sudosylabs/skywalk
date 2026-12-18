@@ -21,7 +21,7 @@
 use crate::error::Error;
 
 /// ALPN for file-bytes connections. Control stays on `skywalk/1`.
-pub const FILES_ALPN: &[u8] = b"vnilink/files/1";
+pub const FILES_ALPN: &[u8] = b"skywalk/files/1";
 
 /// Encoded size of a [`FileRequest`].
 pub const REQUEST_LEN: usize = 28;

@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::relay::parse_relay_url;
 
 pub(crate) const PREFIX: &str = "vnl1.";
-const DOMAIN: &[u8] = b"vnilink-invitation-v1";
+const DOMAIN: &[u8] = b"skywalk-invitation-v1";
 pub(crate) const MAX_INVITATION_CHARS: usize = 16_384;
 pub(crate) const MAX_DIRECT_ADDRS: usize = 8;
 pub(crate) const MAX_TTL: Duration = Duration::from_secs(15 * 60);

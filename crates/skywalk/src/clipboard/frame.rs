@@ -131,8 +131,8 @@ mod tests {
 
     #[test]
     fn text_frames_round_trip_and_hide_the_characters() {
-        let frame = Frame::Text("vnl-secret-héllo".to_string());
-        assert!(!format!("{frame:?}").contains("vnl-secret"));
+        let frame = Frame::Text("skywalk-secret-héllo".to_string());
+        assert!(!format!("{frame:?}").contains("skywalk-secret"));
         let encoded = clipboard::encode(&frame).unwrap();
         let len = u32::from_be_bytes(encoded[..4].try_into().unwrap()) as usize;
         assert_eq!(encoded.len(), 4 + len);

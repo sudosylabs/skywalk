@@ -33,7 +33,7 @@ use crate::protocol::ALPN;
 use crate::transfer::FILES_ALPN;
 
 /// The agent's protocol, offered beside the session and files protocols.
-pub const AGENT_ALPN: &[u8] = b"vnilink-agent/1";
+pub const AGENT_ALPN: &[u8] = b"skywalk-agent/1";
 
 /// The largest frame either side sends: a scenario's records fit.
 pub const MAX_AGENT_FRAME: usize = 16 * 1024 * 1024;
