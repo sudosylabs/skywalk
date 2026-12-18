@@ -172,12 +172,12 @@ fn linux_paths_follow_absolute_xdg_then_home() {
 fn builds_have_separate_settings_data_and_credentials() {
     let channels = [Channel::Stable, Channel::PreRelease, Channel::Dev];
     assert_eq!(
-        channels.map(Channel::folder),
+        channels.map(Channel::name),
         ["Skywalk", "Skywalk Pre-release", "Skywalk Dev"]
     );
     #[cfg(unix)]
     assert_eq!(
-        channels.map(Channel::linux_folder),
+        channels.map(Channel::stem),
         ["skywalk", "skywalk-pre", "skywalk-dev"]
     );
     assert_eq!(

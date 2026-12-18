@@ -38,7 +38,7 @@ pub(crate) struct KeyringVault {
 impl KeyringVault {
     pub(crate) fn production(channel: Channel) -> Self {
         Self {
-            service: channel.key_service().to_owned(),
+            service: channel.key_service(),
             account: KEY_ACCOUNT.to_owned(),
         }
     }

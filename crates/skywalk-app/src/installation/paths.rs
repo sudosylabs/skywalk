@@ -75,14 +75,11 @@ pub(crate) fn linux_app_dir(
     if let Some(xdg) = xdg {
         let candidate = Path::new(xdg);
         if !xdg.is_empty() && candidate.is_absolute() {
-            return Ok(candidate.join(channel.linux_folder()));
+            return Ok(candidate.join(channel.stem()));
         }
     }
     let home = home.filter(|path| !path.as_os_str().is_empty()).ok_or(())?;
-    Ok(home
-        .join(".local")
-        .join("share")
-        .join(channel.linux_folder()))
+    Ok(home.join(".local").join("share").join(channel.stem()))
 }
 
 /// Longest matching mount's file system type. `None` when no mount contains `path`.
@@ -342,7 +339,7 @@ fn application_dir(channel: Channel) -> Result<PathBuf, StoreFailure> {
         if location_is_remote(&base)? {
             return Err(StoreFailure::Unavailable);
         }
-        Ok(base.join(channel.folder()))
+        Ok(base.join(channel.name()))
     }
 }
 

@@ -265,13 +265,10 @@ fn main() {
     skywalk_log::install();
     #[cfg(windows)]
     skywalk_app::set_renderer_device(gpui_d3d11::fast::presentation_device);
-    // A release built with `dev-channel` (`cargo xtask bundle --dev`) keeps a development
-    // build's installation, apart from the release's.
-    let channel = if cfg!(feature = "dev-channel") {
-        Channel::Dev
-    } else {
-        Channel::of_this_build()
-    };
+    let channel = Channel::ALL
+        .into_iter()
+        .find(|c| c.slug() == env!("SKYWALK_CHANNEL"))
+        .expect("the workbench build selected a product channel");
     let words = language::system_language();
     let (options, settings_path) = match Options::parse(&words).and_then(|options| {
         options

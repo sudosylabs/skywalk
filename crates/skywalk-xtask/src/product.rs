@@ -20,7 +20,6 @@ use crate::Error;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Product {
-    pub name_long: String,
     pub app_id: String,
     pub publisher_name: String,
     pub invitation: Invitation,
@@ -64,12 +63,6 @@ impl Product {
         serde_json::from_str(&text).map_err(|error| Error::Product(error.to_string()))
     }
 
-    /// The identifier the application runs under: the workbench's, as its build script derives
-    /// it, so the bundle, the window's application id and macOS's privacy records agree.
-    pub fn bundle_identifier(&self) -> String {
-        format!("{}.workbench", self.app_id)
-    }
-
     /// The type identifier macOS knows invitation files by.
     pub fn invitation_type(&self) -> String {
         format!("{}.invitation", self.app_id)
@@ -84,8 +77,8 @@ mod tests {
     fn the_workspace_product_names_a_mac_application() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let product = Product::read(&root).unwrap();
-        assert_eq!(product.bundle_identifier(), "fr.sudosy.vnilink.workbench");
-        assert_eq!(product.platforms.darwin.executable_name, "VniLink");
+        assert_eq!(product.app_id, skywalk_product::Channel::Stable.id());
+        assert_eq!(product.platforms.darwin.executable_name, "Skywalk");
         assert!(
             product
                 .platforms

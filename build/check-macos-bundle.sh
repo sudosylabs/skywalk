@@ -11,10 +11,12 @@
 set -euo pipefail
 : "${CARGO_TARGET_DIR:?Set an absolute build directory}"
 case "$1" in
-    stable) name=VniLink; id=fr.sudosy.vnilink.workbench; profile=release
-            dev=false; flags=(); features=() ;;
-    dev)    name="VniLink Dev"; id=fr.sudosy.vnilink.workbench.dev; profile=release-dev-channel
-            dev=true; flags=(--dev); features=(--features dev-channel) ;;
+    stable) name=Skywalk; id=fr.sudosy.skywalk; profile=release
+            feature=""; flags=(); features=() ;;
+    pre)    name="Skywalk Pre-release"; id=fr.sudosy.skywalk.pre; profile=release-pre-channel
+            feature=pre-channel; flags=(--pre); features=(--features pre-channel) ;;
+    dev)    name="Skywalk Dev"; id=fr.sudosy.skywalk.dev; profile=release-dev-channel
+            feature=dev-channel; flags=(--dev); features=(--features dev-channel) ;;
     *) exit 2 ;;
 esac
 target=aarch64-apple-darwin
@@ -26,8 +28,8 @@ codesign --verify --strict "$app"
 test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$id"
 program="$CARGO_TARGET_DIR/$target/$profile/skywalk-workbench"
 digest=$(shasum -a 256 "$program" | cut -d' ' -f1)
-jq -e --arg digest "$digest" --arg target "$target" --arg profile "$profile" --argjson dev "$dev" \
-    '.beforeSigningSha256 == $digest and .target == $target and .profile == $profile and .devChannel == $dev' \
+jq -e --arg digest "$digest" --arg target "$target" --arg profile "$profile" --arg channel "$1" \
+    '.beforeSigningSha256 == $digest and .target == $target and .profile == $profile and .channel == $channel' \
     "$metadata"
 test -s "$resources/licenses/native-codecs/libde265-lgpl.txt"
 test -s "$resources/licenses/skywalk.txt"
@@ -42,9 +44,9 @@ cp -R "$resources/relink/source" "$scratch/source"
 cd "$scratch/source"
 unset CARGO_TARGET_DIR GIT_DIR GIT_WORK_TREE
 cargo build "${args[@]}" --message-format=json-render-diagnostics > artifacts.jsonl
-jq -es --argjson dev "$dev" '
+jq -es --arg feature "$feature" '
     [ .[] | select(.reason == "compiler-artifact" and .target.name == "skywalk-workbench"
         and .executable != null) ] |
-    length == 1 and (.[0].features | contains(["dev-channel"])) == $dev
+    length == 1 and ([.[0].features[] | select(endswith("-channel"))] == (if $feature == "" then [] else [$feature] end))
 ' artifacts.jsonl
 lipo "target/relink/$target/$profile/skywalk-workbench" -verify_arch arm64

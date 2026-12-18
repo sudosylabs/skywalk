@@ -21,6 +21,7 @@ reset-installation = []
 test-probes = []
 
 [dependencies]
+skywalk-product = { path = "../skywalk-product" }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 skywalk = { path = "../skywalk" }
 skywalk-audio = { path = "../skywalk-audio", features = ["native"] }

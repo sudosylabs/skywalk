@@ -155,7 +155,7 @@ fn production_database() -> PathBuf {
     {
         dirs::data_local_dir()
             .unwrap_or_default()
-            .join(Channel::Stable.folder())
+            .join(Channel::Stable.name())
             .join("engine")
             .join("installation.sqlite3")
     }

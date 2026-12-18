@@ -248,7 +248,7 @@ mod autostart {
         #[test]
         fn the_entry_is_named_after_the_application() {
             let path = path().unwrap();
-            assert!(path.ends_with("autostart/fr.sudosy.vnilink.workbench.desktop"));
+            assert!(path.ends_with(concat!("autostart/", env!("SKYWALK_APP_ID"), ".desktop")));
         }
 
         #[test]

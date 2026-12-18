@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/skywalk",
+    "crates/skywalk-product",
     "crates/skywalk-rename",
     "crates/skywalk-media",
     "crates/skywalk-hevc",
@@ -31,6 +32,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(skywalk_loom)"] }
 undocumented_unsafe_blocks = "warn"
 
 # `cargo xtask bundle --dev` builds here, so its program never takes the release's place.
+[profile.release-pre-channel]
+inherits = "release"
+
 [profile.release-dev-channel]
 inherits = "release"
 

@@ -7,7 +7,7 @@
 
 //! The macOS application bundle.
 //!
-//! `VniLink.app` holds the release program as `Contents/MacOS/VniLink`, the `Info.plist` that
+//! `Skywalk.app` holds the release program as `Contents/MacOS/Skywalk`, the `Info.plist` that
 //! names it, claims invitation files and explains each permission it asks for, the icon
 //! `actool` compiles from the Icon Composer document, the notices and the relink source. It is
 //! signed with the hardened runtime and the entitlements below: ad-hoc unless an identity is
@@ -22,6 +22,7 @@ use std::process::Command;
 use crate::plist::{self, Value, dictionary};
 use crate::product::Product;
 use crate::{Error, relink, run};
+use skywalk_product::Channel;
 
 type UsageDescriptions = std::collections::BTreeMap<String, String>;
 
@@ -103,30 +104,7 @@ pub struct Options {
     signature: Signature,
     dmg: bool,
     notarize: Option<String>,
-    dev: bool,
-}
-
-/// The application a bundle is: the release, or a development build that keeps its own
-/// installation, keychain item and permissions apart from the release's.
-struct Identity {
-    name: String,
-    identifier: String,
-}
-
-impl Identity {
-    fn of(product: &Product, options: &Options) -> Self {
-        if options.dev {
-            Self {
-                name: format!("{} Dev", product.name_long),
-                identifier: format!("{}.dev", product.bundle_identifier()),
-            }
-        } else {
-            Self {
-                name: product.name_long.clone(),
-                identifier: product.bundle_identifier(),
-            }
-        }
-    }
+    channel: Channel,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -155,7 +133,13 @@ impl Options {
                 "--sign" => options.signature = Signature::Identity(value("--sign")?),
                 "--dmg" => options.dmg = true,
                 "--notarize" => options.notarize = Some(value("--notarize")?),
-                "--dev" => options.dev = true,
+                "--pre" if options.channel == Channel::Stable => {
+                    options.channel = Channel::PreRelease
+                }
+                "--dev" if options.channel == Channel::Stable => options.channel = Channel::Dev,
+                "--pre" | "--dev" => {
+                    return Err(Error::Usage("choose a single build channel".into()));
+                }
                 other => return Err(Error::Usage(format!("{other} is not an option."))),
             }
         }
@@ -180,8 +164,8 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     let output = root.join("target/bundle/macos");
     let program = release_program(root, product, options)?;
 
-    let identity = Identity::of(product, options);
-    let app = output.join(format!("{}.app", identity.name));
+    let identity = options.channel;
+    let app = output.join(format!("{}.app", identity.name()));
     remove(&app)?;
     let contents = app.join("Contents");
     let resources = contents.join("Resources");
@@ -193,12 +177,12 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
     run(Command::new("cmp").arg(&program).arg(&installed))?;
     write(
         &contents.join("Info.plist"),
-        &plist::document(&info(product, &identity, &usage_descriptions(root, "en")?)),
+        &plist::document(&info(product, identity, &usage_descriptions(root, "en")?)),
     )?;
     write(&contents.join("PkgInfo"), "APPL????")?;
     compile_icon(root, product, &resources, &output)?;
     write_localizations(root, &resources)?;
-    copy_notices(root, &resources.join("licenses"), options.dev)?;
+    copy_notices(root, &resources.join("licenses"), options.channel)?;
     relink::copy_sources(root, &resources.join("relink/source"))?;
     // Signing changes the executable. Keep the identity of the input to
     // signing alongside the source and verify the signed bundle separately.
@@ -212,8 +196,8 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
         ))?;
     let build = serde_json::json!({
         "target": TARGET,
-        "profile": profile(options.dev),
-        "devChannel": options.dev,
+        "profile": options.channel.profile(),
+        "channel": options.channel.slug(),
         "beforeSigningSha256": hash,
     });
     write(&resources.join("relink/build.json"), &build.to_string())?;
@@ -227,7 +211,7 @@ pub fn bundle(root: &Path, product: &Product, options: &Options) -> Result<Vec<P
 
     let mut made = vec![app.clone()];
     if options.dmg {
-        let image = disk_image(&identity, &app, &output, &options.signature)?;
+        let image = disk_image(identity, &app, &output, &options.signature)?;
         if let Some(profile) = &options.notarize {
             notarize(&image, profile)?;
         }
@@ -255,31 +239,23 @@ fn release_program(root: &Path, product: &Product, options: &Options) -> Result<
         "--target",
         TARGET,
         "--profile",
-        profile(options.dev),
+        options.channel.profile(),
         "-p",
         "skywalk-workbench",
         "--bin",
         "skywalk-workbench",
     ]);
-    if options.dev {
-        cargo.args(["--features", "dev-channel"]);
+    if let Some(feature) = options.channel.feature() {
+        cargo.args(["--features", feature]);
     }
-    let program = executable(root, &crate::run_output(&mut cargo)?, options.dev)?;
+    let program = executable(root, &crate::run_output(&mut cargo)?, options.channel)?;
     run(Command::new("lipo")
         .arg(&program)
         .args(["-verify_arch", "arm64"]))?;
     Ok(program)
 }
 
-fn profile(dev: bool) -> &'static str {
-    if dev {
-        "release-dev-channel"
-    } else {
-        "release"
-    }
-}
-
-fn executable(root: &Path, messages: &str, dev: bool) -> Result<PathBuf, Error> {
+fn executable(root: &Path, messages: &str, channel: Channel) -> Result<PathBuf, Error> {
     #[derive(serde::Deserialize)]
     struct Artifact {
         reason: String,
@@ -300,11 +276,11 @@ fn executable(root: &Path, messages: &str, dev: bool) -> Result<PathBuf, Error> 
             && artifact.manifest_path == manifest
             && artifact.target.name == "skywalk-workbench"
             && artifact.target.kind.iter().any(|kind| kind == "bin")
-            && artifact
-                .features
-                .iter()
-                .any(|feature| feature == "dev-channel")
-                == dev
+            && Channel::from_features(
+                artifact.features.iter().any(|f| f == "pre-channel"),
+                artifact.features.iter().any(|f| f == "dev-channel"),
+                false,
+            ) == Some(channel)
         {
             artifact.executable
         } else {
@@ -317,7 +293,7 @@ fn executable(root: &Path, messages: &str, dev: bool) -> Result<PathBuf, Error> 
         || !path.is_absolute()
         || !path.ends_with(
             Path::new(TARGET)
-                .join(profile(dev))
+                .join(channel.profile())
                 .join("skywalk-workbench"),
         )
     {
@@ -328,19 +304,19 @@ fn executable(root: &Path, messages: &str, dev: bool) -> Result<PathBuf, Error> 
     Ok(path)
 }
 
-fn info(product: &Product, identity: &Identity, descriptions: &UsageDescriptions) -> Value {
+fn info(product: &Product, identity: Channel, descriptions: &UsageDescriptions) -> Value {
     let darwin = &product.platforms.darwin;
     let invitation = &product.invitation;
     let version = env!("CARGO_PKG_VERSION");
     let mut entries = vec![
         ("CFBundleDevelopmentRegion", "en".into()),
-        ("CFBundleDisplayName", identity.name.as_str().into()),
+        ("CFBundleDisplayName", identity.name().into()),
         ("CFBundleExecutable", darwin.executable_name.as_str().into()),
         ("CFBundleIconFile", "AppIcon".into()),
         ("CFBundleIconName", "AppIcon".into()),
-        ("CFBundleIdentifier", identity.identifier.as_str().into()),
+        ("CFBundleIdentifier", identity.id().into()),
         ("CFBundleInfoDictionaryVersion", "6.0".into()),
-        ("CFBundleName", identity.name.as_str().into()),
+        ("CFBundleName", identity.name().into()),
         ("CFBundlePackageType", "APPL".into()),
         ("CFBundleShortVersionString", version.into()),
         ("CFBundleVersion", version.into()),
@@ -406,7 +382,7 @@ fn info(product: &Product, identity: &Identity, descriptions: &UsageDescriptions
     )
 }
 
-/// What the hardened runtime allows: the camera and microphone VniLink shares. Each also needs
+/// What the hardened runtime allows: the camera and microphone Skywalk shares. Each also needs
 /// its usage description in `Info.plist`.
 fn entitlements() -> Value {
     dictionary([
@@ -474,7 +450,7 @@ fn flat_icon(picture: &Path, icns: &Path, output: &Path) -> Result<(), Error> {
 }
 
 /// The project's license and the notices of what the program is built with.
-fn copy_notices(root: &Path, licenses: &Path, dev: bool) -> Result<(), Error> {
+fn copy_notices(root: &Path, licenses: &Path, channel: Channel) -> Result<(), Error> {
     create(&licenses.join("native-codecs"))?;
     copy(&root.join("LICENSE"), &licenses.join("skywalk.txt"))?;
     copy(
@@ -493,7 +469,7 @@ fn copy_notices(root: &Path, licenses: &Path, dev: bool) -> Result<(), Error> {
         if name == "native-codecs.txt" {
             let text = std::fs::read_to_string(entry.path())
                 .map_err(|source| Error::io(&entry.path(), source))?;
-            std::fs::write(&destination, relink_instructions(&text, dev)?)
+            std::fs::write(&destination, relink_instructions(&text, channel)?)
                 .map_err(|source| Error::io(&destination, source))?;
         } else {
             copy(&entry.path(), &destination)?;
@@ -502,7 +478,7 @@ fn copy_notices(root: &Path, licenses: &Path, dev: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn relink_instructions(text: &str, dev: bool) -> Result<String, Error> {
+fn relink_instructions(text: &str, channel: Channel) -> Result<String, Error> {
     let invalid = Error::Unsupported("The native codec notice is missing relink instructions.");
     let (preamble, instructions) = text
         .split_once("2. From relink/source, run:")
@@ -513,13 +489,16 @@ fn relink_instructions(text: &str, dev: bool) -> Result<String, Error> {
             .ok_or(Error::Unsupported(
                 "The native codec notice is missing its prerequisites.",
             ))?;
-    let profile = profile(dev);
-    let feature = if dev { " --features dev-channel" } else { "" };
+    let profile = channel.profile();
+    let feature = channel
+        .feature()
+        .map(|name| format!(" --features {name}"))
+        .unwrap_or_default();
     Ok(format!(
         "{preamble}2. From relink/source, run:\n   \
         cargo build --locked --profile {profile} --target {TARGET}{feature} \
         --target-dir target/relink -p skywalk-workbench --bin skywalk-workbench\n\
-        3. Close VniLink and replace Contents/MacOS/VniLink with:\n   \
+        3. Close Skywalk and replace Contents/MacOS/Skywalk with:\n   \
         target/relink/{TARGET}/{profile}/skywalk-workbench\n\n\
         Build prerequisites:{prerequisites}"
     ))
@@ -539,7 +518,7 @@ fn sign(path: &Path, entitlements: Option<&Path>, signature: &Signature) -> Resu
 }
 
 fn disk_image(
-    identity: &Identity,
+    identity: Channel,
     app: &Path,
     output: &Path,
     signature: &Signature,
@@ -555,12 +534,12 @@ fn disk_image(
     let architecture = "arm64";
     let image = output.join(format!(
         "{}-{}-{architecture}.dmg",
-        identity.name.replace(' ', "-"),
+        identity.name().replace(' ', "-"),
         env!("CARGO_PKG_VERSION")
     ));
     run(Command::new("hdiutil")
         .args(["create", "-quiet", "-ov", "-format", "UDZO", "-volname"])
-        .arg(&identity.name)
+        .arg(identity.name())
         .arg("-srcfolder")
         .arg(&staging)
         .arg(&image))?;
@@ -628,7 +607,7 @@ mod tests {
         let path = std::env::temp_dir()
             .join("custom target")
             .join(TARGET)
-            .join(profile(true))
+            .join(Channel::Dev.profile())
             .join("skywalk-workbench");
         let message = serde_json::json!({
             "reason":"compiler-artifact",
@@ -637,24 +616,48 @@ mod tests {
             "executable":path,"features":["dev-channel"]
         })
         .to_string();
-        assert_eq!(executable(&root, &message, true)?, path);
-        assert!(executable(&root, &message, false).is_err());
-        assert!(executable(&root.join("elsewhere"), &message, true).is_err());
-        assert!(executable(&root, &message.replace(TARGET, "wrong-target"), true).is_err());
-        assert!(executable(&root, &message.replace(profile(true), "release"), true).is_err());
-        assert!(executable(&root, &format!("{message}\n{message}"), true).is_err());
-        assert!(executable(&root, "{}", false).is_err());
-        assert!(relink_instructions("", false).is_err());
+        assert_eq!(executable(&root, &message, Channel::Dev)?, path);
+        assert!(executable(&root, &message, Channel::Stable).is_err());
+        assert!(executable(&root.join("elsewhere"), &message, Channel::Dev).is_err());
+        assert!(
+            executable(
+                &root,
+                &message.replace(TARGET, "wrong-target"),
+                Channel::Dev
+            )
+            .is_err()
+        );
+        assert!(
+            executable(
+                &root,
+                &message.replace(Channel::Dev.profile(), "release"),
+                Channel::Dev
+            )
+            .is_err()
+        );
+        assert!(executable(&root, &format!("{message}\n{message}"), Channel::Dev).is_err());
+        assert!(executable(&root, "{}", Channel::Stable).is_err());
+        assert!(relink_instructions("", Channel::Stable).is_err());
         assert!(Options::parse(["--universal".to_owned()].into_iter()).is_err());
         let source = include_str!("../../../assets/licenses/native-codecs.txt");
-        for dev in [true, false] {
-            let notice = relink_instructions(source, dev)?;
+        for channel in Channel::ALL {
+            let notice = relink_instructions(source, channel)?;
             assert!(!notice.contains("on Windows, add"));
-            assert!(notice.contains(&format!("--profile {} --target {TARGET}", profile(dev))));
-            assert_eq!(notice.contains("--features dev-channel"), dev);
+            assert_eq!(
+                notice.contains("--features pre-channel"),
+                channel == Channel::PreRelease
+            );
+            assert!(notice.contains(&format!(
+                "--profile {} --target {TARGET}",
+                channel.profile()
+            )));
+            assert_eq!(
+                notice.contains("--features dev-channel"),
+                channel == Channel::Dev
+            );
             assert!(notice.contains(&format!(
                 "target/relink/{TARGET}/{}/skywalk-workbench",
-                profile(dev)
+                channel.profile()
             )));
         }
         Ok(())
@@ -678,11 +681,7 @@ mod tests {
     #[test]
     fn the_application_claims_invitation_files_by_their_exported_type() {
         let product = product();
-        let info = info(
-            &product,
-            &Identity::of(&product, &Options::default()),
-            &english(),
-        );
+        let info = info(&product, Channel::Stable, &english());
         let Value::Array(documents) = entry(&info, "CFBundleDocumentTypes") else {
             panic!("no document types");
         };
@@ -701,17 +700,13 @@ mod tests {
             ),
             &Value::Array(vec!["skywalk".into()])
         );
-        assert_eq!(entry(&info, "CFBundleExecutable"), &Value::from("VniLink"));
+        assert_eq!(entry(&info, "CFBundleExecutable"), &Value::from("Skywalk"));
     }
 
     #[test]
     fn every_entitlement_has_its_usage_description() {
         let product = product();
-        let info = info(
-            &product,
-            &Identity::of(&product, &Options::default()),
-            &english(),
-        );
+        let info = info(&product, Channel::Stable, &english());
         let Value::Dictionary(entitlements) = entitlements() else {
             panic!("not a dictionary");
         };
@@ -771,15 +766,15 @@ mod tests {
     fn a_development_bundle_is_another_application() {
         let product = product();
         let dev = Options {
-            dev: true,
+            channel: Channel::Dev,
             ..Options::default()
         };
-        let info = info(&product, &Identity::of(&product, &dev), &english());
+        let info = info(&product, dev.channel, &english());
         assert_eq!(
             entry(&info, "CFBundleIdentifier"),
-            &Value::from("fr.sudosy.vnilink.workbench.dev")
+            &Value::from("fr.sudosy.skywalk.dev")
         );
-        assert_eq!(entry(&info, "CFBundleName"), &Value::from("VniLink Dev"));
+        assert_eq!(entry(&info, "CFBundleName"), &Value::from("Skywalk Dev"));
     }
 
     #[test]
@@ -799,5 +794,8 @@ mod tests {
             }
         );
         assert!(parse(&["--sign"]).is_err());
+        assert_eq!(parse(&["--pre"]).unwrap().channel, Channel::PreRelease);
+        assert!(parse(&["--pre", "--dev"]).is_err());
+        assert!(parse(&["--dev", "--pre"]).is_err());
     }
 }

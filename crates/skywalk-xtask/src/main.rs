@@ -8,7 +8,7 @@
 //! The project's build tasks, run as `cargo xtask <task>` (an alias in `.cargo/config.toml`).
 //!
 //! `bundle` builds the workbench in release and makes the application this computer's system
-//! installs: on macOS, `target/bundle/macos/VniLink.app`, signed, and optionally a disk image.
+//! installs: on macOS, `target/bundle/macos/Skywalk.app`, signed, and optionally a disk image.
 //! Every input comes from `product.json` and the workspace; the output is generated and lives
 //! under `target/`.
 
@@ -24,7 +24,7 @@ use std::process::{Command, ExitCode, ExitStatus};
 const USAGE: &str = "\
 Usage: cargo xtask bundle [options]
 
-Builds VniLink in release and makes the macOS application, target/bundle/macos/VniLink.app.
+Builds Skywalk in release and makes the macOS application, target/bundle/macos/Skywalk.app.
 
 Options:
   --sign <identity>      Sign with this codesign identity, such as \"Developer ID Application: …\".
@@ -33,7 +33,8 @@ Options:
   --dmg                  Also make a disk image beside the application.
   --notarize <profile>   Send the disk image to Apple's notary service with this notarytool
                          keychain profile and staple the ticket. Needs --sign and --dmg.
-  --dev                  Make \"VniLink Dev\", which keeps a development build's installation,
+  --pre                  Make Skywalk Pre-release with a separate installation.
+  --dev                  Make \"Skywalk Dev\", which keeps a development build's installation,
                          keychain item and permissions, to try a bundle without the release's.";
 
 #[derive(Debug)]

@@ -12,15 +12,15 @@
 
 fn main() {
     build_messages();
-    let product = concat!(env!("CARGO_MANIFEST_DIR"), "/../../product.json");
-    println!("cargo:rerun-if-changed={product}");
-    let product: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(product).expect("product.json is readable"))
-            .expect("product.json is JSON");
-    let app_id = product["appId"]
-        .as_str()
-        .expect("product.json names an appId");
-    println!("cargo:rustc-env=SKYWALK_APP_ID={app_id}.workbench");
+    let channel = skywalk_product::Channel::from_features(
+        std::env::var_os("CARGO_FEATURE_PRE_CHANNEL").is_some(),
+        std::env::var_os("CARGO_FEATURE_DEV_CHANNEL").is_some(),
+        std::env::var("PROFILE").as_deref() == Ok("debug"),
+    )
+    .expect("pre-channel and dev-channel are mutually exclusive");
+    println!("cargo:rustc-env=SKYWALK_APP_ID={}", channel.id());
+    println!("cargo:rustc-env=SKYWALK_APP_NAME={}", channel.name());
+    println!("cargo:rustc-env=SKYWALK_CHANNEL={}", channel.slug());
 
     // The engine's macOS capture backend links the system Swift runtime through
     // `@rpath`; another crate's linker flags do not reach this crate's program and tests.

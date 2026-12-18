@@ -40,62 +40,8 @@ mod recover;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Which application's installation this is: release, pre-release or development. Each keeps its own data folder and credential entry, so
-/// neither opens the other's installation nor asks for the other's keychain
-/// item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Channel {
-    Stable,
-    PreRelease,
-    Dev,
-}
+pub use skywalk_product::Channel;
 
-impl Channel {
-    /// The channel of this build: a debug build is a development build.
-    pub fn of_this_build() -> Self {
-        if cfg!(debug_assertions) {
-            Self::Dev
-        } else {
-            Self::Stable
-        }
-    }
-
-    /// The application folder under the platform's data directory on macOS
-    /// and Windows, which the application's own files (its settings) share.
-    pub fn folder(self) -> &'static str {
-        match self {
-            Self::Stable => "Skywalk",
-            Self::PreRelease => "Skywalk Pre-release",
-            Self::Dev => "Skywalk Dev",
-        }
-    }
-
-    /// The application folder under `$XDG_DATA_HOME` on Linux.
-    #[cfg(any(target_os = "linux", all(test, unix)))]
-    pub(crate) fn linux_folder(self) -> &'static str {
-        match self {
-            Self::Stable => "skywalk",
-            Self::PreRelease => "skywalk-pre",
-            Self::Dev => "skywalk-dev",
-        }
-    }
-
-    pub fn settings_folder(self) -> &'static str {
-        #[cfg(target_os = "linux")]
-        return self.linux_folder();
-        #[cfg(not(target_os = "linux"))]
-        self.folder()
-    }
-
-    /// The credential service the installation key is kept under.
-    pub(crate) fn key_service(self) -> &'static str {
-        match self {
-            Self::Stable => "fr.sudosy.skywalk.storage",
-            Self::PreRelease => "fr.sudosy.skywalk.pre.storage",
-            Self::Dev => "fr.sudosy.skywalk.dev.storage",
-        }
-    }
-}
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::Instant;
@@ -222,7 +168,7 @@ impl EncryptedInstallationStore {
         let application = paths::linux_app_dir(None, Some(root.as_os_str()), channel)
             .map_err(|()| FfiError::StoreUnavailable)?;
         #[cfg(not(target_os = "linux"))]
-        let application = root.join(channel.folder());
+        let application = root.join(channel.name());
         Ok(paths::prepare_application(&application)?.engine_dir)
     }
 

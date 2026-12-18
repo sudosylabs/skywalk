@@ -1,21 +1,21 @@
 {
   "productMetrics": "disabled",
-  "nameShort": "VniLink",
+  "nameShort": "Skywalk",
   "description": "Cross-platform remote access through paired computers.",
-  "nameLong": "VniLink",
-  "applicationName": "vnilink",
-  "appId": "fr.sudosy.vnilink",
+  "nameLong": "Skywalk",
+  "applicationName": "skywalk",
+  "appId": "fr.sudosy.skywalk",
   "publisherName": "Sudosy Labs",
   "repositoryUrl": "https://github.com/sudosylabs/VniLink",
   "supportEmail": "support@sudosy.fr",
   "invitation": {
     "extension": "skywalk",
-    "name": "VniLink invitation",
+    "name": "Skywalk invitation",
     "mimeType": "application/x-skywalk-invitation"
   },
   "platforms": {
     "darwin": {
-      "executableName": "VniLink",
+      "executableName": "Skywalk",
       "minimumSystemVersion": "14.0",
       "icon": "assets/apple/VniLink/Resources/AppIcon.icon",
       "fallbackIconSource": "assets/desktop/app-icon.png",
@@ -25,15 +25,15 @@
       ]
     },
     "win32": {
-      "executableName": "vnilink",
+      "executableName": "skywalk",
       "minimumSystemVersion": "10.0.19045",
       "icon": "assets/windows/app-icon.ico",
       "signing": "authenticode",
       "targets": [{ "architecture": "x64", "rustTarget": "x86_64-pc-windows-gnu" }]
     },
     "linux": {
-      "executableName": "vnilink",
-      "desktopFileName": "fr.sudosy.vnilink.desktop",
+      "executableName": "skywalk",
+      "desktopFileName": "fr.sudosy.skywalk.desktop",
       "icon": "assets/linux/app-icon.png",
       "signing": "unsigned",
       "intendedDistributions": [

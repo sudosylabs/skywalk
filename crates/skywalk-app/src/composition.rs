@@ -104,9 +104,9 @@ pub(super) mod fixture {
 
         pub(crate) fn engine(&self) -> PathBuf {
             #[cfg(target_os = "linux")]
-            let folder = self.channel.linux_folder();
+            let folder = self.channel.stem();
             #[cfg(not(target_os = "linux"))]
-            let folder = self.channel.folder();
+            let folder = self.channel.name();
             self.root.join(folder).join("engine")
         }
 

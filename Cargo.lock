@@ -9439,6 +9439,7 @@ dependencies = [
  "skywalk-log",
  "skywalk-macos",
  "skywalk-media",
+ "skywalk-product",
  "skywalk-windows",
  "thiserror 2.0.21",
  "tracing",
@@ -9537,6 +9538,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "skywalk-product"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "skywalk-rename"
 version = "0.0.1"
 dependencies = [
@@ -9604,6 +9613,7 @@ dependencies = [
  "serde_json",
  "skywalk-app",
  "skywalk-log",
+ "skywalk-product",
  "sys-locale",
  "tempfile",
  "tracing",
@@ -9617,6 +9627,7 @@ version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
+ "skywalk-product",
 ]
 
 [[package]]
