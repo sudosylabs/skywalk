@@ -88,7 +88,7 @@ impl Core {
         Ok(token)
     }
 
-    /// Builds a `.vnl` file for another computer to open.
+    /// Builds a `.skywalk` file for another computer to open.
     ///
     /// `ttl` follows the invitation rules: 1 second through 15 minutes.
     /// `allow_control` stays on this computer. While the file is unexpired,
@@ -144,7 +144,7 @@ impl Core {
         })
     }
 
-    /// Reads a `.vnl` file. This does not save trust.
+    /// Reads a `.skywalk` file. This does not save trust.
     ///
     /// Show `preview.check` and confirm with the digits on the computer that
     /// wrote the file.

@@ -88,7 +88,7 @@ fn a_pairing_file_and_its_digits_pair_both_computers() -> TestResult {
         "the file names its host"
     );
     assert!(
-        !format!("{preview:?}").contains("vnl1."),
+        !format!("{preview:?}").contains("skywalk1."),
         "a preview's Debug hides the invitation"
     );
     assert!(
@@ -323,9 +323,9 @@ fn a_file_that_is_not_one_or_is_ones_own_is_refused() -> TestResult {
     let host = Engine::start("host");
     let controller = Engine::start("controller");
     let file = host.core.export_pairing_file(FILE_LIFETIME, true)?;
-    assert!(file.bytes.starts_with(b"VNLF"), "a pairing file says so");
+    assert!(file.bytes.starts_with(b"SKWF"), "a pairing file says so");
     assert!(
-        !format!("{file:?}").contains("vnl1."),
+        !format!("{file:?}").contains("skywalk1."),
         "a file's Debug hides the invitation"
     );
     let mut damaged = file.bytes.clone();
@@ -339,7 +339,7 @@ fn a_file_that_is_not_one_or_is_ones_own_is_refused() -> TestResult {
     );
     assert!(
         matches!(
-            controller.core.open_pairing_file(b"VNLF"),
+            controller.core.open_pairing_file(b"SKWF"),
             Err(Error::InvalidPairingFile)
         ),
         "a file's start alone is no pairing file"

@@ -398,7 +398,7 @@ struct State {
     transfer_epochs: HashMap<[u8; 32], u64>,
     generation: u64,
     shut_down: bool,
-    /// Latest `.vnl` export. Process-local, like hosting. The allow switch
+    /// Latest `.skywalk` export. Process-local, like hosting. The allow switch
     /// lives here and is not written into the file.
     pairing_window: Option<PairingWindow>,
     control_request: Option<PendingControl>,

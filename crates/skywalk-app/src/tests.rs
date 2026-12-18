@@ -100,7 +100,7 @@ fn pairing_handles_and_errors() {
         Err(FfiError::InvalidPairingFile)
     ));
     assert!(matches!(
-        reader.accept_invitation("vnl1.zz".to_string()),
+        reader.accept_invitation("skywalk1.zz".to_string()),
         Err(FfiError::InvalidInvitation { .. })
     ));
     assert!(reader.control_request().unwrap().is_none());

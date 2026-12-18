@@ -9,7 +9,7 @@
 //! runs a scenario's host half on its own engine, and a suite on this
 //! computer runs the controller half against it through a [`RemoteHost`].
 //!
-//! The two pair as the application pairs: the agent writes a `.vnl` file
+//! The two pair as the application pairs: the agent writes a `.skywalk` file
 //! and prints its check digits; the suite opens the file and confirms those
 //! digits ([`PEER_CHECK`]), then connects, and the agent's owner types the
 //! digits the suite printed. Nobody is approved without a person reading

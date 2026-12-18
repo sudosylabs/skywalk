@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use skywalk_testkit::peer::agent::{Agent, Allowance, Ending};
 use skywalk_testkit::Reach;
 
-const USAGE: &str = "usage: skywalk-testkit agent [--out <file.vnl>] [--ttl <seconds>] [--idle <seconds>] [--loopback] [--allow terminal|files[,...]]";
+const USAGE: &str = "usage: skywalk-testkit agent [--out <file.skywalk>] [--ttl <seconds>] [--idle <seconds>] [--loopback] [--allow terminal|files[,...]]";
 
 /// How long the pairing file admits a computer when `--ttl` does not say.
 const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);
@@ -151,7 +151,7 @@ fn main() -> ExitCode {
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
-        out: PathBuf::from("agent.vnl"),
+        out: PathBuf::from("agent.skywalk"),
         ttl: DEFAULT_TTL,
         idle: DEFAULT_IDLE,
         reach: Reach::Network,

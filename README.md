@@ -39,7 +39,7 @@ Unless unattended access is enabled, the host approves each paired computer for 
 
 ## How it works
 
-One computer creates a signed `.vnl` invitation. Send it to the other computer and compare the six digits. The inviting computer also confirms the digits shown by the joining computer before remembering it. Each installation keeps its own identity and sharing choices.
+One computer creates a signed `.skywalk` invitation. Send it to the other computer and compare the six digits. The inviting computer also confirms the digits shown by the joining computer before remembering it. Each installation keeps its own identity and sharing choices.
 
 Connections are end-to-end encrypted with [iroh](https://www.iroh.computer). They go directly between the computers whenever the networks allow it, and through a relay otherwise, with no ports to open on a router. By default VniLink uses iroh's public relays; an installation can name its own relays instead. A relay only forwards encrypted traffic.
 

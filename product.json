@@ -9,9 +9,9 @@
   "repositoryUrl": "https://github.com/sudosylabs/VniLink",
   "supportEmail": "support@sudosy.fr",
   "invitation": {
-    "extension": "vnl",
+    "extension": "skywalk",
     "name": "VniLink invitation",
-    "mimeType": "application/x-vnilink-invitation"
+    "mimeType": "application/x-skywalk-invitation"
   },
   "platforms": {
     "darwin": {

@@ -17,7 +17,7 @@ use crate::codec::{read_array, read_u8, write_sockaddr};
 use crate::error::Error;
 use crate::relay::parse_relay_url;
 
-pub(crate) const PREFIX: &str = "vnl1.";
+pub(crate) const PREFIX: &str = "skywalk1.";
 const DOMAIN: &[u8] = b"skywalk-invitation-v1";
 pub(crate) const MAX_INVITATION_CHARS: usize = 16_384;
 pub(crate) const MAX_DIRECT_ADDRS: usize = 8;
@@ -631,11 +631,11 @@ mod tests {
             Err(Error::InvalidInvitation("unrecognized invitation"))
         ));
         assert!(matches!(
-            open("vnl1.abc", now),
+            open("skywalk1.abc", now),
             Err(Error::InvalidInvitation("unrecognized invitation"))
         ));
         assert!(matches!(
-            open("vnl1.zz", now),
+            open("skywalk1.zz", now),
             Err(Error::InvalidInvitation("unrecognized invitation"))
         ));
         assert!(matches!(

@@ -19,7 +19,7 @@
 //! icon opens the window again ([`reopen`]). Windows and Linux have no tray icon to come back
 //! from yet, so closing the window there quits.
 //!
-//! An invitation file opened from the system (a `.vnl` double-clicked in Finder, dropped on
+//! An invitation file opened from the system (a `.skywalk` double-clicked in Finder, dropped on
 //! the Dock icon, or named on the command line) opens the window if it is closed and starts
 //! pairing with it ([`open_invitations`]).
 
@@ -319,7 +319,7 @@ pub fn open_invitations(urls: Vec<String>, cx: &mut App) {
     cx.activate(true);
 }
 
-/// The invitation file `url` names: a `file:` URL or a path, ending in `.vnl`.
+/// The invitation file `url` names: a `file:` URL or a path, ending in `.skywalk`.
 pub fn invitation_path(url: &str) -> Option<PathBuf> {
     let path = match url.strip_prefix("file://") {
         // A file URL names this computer by an empty host or `localhost`.
@@ -330,9 +330,9 @@ pub fn invitation_path(url: &str) -> Option<PathBuf> {
         None if url.contains("://") => return None,
         None => PathBuf::from(url),
     };
-    let invitation = path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("vnl"));
+    let invitation = path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case(skywalk_app::domain::PAIRING_FILE_EXTENSION)
+    });
     invitation.then_some(path)
 }
 
@@ -380,21 +380,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_invitation_is_a_vnl_file_named_by_url_or_path() {
+    fn an_invitation_is_a_skywalk_file_named_by_url_or_path() {
         assert_eq!(
-            invitation_path("file:///Users/Shared/Studio%20Mac.vnl"),
-            Some(PathBuf::from("/Users/Shared/Studio Mac.vnl"))
+            invitation_path("file:///Users/Shared/Studio%20Mac.skywalk"),
+            Some(PathBuf::from("/Users/Shared/Studio Mac.skywalk"))
         );
         assert_eq!(
-            invitation_path("/tmp/Build box.VNL"),
-            Some(PathBuf::from("/tmp/Build box.VNL"))
+            invitation_path("/tmp/Build box.SKYWALK"),
+            Some(PathBuf::from("/tmp/Build box.SKYWALK"))
         );
         assert_eq!(
-            invitation_path("file://localhost/tmp/a.vnl"),
-            Some(PathBuf::from("/tmp/a.vnl"))
+            invitation_path("file://localhost/tmp/a.skywalk"),
+            Some(PathBuf::from("/tmp/a.skywalk"))
         );
-        assert_eq!(invitation_path("https://example.com/a.vnl"), None);
-        assert_eq!(invitation_path("https://example.com/a.vnl.txt"), None);
+        assert_eq!(invitation_path("https://example.com/a.skywalk"), None);
+        assert_eq!(invitation_path("https://example.com/a.skywalk.txt"), None);
         assert_eq!(invitation_path("file:///Users/Shared/notes.txt"), None);
     }
 

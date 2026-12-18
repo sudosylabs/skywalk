@@ -7,7 +7,7 @@
 
 //! Pairing two computers, as the window walks its person through it.
 //!
-//! One computer makes an invitation: a signed `.vnl` file it saves for the other, and six
+//! One computer makes an invitation: a signed `.skywalk` file it saves for the other, and six
 //! digits its person reads out. The other opens the file and types those digits, which
 //! remembers the inviter; it then connects, and shows six digits of its own that the
 //! inviter's person types to approve it. Either side ends with both computers remembering
@@ -228,7 +228,7 @@ impl Pairing {
         let invitation = Invitation {
             check: "482913".into(),
             expires_at: SystemTime::now() + Duration::from_secs(9 * 60 + 41),
-            saved: Some(PathBuf::from("Studio Mac.vnl")),
+            saved: Some(PathBuf::from("Studio Mac.skywalk")),
             bytes: Arc::from(&[][..]),
         };
         self.restart(match sample {
@@ -239,7 +239,7 @@ impl Pairing {
                 tries_left: Some(2),
             },
             Sample::Enter => Step::Opened {
-                file: "Studio Mac.vnl".into(),
+                file: "Studio Mac.skywalk".into(),
             },
             Sample::Confirm => Step::Confirming {
                 with: String::new(),
@@ -802,6 +802,12 @@ fn file_name(this_computer: &str, fallback: &str) -> String {
 
 /// Reads and checks the invitation at `path`. Blocks: run it off the foreground.
 fn read_invitation(core: &SkywalkCore, path: &Path) -> Result<PairingPreview, Problem> {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(skywalk_app::domain::PAIRING_FILE_EXTENSION))
+    {
+        return Err(Problem::NotAnInvitation);
+    }
     let size = std::fs::metadata(path)
         .map_err(|_| Problem::NotAnInvitation)?
         .len();
@@ -1070,12 +1076,12 @@ mod tests {
     fn an_invitation_is_saved_by_this_computers_name() {
         assert_eq!(
             file_name("Studio Mac", "VniLink invitation"),
-            "Studio Mac.vnl"
+            "Studio Mac.skywalk"
         );
-        assert_eq!(file_name("a/b:c", "VniLink invitation"), "a-b-c.vnl");
+        assert_eq!(file_name("a/b:c", "VniLink invitation"), "a-b-c.skywalk");
         assert_eq!(
             file_name("  ", "VniLink invitation"),
-            "VniLink invitation.vnl"
+            "VniLink invitation.skywalk"
         );
     }
 }

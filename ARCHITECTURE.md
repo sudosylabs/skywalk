@@ -12,7 +12,7 @@ The workbench reads typed application snapshots through `vnilink_app::workbench`
 
 ## Pairing
 
-One signed `.vnl` file introduces two computers. Iroh carries the authenticated connection afterwards; there is no VniLink pairing, directory or presence server.
+One signed `.skywalk` file introduces two computers. Iroh carries the authenticated connection afterwards; there is no VniLink pairing, directory or presence server.
 
 - `Core::export_pairing_file` opens one `PairingWindow` for at most `invitation::MAX_TTL`; a later export replaces it. `Core::open_pairing_file` and `Core::confirm_pairing` check the digits the writer shows (`pairing::file_digits`) and save the writer. The invitation's nonce goes in `ReplayCache`, so an invitation is accepted once.
 - The writer's owner then confirms the importing computer. An unpaired Hello reaches `wait_for_control_approval` in `core/host.rs`, which waits up to `CONTROL_APPROVAL_WAIT` only while the window is open and `allow_control` was set. It sends the controller `AwaitingApproval`, and both ends derive six digits from the connection's TLS exporter and the two endpoint ids (`pairing::control_secret`); the controller publishes them as `CoreEvent::ControlCheck`. The host publishes `CoreEvent::ControlRequested` without digits, and `Core::confirm_control_request` compares what its owner typed in Rust, pairs the endpoint and consumes the window. A mismatch, rejection, expiry or stop refuses the Hello and remembers nothing; three wrong answers, or five requests, close the window. However the request ends, the host publishes `CoreEvent::ControlRequestEnded`, and `ControlRequest::tries_left` says how many wrong answers the window still forgives.

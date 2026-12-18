@@ -67,7 +67,7 @@ fn rename_file_keeps_identity_and_bytes() -> TestResult {
     let _trace = traced();
     let disk = OnDisk::new("root")?;
     let root = &disk.folder;
-    std::fs::write(root.join("before.txt"), b"vnl-rename-bytes")?;
+    std::fs::write(root.join("before.txt"), b"skywalk-rename-bytes")?;
     let (core, files) = (disk.core(), &disk.location);
 
     let before_ino = identity(&root.join("before.txt"));
@@ -83,7 +83,7 @@ fn rename_file_keeps_identity_and_bytes() -> TestResult {
     assert!(!root.join("before.txt").exists(), "the old name is gone");
     assert_eq!(
         read(&root.join("after.txt")),
-        b"vnl-rename-bytes",
+        b"skywalk-rename-bytes",
         "the bytes are kept"
     );
     assert_eq!(

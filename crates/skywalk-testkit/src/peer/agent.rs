@@ -182,7 +182,7 @@ impl Agent {
     }
 
     /// A pairing file valid for `ttl` that lets one computer ask to be
-    /// approved: write its bytes to a `.vnl` file and print its digits.
+    /// approved: write its bytes to a `.skywalk` file and print its digits.
     pub fn export(&self, ttl: Duration) -> Result<PairingFile, PeerError> {
         Ok(self.engine.core.export_pairing_file(ttl, true)?)
     }

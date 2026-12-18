@@ -41,7 +41,7 @@
 //!   storage remain in the channel installation. Use `--devices` for an installation-free sample.
 //! - `--quit-after <seconds>`: quit on its own, for automated checks.
 //!
-//! A `.vnl` invitation named without an option is opened for pairing, as the system does when
+//! A `.skywalk` invitation named without an option is opened for pairing, as the system does when
 //! one is opened from a file manager.
 
 // A release is a windowed program on Windows, without a console beside it; a debug build keeps

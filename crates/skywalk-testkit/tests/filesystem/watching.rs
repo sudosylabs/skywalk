@@ -69,14 +69,14 @@ fn temporary_entries_are_never_listed_or_watched() -> TestResult {
         std::fs::write(folder.join(name), b"temp")?;
     }
     // Names that only resemble them are the user's.
-    std::fs::write(folder.join(".vnlrc"), b"mine")?;
-    std::fs::write(folder.join("pairing.vnl"), b"mine")?;
+    std::fs::write(folder.join(".skywalkrc"), b"mine")?;
+    std::fs::write(folder.join("pairing.skywalk"), b"mine")?;
     let (core, location) = (disk.core(), &disk.location);
     let page = core.list_dir(location.root, &location.path(""), 0, 50)?;
     let names: Vec<&str> = page.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(
         names,
-        [".vnlrc", "kept.txt", "pairing.vnl"],
+        [".skywalkrc", "kept.txt", "pairing.skywalk"],
         "only the user's entries are listed"
     );
     assert_eq!(page.total, 3, "only the user's entries are counted");

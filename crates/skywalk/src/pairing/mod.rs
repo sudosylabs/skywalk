@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Pairing with a `.vnl` file.
+//! Pairing with a `.skywalk` file.
 //!
 //! The signed invitation is the proof. The file is how two computers hand
 //! that invitation over. Nothing in this folder opens a network connection,
@@ -16,7 +16,7 @@
 //! # Steps
 //!
 //! 1. The computer that will be controlled calls [`crate::Core::export_pairing_file`].
-//!    The app writes [`PairingFile::bytes`] to a `.vnl` file and shows
+//!    The app writes [`PairingFile::bytes`] to a `.skywalk` file and shows
 //!    [`PairingFile::check`]. `allow_control` is that computer's own switch.
 //!    It is not written into the file.
 //! 2. The person moves the file with a channel they already have.
@@ -47,7 +47,7 @@ pub(crate) use check::{control_digits, control_secret, file_digits, same_check};
 pub(crate) use file::{enclose, inspect};
 
 /// File name suffix the app should use. The library does not write the file.
-pub const PAIRING_FILE_EXTENSION: &str = "vnl";
+pub const PAIRING_FILE_EXTENSION: &str = "skywalk";
 
 pub(crate) fn require_same_check(
     preview: &PairingPreview,

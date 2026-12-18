@@ -492,7 +492,7 @@ impl SkywalkCore {
             .map_err(map_error)
     }
 
-    /// Opens a `.vnl` file and keeps the preview server-side under a handle.
+    /// Opens a `.skywalk` file and keeps the preview server-side under a handle.
     /// The handle, not the token, crosses the FFI.
     pub fn open_pairing_file(&self, bytes: Vec<u8>) -> Result<FfiPairingPreview, FfiError> {
         let preview = self.inner.open_pairing_file(&bytes).map_err(map_error)?;

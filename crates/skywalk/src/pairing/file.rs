@@ -5,16 +5,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Bytes of a `.vnl` pairing file.
+//! Bytes of a `.skywalk` pairing file.
 //!
 //! ```text
-//! magic      b"VNLF"
+//! magic      b"SKWF"
 //! version    u8 = 1
 //! token_len  u32 big-endian
 //! token      UTF-8 signed invitation
 //! ```
 //!
-//! The app writes [`PairingFile::bytes`] to a file whose name ends in `.vnl`.
+//! The app writes [`PairingFile::bytes`] to a file whose name ends in `.skywalk`.
 //! This module does not choose a path and does not open the disk. The
 //! invitation inside the file is the proof. The file is how the two people
 //! move it, with AirDrop, a message, email, or a USB stick.
@@ -28,11 +28,11 @@ use crate::invitation::{self, MAX_INVITATION_CHARS};
 
 use super::check;
 
-const MAGIC: &[u8; 4] = b"VNLF";
+const MAGIC: &[u8; 4] = b"SKWF";
 const VERSION: u8 = 1;
 const HEADER_LEN: usize = 4 + 1 + 4;
 
-/// What the writer of a `.vnl` file shows. `bytes` go into the file.
+/// What the writer of a `.skywalk` file shows. `bytes` go into the file.
 ///
 /// [`Debug`] leaves the bytes out. They contain the signed invitation.
 #[derive(Clone, PartialEq, Eq)]

@@ -47,7 +47,7 @@
 //!
 //! # Pairing file
 //!
-//! [`Core::export_pairing_file`] returns the bytes of a `.vnl` file. The other
+//! [`Core::export_pairing_file`] returns the bytes of a `.skywalk` file. The other
 //! computer opens that file and [`Core::confirm_pairing`] saves the device
 //! when the typed digits match the writer's screen. The writer remembers the
 //! importing computer after its owner types the digits that computer shows

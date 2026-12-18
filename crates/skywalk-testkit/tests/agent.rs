@@ -113,7 +113,7 @@ impl Drop for AgentProcess {
 fn the_agent_serves_the_one_computer_its_owner_approved_and_stops_when_idle() -> TestResult {
     let _trace = traced();
     let scratch = Scratch::new("agent");
-    let file = scratch.join("agent.vnl");
+    let file = scratch.join("agent.skywalk");
     let mut agent = AgentProcess::start_with(&file, &["--allow", "files"], &[]);
     let check = agent.line("check digits: ")["check digits: ".len()..][..6].to_owned();
     let bytes = std::fs::read(&file)?;
@@ -172,7 +172,7 @@ fn paired(
     scratch: &Scratch,
     args: &[&str],
 ) -> Result<(AgentProcess, Engine, RemoteHost), PeerError> {
-    let file = scratch.join("agent.vnl");
+    let file = scratch.join("agent.skywalk");
     let mut agent = AgentProcess::start_with(&file, args, &[]);
     let check = agent.line("check digits: ")["check digits: ".len()..][..6].to_owned();
     let bytes = std::fs::read(&file).map_err(PeerError::File)?;

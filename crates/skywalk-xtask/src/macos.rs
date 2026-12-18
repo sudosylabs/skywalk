@@ -699,7 +699,7 @@ mod tests {
                 entry(&declared[0], "UTTypeTagSpecification"),
                 "public.filename-extension"
             ),
-            &Value::Array(vec!["vnl".into()])
+            &Value::Array(vec!["skywalk".into()])
         );
         assert_eq!(entry(&info, "CFBundleExecutable"), &Value::from("VniLink"));
     }

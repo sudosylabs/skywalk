@@ -85,8 +85,8 @@ mod tests {
         assert_eq!(polish.pair_tries(2), "Pozostały \u{2068}2\u{2069} próby");
         assert_eq!(polish.pair_tries(5), "Pozostało \u{2068}5\u{2069} prób");
         assert_eq!(
-            polish.pair_enter_help("004281.vnl"),
-            "\u{2068}004281.vnl\u{2069} — poproś autora zaproszenia o sześć cyfr z ekranu."
+            polish.pair_enter_help("004281.skywalk"),
+            "\u{2068}004281.skywalk\u{2069} — poproś autora zaproszenia o sześć cyfr z ekranu."
         );
     }
 }

@@ -26,7 +26,7 @@ const CONTROL_LABEL: &[u8] = b"skywalk-control-request-v2";
 /// Digits typed for one check.
 pub(crate) const CHECK_DIGITS: usize = 6;
 
-/// Digits for one `.vnl` file. The host id, the invitation nonce, and the
+/// Digits for one `.skywalk` file. The host id, the invitation nonce, and the
 /// expiry are fixed for that file, so both computers hash the same bytes.
 pub(crate) fn file_digits(endpoint_id: &[u8; 32], nonce: &[u8; 16], expires_at_ms: u64) -> String {
     let mut hasher = Sha256::new();
