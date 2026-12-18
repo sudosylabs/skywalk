@@ -25,6 +25,27 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// Wayland matches the desktop entry by app ID. X11 also takes the icon
+    /// pixels on the window itself, including when run outside a package.
+    pub(crate) fn window_defaults(self) -> gpui_kit::WindowOptions {
+        #[cfg(target_os = "linux")]
+        if self == Self::Linux {
+            let bytes = include_bytes!(concat!(
+                "../../../assets/linux/128x128/",
+                env!("SKYWALK_STEM"),
+                ".png"
+            ));
+            let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                .expect("the bundled application icon is a PNG")
+                .into_rgba8();
+            return gpui_kit::WindowOptions {
+                icon: Some(std::sync::Arc::new(image)),
+                ..Default::default()
+            };
+        }
+        gpui_kit::WindowOptions::default()
+    }
+
     /// The platform this build runs on.
     pub const CURRENT: Self = if cfg!(target_os = "macos") {
         Self::MacOs

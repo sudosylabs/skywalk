@@ -91,7 +91,7 @@ fn run_task(arguments: Vec<String>) -> Result<(), Error> {
         Some("bundle") => {
             let root = workspace_root();
             let product = product::Product::read(&root)?;
-            let output = if cfg!(target_os = "windows") {
+            let output = if cfg!(any(target_os = "windows", target_os = "linux")) {
                 desktop::bundle(&root, &product, arguments)?
             } else {
                 macos::bundle(&root, &product, &macos::Options::parse(arguments)?)?

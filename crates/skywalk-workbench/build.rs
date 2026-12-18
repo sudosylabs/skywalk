@@ -21,6 +21,7 @@ fn main() {
     println!("cargo:rustc-env=SKYWALK_APP_ID={}", channel.id());
     println!("cargo:rustc-env=SKYWALK_APP_NAME={}", channel.name());
     println!("cargo:rustc-env=SKYWALK_CHANNEL={}", channel.slug());
+    println!("cargo:rustc-env=SKYWALK_STEM={}", channel.stem());
 
     // The engine's macOS capture backend links the system Swift runtime through
     // `@rpath`; another crate's linker flags do not reach this crate's program and tests.

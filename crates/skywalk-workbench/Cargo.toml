@@ -47,6 +47,9 @@ gpui-d3d11 = { package = "gpui-fast-d3d11", version = "=0.1.22" }
 windows-registry = "=0.6.1"
 windows = { version = "=0.62.2", features = ["UI_ViewManagement"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+
 [build-dependencies]
 skywalk-product = { path = "../skywalk-product" }
 fluent-typed = { version = "=0.10.1", features = ["build"] }

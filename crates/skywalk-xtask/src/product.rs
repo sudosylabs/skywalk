@@ -38,6 +38,7 @@ pub struct Invitation {
 pub struct Platforms {
     pub darwin: Darwin,
     pub win32: Desktop,
+    pub linux: Desktop,
 }
 
 #[derive(Debug, Deserialize)]

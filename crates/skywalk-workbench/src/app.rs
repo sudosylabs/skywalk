@@ -238,7 +238,7 @@ pub fn open_window(
             window_decorations: platform.decorations(),
             window_background: Theme::get(cx).material().background(),
             app_id: Some(env!("SKYWALK_APP_ID").into()),
-            ..Default::default()
+            ..platform.window_defaults()
         },
         cx,
         move |window, cx| {
