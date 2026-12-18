@@ -13,8 +13,7 @@
 //! signed with the hardened runtime and the entitlements below: ad-hoc unless an identity is
 //! given, because a Developer ID signature reads the keychain.
 //!
-//! The disk image holds the application beside a link to `/Applications`. Arranging its window
-//! over `assets/apple/dmg/background.png` needs Finder scripting, so it is not done here.
+//! The disk image holds the application beside a link to /Applications.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,7 +35,7 @@ const PERMISSION_KEYS: [&str; 4] = [
 /// Reads the native permission text for each language bundled in the workbench.
 fn usage_descriptions(root: &Path, language: &str) -> Result<UsageDescriptions, Error> {
     let path = root
-        .join("assets/apple/VniLink/locales")
+        .join("assets/apple/Skywalk/locales")
         .join(format!("{language}.json"));
     let bytes = std::fs::read(&path).map_err(|error| Error::io(&path, error))?;
     let messages: UsageDescriptions = serde_json::from_slice(&bytes)

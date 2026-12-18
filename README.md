@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/desktop/app-icon.png" alt="" width="112" height="112">
+  <img src="assets/desktop/skywalk.svg" alt="" width="112" height="112">
 </p>
 
 <h1 align="center">VniLink</h1>

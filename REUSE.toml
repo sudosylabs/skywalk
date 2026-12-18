@@ -26,7 +26,6 @@ path = [
     "assets/apple/**",
     "assets/desktop/**",
     "assets/linux/**",
-    "assets/tray/**",
     "assets/windows/**",
 ]
 precedence = "closest"
