@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------------------------
 
 //! Watched folders: a change made by anything is reported until the folder
-//! is unwatched, and VniLink's own temporary entries are neither listed nor
+//! is unwatched, and Skywalk's own temporary entries are neither listed nor
 //! a change.
 
 use std::time::Duration;
@@ -50,7 +50,7 @@ fn a_watched_folder_says_when_it_changes() -> TestResult {
     Ok(())
 }
 
-/// VniLink's own temporary entries are never listed, and writing them is
+/// Skywalk's own temporary entries are never listed, and writing them is
 /// not a change to the folder: a pane neither shows `.skywalk-publish.0.tmp` while
 /// a copy is staged beside its destination, nor lists its folder again for
 /// it. The rename that lands the file is a change.

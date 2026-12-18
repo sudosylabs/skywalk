@@ -92,7 +92,7 @@ impl Platform {
     /// sit in it, with the traffic lights centred on the tabs' content on macOS.
     pub fn titlebar(self) -> TitlebarOptions {
         TitlebarOptions {
-            title: Some("VniLink".into()),
+            title: Some(env!("SKYWALK_APP_NAME").into()),
             appears_transparent: true,
             traffic_light_position: matches!(self, Self::MacOs).then(traffic_lights),
         }

@@ -100,7 +100,7 @@ async fn saved_levels_control_the_log_and_diagnostic_export(cx: &mut TestAppCont
         [expected(&["files"]), expected(&["files", "camera"])]
     );
     // Transport warnings can carry addresses. They help on the local machine,
-    // while the report a person can share keeps only VniLink's own events.
+    // while the report a person can share keeps only Skywalk's own events.
     tracing::warn!(target: "iroh::socket", "connection to 192.0.2.47 failed");
     assert_eq!(
         skywalk_log::tail(LOG_TAIL).unwrap().contains("192.0.2.47"),

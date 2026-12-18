@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The permissions this computer's system asks its person for before VniLink may share it.
+//! The permissions this computer's system asks its person for before Skywalk may share it.
 //!
 //! Only macOS asks; on Windows and Linux [`OsPermission::asked_here`] is empty. Statuses are
 //! read live and never saved. [`SkywalkCore::report_os_permissions`] tells the engine which
@@ -14,7 +14,7 @@
 
 use crate::{FfiCapability, FfiError, SkywalkCore};
 
-/// A permission the system keeps for VniLink.
+/// A permission the system keeps for Skywalk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OsPermission {
     /// Paired computers see this screen.
@@ -80,7 +80,7 @@ pub fn os_permission_status(permission: OsPermission) -> OsPermissionStatus {
 }
 
 /// Asks the system for `permission` on behalf of a person who chose to allow it: the system's
-/// own question where it still asks one, otherwise VniLink is listed in its settings. Returns
+/// own question where it still asks one, otherwise Skywalk is listed in its settings. Returns
 /// before the person answers.
 pub fn request_os_permission(permission: OsPermission) {
     #[cfg(target_os = "macos")]

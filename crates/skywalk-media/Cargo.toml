@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Frame pacing and H.264 Annex-B for VniLink platform adapters"
+description = "Frame pacing and H.264 Annex-B for Skywalk platform adapters"
 publish = false
 
 [lints]

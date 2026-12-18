@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Bounded Opus audio clock and playback engine for VniLink"
+description = "Bounded Opus audio clock and playback engine for Skywalk"
 publish = false
 
 [lints]

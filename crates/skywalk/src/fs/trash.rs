@@ -87,7 +87,7 @@ fn move_to_trash(path: &std::path::Path) -> Result<(), Error> {
     #[allow(unused_mut)]
     let mut context = trash::TrashContext::default();
     // NSFileManager, not Finder: Finder is driven by AppleScript, which
-    // asks the user to let VniLink control it.
+    // asks the user to let Skywalk control it.
     #[cfg(target_os = "macos")]
     {
         use trash::macos::{DeleteMethod, TrashContextExtMacos};

@@ -152,7 +152,7 @@ define_class!(
     // NSObject permits subclassing; ivars are thread-safe and no Drop is implemented.
     #[unsafe(super = NSObject)]
     #[thread_kind = AnyThread]
-    #[name = "VniLinkCameraOutput"]
+    #[name = "SkywalkCameraOutput"]
     #[ivars = CallbackState]
     struct CameraOutput;
     unsafe impl NSObjectProtocol for CameraOutput {}

@@ -23,7 +23,7 @@ pub struct Traced {
     _turn: MutexGuard<'static, ()>,
 }
 
-/// Starts recording for this test. Every VniLink event is kept, `trace`
+/// Starts recording for this test. Every Skywalk event is kept, `trace`
 /// level included, unless `SKYWALK_LOG` chooses otherwise.
 pub fn traced() -> Traced {
     static TURN: Mutex<()> = Mutex::new(());

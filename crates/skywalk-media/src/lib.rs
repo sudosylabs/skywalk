@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Frame pacing and H.264 Annex-B for VniLink platform adapters.
+//! Frame pacing and H.264 Annex-B for Skywalk platform adapters.
 //!
 //! This crate does not capture the screen and does not inject input. A
 //! platform encoder turns BGRA pictures into Annex-B. [`FramePump`] reads

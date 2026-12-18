@@ -12,7 +12,7 @@
 //! [`MAX_LISTED`] set `truncated` instead of growing the response without
 //! bound. Names that are not valid UTF-8 are skipped and counted: the name
 //! API is UTF-8, so such entries are unreachable until a byte-path policy
-//! exists. VniLink's own temporary entries ([`super::is_engine_temp`]) are
+//! exists. Skywalk's own temporary entries ([`super::is_engine_temp`]) are
 //! left out without being counted: they are not the user's.
 
 use std::fmt;

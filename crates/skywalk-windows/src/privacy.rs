@@ -81,7 +81,7 @@ impl Overlay {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
-                lpszClassName: w!("VniLinkPrivacyOverlay"),
+                lpszClassName: w!("SkywalkPrivacyOverlay"),
                 hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
                 ..Default::default()
             };
@@ -90,7 +90,7 @@ impl Overlay {
             let overlay = Self(
                 CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    w!("VniLinkPrivacyOverlay"),
+                    w!("SkywalkPrivacyOverlay"),
                     w!(""),
                     WS_POPUP,
                     0,

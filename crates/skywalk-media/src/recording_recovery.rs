@@ -16,7 +16,7 @@ pub struct RecordingRecovery {
     pub last_timestamp_ms: u64,
     pub duration_position: u64,
 }
-/// Scan a locally selected VniLink partial Matroska recording. This reports a
+/// Scan a locally selected Skywalk partial Matroska recording. This reports a
 /// recoverable prefix; it never labels interrupted output as a finished file.
 pub fn scan_recording_prefix<R: Read + Seek>(
     reader: &mut R,
@@ -77,7 +77,7 @@ pub fn scan_recording_prefix<R: Read + Seek>(
                         result.duration_position = data + offset;
                     }
                     if child == 0x5741 {
-                        if len != 7 || &bytes[offset as usize..next as usize] != b"VniLink" {
+                        if &bytes[offset as usize..next as usize] != crate::recording::WRITING_APP {
                             return Err(RecordingError::InvalidMedia);
                         }
                         app = true;

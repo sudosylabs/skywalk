@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! macOS video for VniLink.
+//! macOS video for Skywalk.
 //!
 //! [`MacEncoder`] and [`MacDecoder`] use VideoToolbox on synthetic BGRA
 //! frames. [`ScreenPlan`] is the one-monitor ScreenCaptureKit configuration.

@@ -508,7 +508,7 @@ impl SkywalkCore {
                     let loss = capture_loss(skywalk_macos::screen_capture_allowed(), failed_starts);
                     let message = match loss {
                         CaptureLoss::Restart => "Screen sharing stopped unexpectedly and is restarting.",
-                        CaptureLoss::Permission => "Screen Recording is off for VniLink. Turn it on in System Settings, then connect again.",
+                        CaptureLoss::Permission => "Screen Recording is off for Skywalk. Turn it on in System Settings, then connect again.",
                         CaptureLoss::Failed => "Screen sharing could not restart. Try connecting again.",
                     };
                     *worker_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.into());
@@ -1348,7 +1348,7 @@ mod viewer_tests {
 enum CaptureLoss {
     /// Start it again; the viewers wait through a short blackout.
     Restart,
-    /// macOS no longer lets VniLink record the screen.
+    /// macOS no longer lets Skywalk record the screen.
     Permission,
     /// It stopped starting at all.
     Failed,

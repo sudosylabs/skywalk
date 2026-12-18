@@ -72,7 +72,7 @@ impl HostPowerFactory for MacPowerFactory {
             PowerKind::Display => c"PreventUserIdleDisplaySleep",
             PowerKind::System => c"PreventUserIdleSystemSleep",
         })?;
-        let reason = Text::new(c"VniLink remote desktop session")?;
+        let reason = Text::new(c"Skywalk remote desktop session")?;
         startup.check()?;
         let mut id = 0;
         // SAFETY: `kind.0` and `reason.0` are live CFStrings owned by their `Text` guards for the whole call, and `id` is a valid out-pointer to a local.

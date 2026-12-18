@@ -102,7 +102,7 @@ pub enum StreamEnd {
     Stopped,
     /// Its user ended the whole connection, as by stopping hosting.
     Disconnected,
-    /// VniLink on the host is quitting.
+    /// Skywalk on the host is quitting.
     Shutdown,
     /// Its user withdrew this computer's permission to view or control.
     Revoked,

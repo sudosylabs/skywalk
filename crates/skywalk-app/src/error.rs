@@ -61,7 +61,7 @@ pub enum FfiError {
     StaleSession,
     #[error("not available: {message}")]
     Unsupported { message: String },
-    /// The computer's system did not let VniLink use what was asked; allowing
+    /// The computer's system did not let Skywalk use what was asked; allowing
     /// it in that system's settings makes it work.
     #[error("the system did not allow {message}")]
     SystemRefused { message: String },
@@ -86,8 +86,8 @@ pub enum FfiError {
     #[error("the installation record is not valid")]
     CorruptRecord,
     /// Durable outcome of a save is unknown. The bridge reports this as
-    /// `StoreUnavailable` and tells the caller to restart VniLink.
-    #[error("the installation store must be reopened and VniLink restarted")]
+    /// `StoreUnavailable` and tells the caller to restart Skywalk.
+    #[error("the installation store must be reopened and Skywalk restarted")]
     StoreRecoveryRequired,
     #[error("the pairing file is not valid")]
     InvalidPairingFile,

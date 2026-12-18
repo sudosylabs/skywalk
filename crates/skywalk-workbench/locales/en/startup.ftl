@@ -8,5 +8,5 @@ startup-unknown-page = No page is called { $name }
 startup-unknown-scheme = No scheme is called { $other }
 startup-invalid-seconds = { $seconds } is not a number of seconds
 startup-unknown-option = Unknown option { $other }
-startup-settings-folder = This system has no folder for VniLink's settings
+startup-settings-folder = This system has no folder for Skywalk's settings
 startup-remote-sample = --remote and --files need a --devices sample that lists computers

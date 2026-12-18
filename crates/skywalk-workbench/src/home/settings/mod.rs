@@ -11,7 +11,7 @@
 //!
 //! Some rows show what others keep, the same way: what paired computers may use and this
 //! computer's name, power and terminal limits are the engine's ([`crate::engine::Access`],
-//! [`crate::engine::Kept`]), and what the system lets VniLink do is its own
+//! [`crate::engine::Kept`]), and what the system lets Skywalk do is its own
 //! ([`crate::permissions`]). A change to them is shown at once and written by the engine; a
 //! refusal shows under its section, as a settings refusal does.
 
@@ -99,7 +99,7 @@ pub enum RowKind {
     /// A camera or sound source among those the engine lists; the choice is a setting the
     /// engine is asked for.
     Media(MediaKind),
-    /// Whether VniLink starts when the person signs in, as the system keeps it.
+    /// Whether Skywalk starts when the person signs in, as the system keeps it.
     SignIn,
     Hosting,
     /// Something paired computers may use here, as the engine keeps it.

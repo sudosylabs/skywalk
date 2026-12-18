@@ -37,9 +37,9 @@ pub struct Kept {
     pub system_name: Option<String>,
     pub power: PowerPolicy,
     pub terminal: TerminalPolicy,
-    /// The relays saved for the next start; empty uses VniLink's public relays.
+    /// The relays saved for the next start; empty uses Skywalk's public relays.
     pub relays: Vec<Relay>,
-    /// Whether the relays in use differ from the saved ones until VniLink restarts.
+    /// Whether the relays in use differ from the saved ones until Skywalk restarts.
     pub relays_wait_for_restart: bool,
 }
 

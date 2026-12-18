@@ -80,7 +80,7 @@ pub enum Ending {
     Disconnected,
     /// The other computer ended the connection.
     HostEnded,
-    /// VniLink quit on the other computer.
+    /// Skywalk quit on the other computer.
     HostQuit,
     /// The other computer stopped sharing its screen with this one while it was shown.
     Revoked,
@@ -1200,7 +1200,7 @@ mod tests {
             (
                 Error::IncompatibleVersion,
                 Ending::Unsupported,
-                "Update VniLink",
+                "Update Skywalk",
                 false,
             ),
         ] {
@@ -1261,11 +1261,11 @@ mod tests {
                 "Studio Mac needs to approve this computer.",
                 "Another computer is using Studio Mac.",
                 "Studio Mac doesn’t share its screen with this computer.",
-                "VniLink couldn’t reach Studio Mac.",
+                "Skywalk couldn’t reach Studio Mac.",
                 "Something went wrong showing Studio Mac.",
-                "Studio Mac hasn’t allowed VniLink to share its screen",
+                "Studio Mac hasn’t allowed Skywalk to share its screen",
                 "Studio Mac ended the connection.",
-                "VniLink quit on Studio Mac.",
+                "Skywalk quit on Studio Mac.",
                 "Studio Mac no longer shares its screen with this computer.",
                 "The connection to Studio Mac was lost.",
             ]

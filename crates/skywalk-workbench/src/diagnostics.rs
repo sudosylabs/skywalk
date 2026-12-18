@@ -81,7 +81,11 @@ pub fn export(window: &mut Window, cx: &mut App) {
         not_collected(window, cx);
         return;
     };
-    let name = format!("VniLink-diagnostics-{}.json", file_time(SystemTime::now()));
+    let name = format!(
+        "{}-diagnostics-{}.json",
+        env!("SKYWALK_APP_NAME"),
+        file_time(SystemTime::now())
+    );
     let folder = dirs::download_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_default();

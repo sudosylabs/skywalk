@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! VniLink's GPUI workbench: one window whose titlebar holds the open tabs, with Home first.
+//! Skywalk's GPUI workbench: one window whose titlebar holds the open tabs, with Home first.
 //!
 //! The parts, from the outside in:
 //! - [`platform`] says what differs between macOS, Windows and Linux.
@@ -16,7 +16,7 @@
 //! - [`engine`] opens this computer's installation and publishes what the views show of it;
 //!   [`computers`] is how they show the paired computers, and [`pairing`] walks a person
 //!   through pairing another.
-//! - [`permissions`] follows what this computer's system lets VniLink do, and tells the
+//! - [`permissions`] follows what this computer's system lets Skywalk do, and tells the
 //!   engine; on macOS, [`hosting`] keeps the main display hosted for paired computers.
 //! - [`connection`] is the step a computer's desktop and its files both start with: connect,
 //!   then wait for the other computer to let this one in.

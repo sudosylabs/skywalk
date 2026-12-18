@@ -62,7 +62,7 @@ pub enum Error {
     StaleSession,
     #[error("{0} is not available yet")]
     Unsupported(&'static str),
-    /// The computer's system did not let VniLink use what was asked, such as
+    /// The computer's system did not let Skywalk use what was asked, such as
     /// its camera before someone allowed it in the privacy settings. Unlike
     /// [`Self::Unsupported`], allowing it there makes it work.
     #[error("the system did not allow {0}")]
@@ -92,8 +92,8 @@ pub enum Error {
     CorruptRecord,
     /// A save may have committed and its durable outcome is not known.
     /// The core stops remote work. Reopen the installation after restarting
-    /// VniLink; do not retry the failed operation in this process.
-    #[error("the installation store must be reopened and VniLink restarted")]
+    /// Skywalk; do not retry the failed operation in this process.
+    #[error("the installation store must be reopened and Skywalk restarted")]
     StoreRecoveryRequired,
     #[error("the pairing file is not valid")]
     InvalidPairingFile,

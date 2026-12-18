@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Atomic no-replace rename primitive for the VniLink file manager"
+description = "Atomic no-replace rename primitive for the Skywalk file manager"
 publish = false
 
 [lints]

@@ -756,7 +756,7 @@ pub(super) fn status_error(status: u8, message: &str) -> Result<(), Error> {
 }
 
 /// The shared roots as they are now: the drives are read again first, so
-/// Places offers one plugged in since VniLink started.
+/// Places offers one plugged in since Skywalk started.
 fn current_roots(shared: &Shared) -> fs::RootSet {
     let mut roots = lock(&shared.file_roots);
     crate::ignored!(

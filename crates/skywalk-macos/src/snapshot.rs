@@ -28,7 +28,7 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-/// Whether macOS currently lets VniLink record the screen. Asks nothing of
+/// Whether macOS currently lets Skywalk record the screen. Asks nothing of
 /// the user: a capture that stopped can tell a withdrawn permission from
 /// any other ScreenCaptureKit failure.
 pub fn screen_capture_allowed() -> bool {

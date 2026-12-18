@@ -508,7 +508,7 @@ impl FilesTab {
     }
 
     /// Takes files dropped in from the system's file manager: they can go only to the other
-    /// computer, and only from where VniLink reaches them.
+    /// computer, and only from where Skywalk reaches them.
     fn drop_paths(
         &mut self,
         onto: Side,

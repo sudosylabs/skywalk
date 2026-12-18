@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Opens this computer's installation and the VniLink window. A debug build opens the
+//! Opens this computer's installation and the Skywalk window. A debug build opens the
 //! development installation and settings, kept apart from the release's.
 //!
 //! These options choose what is shown, for reviewing each state:
@@ -281,7 +281,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // The system hands VniLink the invitations it opens, at launch or later; they are opened
+    // The system hands Skywalk the invitations it opens, at launch or later; they are opened
     // once the application is.
     let (send_invitations, opened_invitations) = mpsc::unbounded::<Vec<String>>();
     let mut opened_invitations = Some(opened_invitations);
@@ -292,6 +292,7 @@ fn main() {
         })
         .on_reopen(app::reopen);
     application.run(move |cx: &mut App| {
+        cx.set_app_identity(env!("SKYWALK_APP_ID"), env!("SKYWALK_APP_NAME"));
         gpui_kit::init(cx);
         skywalk_workbench::telemetry::init(cx);
         cx.set_global(words);

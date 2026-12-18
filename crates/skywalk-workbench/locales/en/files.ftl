@@ -45,7 +45,7 @@ files-drop-into = Copy { $count ->
    *[other] { $count } items
     } to { $folder }
 files-drop-other-side = Drop on the other computer’s side to copy these there
-files-drop-unreachable = Some of these can’t be copied: VniLink can’t reach them on this computer.
+files-drop-unreachable = Some of these can’t be copied: Skywalk can’t reach them on this computer.
 files-copy-failed = The copy request couldn’t be completed. Check Transfers for items already submitted.
 
 files-bytes = { $count ->
@@ -208,7 +208,7 @@ files-no-bin-detail = The place they’re in on { $computer } has nowhere to put
 files-connecting = Opening { $name }…
 files-reconnecting = Reconnecting to { $name }…
 files-not-shared-title = { $name } doesn’t share its files.
-files-not-shared-help = Someone at { $name } can turn on Files in VniLink › Access & Security.
+files-not-shared-help = Someone at { $name } can turn on Files in Skywalk › Access & Security.
 files-revoked-title = { $name } stopped sharing its files.
 files-unavailable-title = Files on { $name } are unavailable.
 files-unavailable-help = Check that the drive is connected and accessible on { $name }, then try again.
@@ -221,7 +221,7 @@ files-unanswered-help = Someone at { $name } needs to allow this computer. Try a
 files-lost-title = The connection to { $name } was lost.
 files-lost-help = Transfers keep what has arrived and can resume once it’s back.
 files-unsupported-title = { $name } can’t share files.
-files-unsupported-help = Update VniLink on both computers before trying again.
+files-unsupported-help = Update Skywalk on both computers before trying again.
 files-failed-title = { $name }’s files couldn’t be opened.
 files-try-again = Try again
 

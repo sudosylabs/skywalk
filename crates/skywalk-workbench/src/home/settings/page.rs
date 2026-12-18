@@ -66,7 +66,7 @@ pub struct SettingsPage {
     controls: Vec<Vec<Control>>,
     /// Why a section's last change was not saved.
     refusals: Vec<Option<SharedString>>,
-    /// Whether VniLink starts at sign-in, read when a row shows it and when the window comes
+    /// Whether Skywalk starts at sign-in, read when a row shows it and when the window comes
     /// back to the front, since it is changed in System Settings too.
     sign_in: Option<SignIn>,
     /// The relay selected in the Connection page's list, by its address.
@@ -951,7 +951,7 @@ impl SettingsPage {
     }
 }
 
-/// That changed relays are used once VniLink restarts, under the section that lists them.
+/// That changed relays are used once Skywalk restarts, under the section that lists them.
 fn relays_wait(section: &Section, cx: &App) -> Option<String> {
     let lists = section
         .rows

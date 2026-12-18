@@ -454,7 +454,7 @@ impl Pairing {
         self.shown = true;
         let engine = Engine::global(cx).read(cx);
         if engine.is_opening() {
-            // Opened from the system as VniLink starts: read once the installation is open.
+            // Opened from the system as Skywalk starts: read once the installation is open.
             self.restart(Step::Choosing);
             self.busy = true;
             self.waiting = Some(path);
@@ -1075,13 +1075,13 @@ mod tests {
     #[test]
     fn an_invitation_is_saved_by_this_computers_name() {
         assert_eq!(
-            file_name("Studio Mac", "VniLink invitation"),
+            file_name("Studio Mac", "Skywalk invitation"),
             "Studio Mac.skywalk"
         );
-        assert_eq!(file_name("a/b:c", "VniLink invitation"), "a-b-c.skywalk");
+        assert_eq!(file_name("a/b:c", "Skywalk invitation"), "a-b-c.skywalk");
         assert_eq!(
-            file_name("  ", "VniLink invitation"),
-            "VniLink invitation.skywalk"
+            file_name("  ", "Skywalk invitation"),
+            "Skywalk invitation.skywalk"
         );
     }
 }

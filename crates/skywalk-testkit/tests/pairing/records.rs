@@ -30,7 +30,7 @@ fn locked_and_unavailable_stores_fail_without_writing() -> TestResult {
         ),
         (
             Error::StoreRecoveryRequired,
-            "the installation store must be reopened and VniLink restarted",
+            "the installation store must be reopened and Skywalk restarted",
         ),
         (Error::CorruptRecord, "the installation record is not valid"),
     ] {

@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Watching a folder for changes made outside VniLink, such as a file
+//! Watching a folder for changes made outside Skywalk, such as a file
 //! deleted in Finder or Explorer, so the pane showing it lists it again.
 //!
 //! This computer's folders are watched for the window, which hears of a
@@ -28,7 +28,7 @@ const NO_WATCH: &str = "the folder can't be watched";
 
 /// Watches `folder` itself, not its subfolders. `changed` runs on the
 /// watcher's own thread for each change to one of its entries. Changes to
-/// VniLink's own temporary entries alone, such as a copy being written
+/// Skywalk's own temporary entries alone, such as a copy being written
 /// beside its destination, are not changes to what the folder shows.
 fn watch_folder(
     folder: &std::path::Path,
@@ -47,7 +47,7 @@ fn watch_folder(
 }
 
 /// Whether `event` changes what a pane shows: anything but a read, unless
-/// every entry it names is one of VniLink's temporary entries, as when a
+/// every entry it names is one of Skywalk's temporary entries, as when a
 /// copy is written beside its destination. An event naming no entry, such
 /// as a rescan, may hide any change. kqueue on macOS names an entry it
 /// has not seen yet rather than the one that changed, so there every event
@@ -68,7 +68,7 @@ fn shows_change(event: &notify::Event) -> bool {
 
 /// A digest of what a pane shows of a folder: each entry's name, kind,
 /// size and modified time. It changes when an entry comes, goes, is
-/// renamed or is written to; listings already leave out VniLink's
+/// renamed or is written to; listings already leave out Skywalk's
 /// temporary entries, so it does not change with them.
 pub(super) fn fingerprint(roots: &crate::fs::RootSet, root: u64, rel: &str) -> Result<u64, Error> {
     use std::hash::{Hash, Hasher};
@@ -156,7 +156,7 @@ pub(super) async fn answer_wait(
     if now != since {
         return Ok(now);
     }
-    // A change that leaves the fingerprint as it was, such as VniLink's own
+    // A change that leaves the fingerprint as it was, such as Skywalk's own
     // temporary entries coming and going, keeps the wait open. A closed
     // connection ends the stream, and with it this wait.
     let deadline = tokio::time::Instant::now() + WAIT;
@@ -178,7 +178,7 @@ pub(super) async fn answer_wait(
 mod tests {
     use super::*;
 
-    /// The digest a remote wait compares does not move while VniLink
+    /// The digest a remote wait compares does not move while Skywalk
     /// writes its own temporary entries, and does when a file lands.
     #[test]
     fn fingerprint_ignores_temporary_entries() {

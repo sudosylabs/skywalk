@@ -75,7 +75,7 @@ impl LinuxPowerFactory {
                 let fd: zbus::zvariant::OwnedFd = proxy
                     .call(
                         "Inhibit",
-                        &("sleep", "VniLink", "Remote desktop session", "block"),
+                        &("sleep", "Skywalk", "Remote desktop session", "block"),
                     )
                     .map_err(|_| Error::Unsupported("Linux rejected sleep inhibition"))?;
                 let owned = SystemInhibitor { _fd: fd.into() };
@@ -93,7 +93,7 @@ impl LinuxPowerFactory {
                 startup.check()?;
                 let result: zbus::Result<u32> = gnome.call(
                     "Inhibit",
-                    &("VniLink", 0u32, "Remote desktop session", 8u32),
+                    &("Skywalk", 0u32, "Remote desktop session", 8u32),
                 );
                 let owned = match result {
                     Ok(cookie) => DisplayInhibitor {
@@ -120,7 +120,7 @@ impl LinuxPowerFactory {
                             Error::Unsupported("Linux display inhibition is unavailable")
                         })?;
                         let cookie: u32 = proxy
-                            .call("Inhibit", &("VniLink", "Remote desktop session"))
+                            .call("Inhibit", &("Skywalk", "Remote desktop session"))
                             .map_err(|_| Error::Unsupported("Linux rejected display inhibition"))?;
                         DisplayInhibitor {
                             proxy: Some(proxy),
@@ -183,7 +183,7 @@ mod bus_tests {
         fn inhibit(&self, app: &str, xid: u32, reason: &str, flags: u32) -> u32 {
             assert_eq!(
                 (app, xid, reason, flags),
-                ("VniLink", 0, "Remote desktop session", 8)
+                ("Skywalk", 0, "Remote desktop session", 8)
             );
             self.0.fetch_add(1, Ordering::SeqCst);
             41
@@ -199,7 +199,7 @@ mod bus_tests {
         fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::zvariant::OwnedFd {
             assert_eq!(
                 (what, who, why, mode),
-                ("sleep", "VniLink", "Remote desktop session", "block")
+                ("sleep", "Skywalk", "Remote desktop session", "block")
             );
             let fd: std::os::fd::OwnedFd = self.0.lock().unwrap().take().unwrap().into();
             fd.into()
@@ -209,7 +209,7 @@ mod bus_tests {
     #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
     impl ScreenSaver {
         fn inhibit(&self, app: &str, reason: &str) -> u32 {
-            assert_eq!((app, reason), ("VniLink", "Remote desktop session"));
+            assert_eq!((app, reason), ("Skywalk", "Remote desktop session"));
             self.0.fetch_add(1, Ordering::SeqCst);
             62
         }

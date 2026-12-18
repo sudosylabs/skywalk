@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Linux capture and hardware video for VniLink.
+//! Linux capture and hardware video for Skywalk.
 //!
 //! X11 and the Wayland portal are separate. [`X11Capture`] reads the current
 //! X session. [`PortalSession`] is the ScreenCast permission sequence, and

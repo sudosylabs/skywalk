@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The colour signal a VniLink stream carries, and how a decoder reads
+//! The colour signal a Skywalk stream carries, and how a decoder reads
 //! another.
 //!
 //! Every stream is in limited range and says so, in the matrix its viewer
@@ -39,7 +39,7 @@ pub struct VideoSignal {
 }
 
 impl VideoSignal {
-    /// What a VniLink stream in `matrix` carries: BT.709 primaries and
+    /// What a Skywalk stream in `matrix` carries: BT.709 primaries and
     /// transfer in limited range, whatever the matrix, so that only the
     /// matrix differs between sessions.
     pub const fn stream(matrix: YuvMatrix) -> Self {

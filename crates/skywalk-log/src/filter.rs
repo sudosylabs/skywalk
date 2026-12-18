@@ -17,7 +17,7 @@ use tracing_subscriber::{
     EnvFilter,
 };
 
-/// VniLink's information and libraries' warnings.
+/// Skywalk's information and libraries' warnings.
 pub const DEFAULT_FILTER: &str = "warn,skywalk=info";
 
 /// The longest filter accepted.

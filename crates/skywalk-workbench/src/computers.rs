@@ -97,7 +97,7 @@ pub struct Device {
     /// The engine's id of the computer: unique, unlike its name.
     pub id: SharedString,
     pub name: SharedString,
-    /// Its operating system's family, when it has said one VniLink knows. Computers share no
+    /// Its operating system's family, when it has said one Skywalk knows. Computers share no
     /// version.
     pub system: Option<System>,
     pub presence: Presence,
@@ -116,7 +116,7 @@ pub enum System {
 }
 
 impl System {
-    /// The family the engine reports, or `None` when it reports none VniLink knows.
+    /// The family the engine reports, or `None` when it reports none Skywalk knows.
     pub fn of(os: Option<OperatingSystem>) -> Option<Self> {
         match os? {
             OperatingSystem::Macos => Some(Self::Macos),

@@ -146,11 +146,11 @@ pub enum Ending {
     Unanswered,
     /// The connection was lost, or never ready.
     Lost,
-    /// Its version of VniLink doesn't offer the service.
+    /// Its version of Skywalk doesn't offer the service.
     Unsupported,
     /// The service or its hardware could not be opened.
     Unavailable,
-    /// Its system didn't let VniLink start the service, such as a camera nobody allowed.
+    /// Its system didn't let Skywalk start the service, such as a camera nobody allowed.
     SystemRefused,
     /// The two computers are no longer paired.
     NotPaired,
@@ -445,7 +445,7 @@ mod tests {
             (
                 Error::IncompatibleVersion,
                 Ending::Unsupported,
-                "Update VniLink",
+                "Update Skywalk",
                 false,
             ),
         ] {
@@ -538,7 +538,7 @@ mod tests {
                 "Build box doesn’t share its terminal.",
                 "Build box can’t open a terminal.",
                 "Build box doesn’t share its camera.",
-                "Build box doesn’t let VniLink use its camera.",
+                "Build box doesn’t let Skywalk use its camera.",
             ]
         );
         assert!(

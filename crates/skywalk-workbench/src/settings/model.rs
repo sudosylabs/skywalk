@@ -98,11 +98,11 @@ pub struct Recording {
 }
 
 impl Recording {
-    /// Where recordings go: the chosen folder, else VniLink in the system's Pictures folder.
+    /// Where recordings go: the chosen folder, else Skywalk in the system's Pictures folder.
     pub fn destination(&self) -> Option<PathBuf> {
         self.folder
             .clone()
-            .or_else(|| dirs::picture_dir().map(|pictures| pictures.join("VniLink")))
+            .or_else(|| dirs::picture_dir().map(|pictures| pictures.join(env!("SKYWALK_APP_NAME"))))
     }
 }
 

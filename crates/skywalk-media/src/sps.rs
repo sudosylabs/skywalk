@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------------------------
 
 //! Checked SPS geometry and colour shared by decoders and recording, and the
-//! one VUI every VniLink H.264 stream carries.
+//! one VUI every Skywalk H.264 stream carries.
 use crate::colour::{VideoSignal, YuvMatrix};
 use crate::Error;
 /// Visible picture size from a sequence parameter set NAL unit, without the

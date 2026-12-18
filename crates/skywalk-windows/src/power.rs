@@ -55,7 +55,7 @@ impl HostPowerFactory for WindowsPowerFactory {
         startup: &BackendStartup,
     ) -> Result<Box<dyn PowerInhibitor>, Error> {
         startup.check()?;
-        let mut reason: Vec<u16> = "VniLink remote desktop session"
+        let mut reason: Vec<u16> = "Skywalk remote desktop session"
             .encode_utf16()
             .chain(Some(0))
             .collect();

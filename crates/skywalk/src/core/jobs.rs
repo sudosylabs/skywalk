@@ -167,7 +167,7 @@ const STOPPED: &str = "the transfer stopped before the file was written";
 
 const VOLUME_CHANGED: &str = "the destination's disk changed";
 
-pub(super) const APP_CLOSED: &str = "VniLink closed during the transfer";
+pub(super) const APP_CLOSED: &str = "Skywalk closed during the transfer";
 
 /// The additional quantities needed to split the durable landed totals.
 /// Absent from older records, which cannot reconstruct the reused bytes.

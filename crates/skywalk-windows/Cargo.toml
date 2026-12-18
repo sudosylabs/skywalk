@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Desktop Duplication and Media Foundation H.264 for VniLink"
+description = "Desktop Duplication and Media Foundation H.264 for Skywalk"
 publish = false
 
 [lints]

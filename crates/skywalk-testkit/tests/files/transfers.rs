@@ -458,7 +458,7 @@ fn a_receiver_restarted_mid_download_resumes_the_files_left() -> TestResult {
     pair.controller.core.job_poll(job)?;
     let mid = pair.controller.core.job_snapshot(job)?;
     assert_eq!(mid.files_done, 2, "each poll lands one file: {mid:?}");
-    // The Files tab is still open when VniLink quits: the handle outlives
+    // The Files tab is still open when Skywalk quits: the handle outlives
     // the engine, as a window does, and goes with it.
     pair.controller.restart();
     drop(files);
@@ -472,15 +472,15 @@ fn a_receiver_restarted_mid_download_resumes_the_files_left() -> TestResult {
     assert_eq!(
         jobs[0].state,
         JobState::Interrupted,
-        "a job VniLink quit during is interrupted: {jobs:?}"
+        "a job Skywalk quit during is interrupted: {jobs:?}"
     );
     // A clean shutdown ends the connection first; a crash leaves the record
-    // to say VniLink closed. Either way the job says why it stopped.
+    // to say Skywalk closed. Either way the job says why it stopped.
     assert!(
         matches!(
             jobs[0].error.as_deref(),
             Some(
-                "the connection to the other computer ended" | "VniLink closed during the transfer"
+                "the connection to the other computer ended" | "Skywalk closed during the transfer"
             )
         ),
         "an interrupted job says why it stopped: {jobs:?}"

@@ -11,6 +11,8 @@ use crate::recording_format::RecordingFormat;
 use skywalk::EncodedFrame;
 use std::io::{self, Seek, SeekFrom, Write};
 
+pub(crate) const WRITING_APP: &[u8] = b"Skywalk";
+
 #[derive(Debug, thiserror::Error)]
 pub enum RecordingError {
     #[error("recording source unavailable")]
@@ -105,8 +107,8 @@ impl<W: Write + Seek> MatroskaRecorder<W> {
         out.segment_start = out.position;
         let mut info = Vec::new();
         uint(&mut info, 0x2ad7b1, 1_000_000);
-        element(&mut info, 0x4d80, b"VniLink");
-        element(&mut info, 0x5741, b"VniLink");
+        element(&mut info, 0x4d80, WRITING_APP);
+        element(&mut info, 0x5741, WRITING_APP);
         let relative = info.len();
         element(&mut info, 0x4489, &0f64.to_be_bytes());
         let info_element = master(0x1549a966, &info);

@@ -35,7 +35,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Prefixes of the names VniLink gives what it is still writing into, or
+/// Prefixes of the names Skywalk gives what it is still writing into, or
 /// moving out of, a folder: a copy staged beside its destination
 /// (`.skywalk-publish.`), a file arriving in place (`.skywalk-part.`), a name changing
 /// only its case (`.skywalk-case.`) and a folder being deleted (`.skywalk-delete.`).
@@ -46,7 +46,7 @@ const ENGINE_TEMP_PREFIXES: [&str; 4] = [
     ".skywalk-delete.",
 ];
 
-/// Whether `name` is one of VniLink's own temporary entries. They are not
+/// Whether `name` is one of Skywalk's own temporary entries. They are not
 /// the user's: listings, folder fingerprints and watches leave them out,
 /// so a pane never shows them or lists its folder again because of them.
 pub(crate) fn is_engine_temp(name: &str) -> bool {

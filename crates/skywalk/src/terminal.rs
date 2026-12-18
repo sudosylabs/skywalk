@@ -521,7 +521,7 @@ mod native {
             })
             .collect()
     }
-    /// Host-selected shell, run as the account running VniLink, without privilege elevation.
+    /// Host-selected shell, run as the account running Skywalk, without privilege elevation.
     pub struct NativeTerminalFactory {
         program: std::path::PathBuf,
         directory: std::path::PathBuf,

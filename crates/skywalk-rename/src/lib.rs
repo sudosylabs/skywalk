@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Atomic rename-without-replacement for the VniLink file manager.
+//! Atomic rename-without-replacement for the Skywalk file manager.
 //!
 //! The shared `skywalk` library forbids unsafe code, so the two syscalls
 //! that give atomic no-replace semantics live here, in one audited place:

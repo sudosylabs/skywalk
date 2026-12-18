@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2024"
 license.workspace = true
 rust-version.workspace = true
-description = "Builds VniLink's shippable application from the workspace: `cargo xtask bundle`."
+description = "Builds Skywalk's shippable application from the workspace: `cargo xtask bundle`."
 publish = false
 
 [lints]

@@ -7,14 +7,14 @@
 
 //! The application around its window: the commands it offers, their shortcuts and the menu
 //! bar that lists them, opening the window and opening it again, and invitations the system
-//! hands to VniLink.
+//! hands to Skywalk.
 //!
 //! Commands that act on the window ([`OpenSettings`], [`PairComputer`], [`Minimize`] and the
 //! like) are handled by the [`Workbench`] they reach; those of the whole application
 //! ([`Quit`], [`Hide`]) here. The menu bar names each command once and shows the shortcut
 //! bound to it.
 //!
-//! On macOS, closing the window leaves VniLink running when the General setting says so, as a
+//! On macOS, closing the window leaves Skywalk running when the General setting says so, as a
 //! Mac app does: it stays in the Dock, paired computers can still connect, and clicking its
 //! icon opens the window again ([`reopen`]). Windows and Linux have no tray icon to come back
 //! from yet, so closing the window there quits.
@@ -53,9 +53,9 @@ use crate::{
 actions!(
     skywalk,
     [
-        /// Quits VniLink.
+        /// Quits Skywalk.
         Quit,
-        /// Hides VniLink's window (macOS).
+        /// Hides Skywalk's window (macOS).
         Hide,
         /// Hides every other application's windows (macOS).
         HideOthers,
@@ -157,17 +157,17 @@ pub(crate) fn key_bindings(platform: Platform) -> Vec<KeyBinding> {
 fn menus(words: &crate::language::Messages) -> Vec<Menu> {
     vec![
         Menu {
-            name: "VniLink".into(),
+            name: env!("SKYWALK_APP_NAME").into(),
             items: vec![
                 MenuItem::action(words.menu_settings(), OpenSettings),
                 MenuItem::separator(),
                 MenuItem::os_submenu(words.menu_services(), SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action(words.menu_hide_skywalk(), Hide),
+                MenuItem::action(words.menu_hide_skywalk(env!("SKYWALK_APP_NAME")), Hide),
                 MenuItem::action(words.menu_hide_others(), HideOthers),
                 MenuItem::action(words.menu_show_all(), ShowAll),
                 MenuItem::separator(),
-                MenuItem::action(words.menu_quit_skywalk(), Quit),
+                MenuItem::action(words.menu_quit_skywalk(env!("SKYWALK_APP_NAME")), Quit),
             ],
             disabled: false,
         },
@@ -287,7 +287,7 @@ pub fn open_window(
     .detach();
 }
 
-/// Whether VniLink keeps running once its window is closed.
+/// Whether Skywalk keeps running once its window is closed.
 fn keeps_running(cx: &App) -> bool {
     Platform::CURRENT == Platform::MacOs
         && Settings::global(cx)
@@ -297,7 +297,7 @@ fn keeps_running(cx: &App) -> bool {
             .run_in_background
 }
 
-/// Opens the window again when VniLink is opened while it runs without one, as clicking its
+/// Opens the window again when Skywalk is opened while it runs without one, as clicking its
 /// Dock icon does.
 pub fn reopen(cx: &mut App) {
     if cx.windows().is_empty() {

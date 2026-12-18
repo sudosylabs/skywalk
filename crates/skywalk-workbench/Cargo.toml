@@ -6,7 +6,7 @@ edition = "2024"
 license.workspace = true
 rust-version = "1.100"
 publish = false
-description = "VniLink's GPUI workbench: the window, its tabs, Home and the views inside them."
+description = "Skywalk's GPUI workbench: the window, its tabs, Home and the views inside them."
 
 [[bin]]
 name = "skywalk-workbench"

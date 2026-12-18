@@ -44,7 +44,7 @@ pub const CODEC_H264_HIGH: u8 = 2;
 /// and AV1, one each.
 const BT601_CODECS: u8 = 1 | 4 | 8 | 16 | 32;
 
-/// QUIC ALPN for the VniLink control channel. Bytes, not a string type, so the
+/// QUIC ALPN for the Skywalk control channel. Bytes, not a string type, so the
 /// value matches what Iroh negotiates.
 pub const ALPN: &[u8] = b"skywalk/1";
 

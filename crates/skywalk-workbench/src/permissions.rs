@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! What this computer's system lets VniLink do: Screen Recording, Accessibility, the camera and
+//! What this computer's system lets Skywalk do: Screen Recording, Accessibility, the camera and
 //! the microphone, on macOS. Windows and Linux ask for none of them.
 //!
 //! [`Permissions`] is one entity for the whole application ([`Permissions::global`]). It reads
@@ -126,7 +126,7 @@ impl Permissions {
             .map(|(_, status)| *status)
     }
 
-    /// Whether the system lets VniLink use what `permission` covers. One it does not ask
+    /// Whether the system lets Skywalk use what `permission` covers. One it does not ask
     /// for is allowed.
     pub fn allows(&self, permission: OsPermission) -> bool {
         self.status(permission)

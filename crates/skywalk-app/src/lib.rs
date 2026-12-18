@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Application adapters for the VniLink shared Rust core.
+//! Application adapters for the Skywalk shared Rust core.
 //!
 //! This crate preserves the platform coordination, control API and regression
 //! coverage formerly hosted by the native-app binding layer. It is ordinary Rust;

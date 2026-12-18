@@ -2,10 +2,10 @@
 
 menu-settings = Settings…
 menu-services = Services
-menu-hide-skywalk = Hide VniLink
+menu-hide-skywalk = Hide { $name }
 menu-hide-others = Hide Others
 menu-show-all = Show All
-menu-quit-skywalk = Quit VniLink
+menu-quit-skywalk = Quit { $name }
 menu-file = File
 menu-close-tab = Close Tab
 menu-edit = Edit
@@ -62,7 +62,7 @@ host-lock = { $name } requested a lock.
 host-cancel = Cancel
 host-cancel-too-late = The cancellation arrived too late. The system action may already be running.
 host-action-ended = The system action had already failed or been refused.
-host-action-failed = VniLink could not confirm the action. Check the current connection and try again.
+host-action-failed = Skywalk could not confirm the action. Check the current connection and try again.
 host-disconnect = Disconnect
 host-disconnect-peer = Disconnect { $name }
 host-cancel-restart = Cancel the restart requested by { $name }

@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Windows capture and H.264 for VniLink.
+//! Windows capture and H.264 for Skywalk.
 //!
 //! [`WindowsCapture`] uses Desktop Duplication on the interactive desktop of
 //! this session. [`WindowsEncoder`] uses a Media Foundation H.264 transform,

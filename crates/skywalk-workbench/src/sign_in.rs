@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Starting VniLink when the person signs in to this computer.
+//! Starting Skywalk when the person signs in to this computer.
 //!
 //! The system keeps this, not the settings file, so what General shows is what will happen:
 //! macOS keeps it as the application's login item (`SMAppService`), Windows as a value under
@@ -13,7 +13,7 @@
 //! this program where it is now; macOS starts the application bundle, so a program run from
 //! outside one cannot be started at sign-in there.
 
-/// Whether VniLink starts when the person signs in.
+/// Whether Skywalk starts when the person signs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignIn {
     Off,
@@ -35,7 +35,7 @@ impl SignIn {
 #[derive(Debug)]
 pub struct Refused;
 
-/// Whether VniLink starts at sign-in now.
+/// Whether Skywalk starts at sign-in now.
 pub fn read() -> SignIn {
     system::read()
 }
@@ -98,7 +98,7 @@ mod system {
     use super::{Refused, SignIn};
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE: &str = "VniLink";
+    const VALUE: &str = env!("SKYWALK_APP_NAME");
 
     /// The command Windows runs: this program, where it is now.
     fn command() -> Option<String> {
@@ -110,7 +110,7 @@ mod system {
         let saved = windows_registry::CURRENT_USER
             .open(RUN)
             .and_then(|key| key.get_string(VALUE));
-        // A value naming another copy of VniLink starts that copy, not this one.
+        // A value naming another copy of Skywalk starts that copy, not this one.
         match (saved, command()) {
             (Ok(saved), Some(command)) if saved == command => SignIn::On,
             _ => SignIn::Off,
@@ -195,7 +195,8 @@ mod autostart {
     /// The entry that starts `program`.
     pub fn entry(program: &Path) -> String {
         format!(
-            "[Desktop Entry]\nType=Application\nName=VniLink\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName={}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+            env!("SKYWALK_APP_NAME"),
             exec_argument(&program.to_string_lossy())
         )
     }
@@ -234,12 +235,14 @@ mod autostart {
         #[test]
         fn the_entry_starts_this_program_however_its_path_is_spelled() {
             assert_eq!(
-                entry(Path::new("/opt/Vni Link/100% \"$HOME\"/skywalk")),
+                entry(Path::new("/opt/Skywalk Dev/100% \"$HOME\"/skywalk")),
                 concat!(
                     "[Desktop Entry]\n",
                     "Type=Application\n",
-                    "Name=VniLink\n",
-                    "Exec=\"/opt/Vni Link/100%% \\\\\"\\\\$HOME\\\\\"/skywalk\"\n",
+                    "Name=",
+                    env!("SKYWALK_APP_NAME"),
+                    "\n",
+                    "Exec=\"/opt/Skywalk Dev/100%% \\\\\"\\\\$HOME\\\\\"/skywalk\"\n",
                     "X-GNOME-Autostart-enabled=true\n",
                 )
             );

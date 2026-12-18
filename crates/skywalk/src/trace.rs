@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! What VniLink records about itself, for its log file and the flight
+//! What Skywalk records about itself, for its log file and the flight
 //! recorder that Export Diagnostics includes, so a session can be explained
 //! after it went wrong.
 //!
@@ -66,7 +66,7 @@ macro_rules! ignored {
 
 /// A failure that names itself for records: by a fixed name and, where it
 /// has one, a fixed product reason; never by text a library or the system
-/// wrote. VniLink's error types implement it.
+/// wrote. Skywalk's error types implement it.
 pub trait Failure {
     fn failure_name(&self) -> &'static str;
     fn failure_reason(&self) -> Option<&'static str> {
@@ -116,7 +116,7 @@ impl<T: 'static> ByType for &Named<'_, T> {
     }
 }
 
-/// What failed, by name: a VniLink [`crate::Error`]'s [`crate::Error::name`],
+/// What failed, by name: a Skywalk [`crate::Error`]'s [`crate::Error::name`],
 /// otherwise the failure's type, such as `SendError` or `Elapsed`. Never
 /// its text, which can carry a library's addresses or a path.
 pub fn failure<E: 'static>(error: &E) -> &'static str {

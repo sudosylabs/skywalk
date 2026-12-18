@@ -5,11 +5,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The privacy permissions macOS asks its person for before VniLink may share this computer,
+//! The privacy permissions macOS asks its person for before Skywalk may share this computer,
 //! and the main display a host serves.
 //!
 //! [`permission_status`] only reads: it never shows a dialog. [`request_permission`] shows
-//! the system's own question where macOS still asks one, and lists VniLink in System Settings
+//! the system's own question where macOS still asks one, and lists Skywalk in System Settings
 //! where it does not; call it only for a person who chose to allow something. Neither waits
 //! for an answer: read the status again to learn it.
 
@@ -97,7 +97,7 @@ pub fn permission_status(permission: MacPermission) -> MacPermissionStatus {
 }
 
 /// Asks macOS for `permission`: its own dialog where it still asks, otherwise it only lists
-/// VniLink under the permission in System Settings. Returns before the person answers.
+/// Skywalk under the permission in System Settings. Returns before the person answers.
 pub fn request_permission(permission: MacPermission) {
     match permission {
         MacPermission::ScreenRecording => {

@@ -125,7 +125,7 @@ pub enum RemoteStatus {
     Available,
     /// Its owner's policy, or the grant this peer holds, does not allow it.
     TurnedOff,
-    /// The operating system has not given VniLink the consent it needs.
+    /// The operating system has not given Skywalk the consent it needs.
     NeedsPermission,
     /// That computer has no implementation of it.
     Unsupported,

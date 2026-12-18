@@ -190,7 +190,7 @@ fn the_installed_log_filters_writes_records_and_changes_while_running() {
     assert!(written.contains("chunk written"), "{written}");
     assert!(written.contains("\"job\":3"));
     assert!(!written.contains("camera opened"), "{written}");
-    // The recorder keeps VniLink's debug events whatever the output filter.
+    // The recorder keeps Skywalk's debug events whatever the output filter.
     assert!(export().contains("camera opened"));
 
     tracing::warn!(target: "iroh::socket", "endpoint at 192.0.2.1");

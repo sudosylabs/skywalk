@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! The VniLink engine's log: what the crates record through `tracing`
+//! The Skywalk engine's log: what the crates record through `tracing`
 //! (see `skywalk::trace`), filtered, written to the engine's own log file
 //! and kept in a bounded flight recorder for Export Diagnostics.
 //!
@@ -18,7 +18,7 @@
 //! [`DEFAULT_FILTER`], and changes while the engine runs. The desktop uses
 //! [`set_desktop_filter`] to choose a separate level for its window and settings events.
 //!
-//! The flight recorder keeps VniLink's own events from debug level, plus
+//! The flight recorder keeps Skywalk's own events from debug level, plus
 //! whatever more the filter asks for, and nothing from the engine when its filter is
 //! `off`. Workbench events follow the application level in both the file and recorder.
 //! A valid [`LOG_ENV`] overrides both preferences.
@@ -322,7 +322,7 @@ pub fn tail(max_bytes: usize) -> io::Result<String> {
     }
 }
 
-/// VniLink's own events from the local log tail, for a shareable diagnostic report.
+/// Skywalk's own events from the local log tail, for a shareable diagnostic report.
 /// A library warning may name a network endpoint. An incomplete line has no
 /// reliable target, so it too stays in the local file.
 pub fn export_tail(max_bytes: usize) -> io::Result<Vec<serde_json::Value>> {

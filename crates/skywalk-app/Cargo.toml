@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Application adapters for the VniLink shared library"
+description = "Application adapters for the Skywalk shared library"
 publish = false
 
 [lints]

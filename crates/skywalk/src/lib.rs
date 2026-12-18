@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Shared control library for VniLink.
+//! Shared control library for Skywalk.
 //!
 //! Native applications host this crate. It owns installation identity, relay
 //! choice, pairing, authorization, the session lifecycle, keyboard and pointer
