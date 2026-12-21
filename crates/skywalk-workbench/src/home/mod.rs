@@ -122,7 +122,7 @@ impl RenderOnce for PanelHeader {
                 header.child(
                     div()
                         .text_size(text::SMALL)
-                        .text_color(colors.text_faint)
+                        .text_color(colors.text_muted)
                         .child(note),
                 )
             })
@@ -180,7 +180,7 @@ impl Home {
                         .pb(space::S1H)
                         .text_size(text::LABEL)
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors.text_faint)
+                        .text_color(colors.text_muted)
                         .child(crate::language::messages(cx).home_settings())
                         .into_any_element(),
                 );
@@ -229,7 +229,7 @@ impl Home {
                             let color = if selected && high_contrast {
                                 colors.on_ink
                             } else {
-                                colors.text_faint
+                                colors.text_muted
                             };
                             row.child(
                                 div()

@@ -179,7 +179,8 @@ impl Colors {
             stage: rgb(0x1c1c1e).into(),
             text: rgb(0x1a1a1c).into(),
             text_secondary: rgb(0x3f3f46).into(),
-            text_muted: rgb(0x6b6b72).into(),
+            // Readable at 4.5:1 on the tinted material as on the panel.
+            text_muted: rgb(0x636369).into(),
             text_faint: rgb(0xa3a3aa).into(),
             disabled: black(0.35),
             line: black(0.08),
@@ -403,12 +404,19 @@ impl Theme {
     }
 
     /// The chrome's fill: the titlebar and Home's sidebar, painted once under the whole
-    /// window. Over a material it is clear: the system tints the material itself, and greys
-    /// it while the window is inactive, as it does its own windows'.
+    /// window. Over macOS's material it is the window colour, mostly opaque: the material
+    /// alone is a mid grey in the dark scheme, lighter than the panel it should sit behind,
+    /// and too light for faint text. The tint keeps the chrome darker than the panel (lighter
+    /// in light) while the wallpaper's hue still shows. Mica is dark and quiet enough on its
+    /// own, so over it the chrome is clear and Windows tints it.
     pub fn chrome(&self) -> Hsla {
-        match self.material() {
-            Material::None => self.colors.window,
-            Material::Vibrancy | Material::Mica => transparent(),
+        match (self.material(), self.scheme) {
+            (Material::None, _) => self.colors.window,
+            (Material::Vibrancy, Scheme::Dark) => self.colors.window.opacity(0.82),
+            (Material::Vibrancy, Scheme::Light | Scheme::HighContrast) => {
+                self.colors.window.opacity(0.55)
+            }
+            (Material::Mica, _) => transparent(),
         }
     }
 
@@ -574,9 +582,15 @@ mod tests {
     }
 
     #[test]
-    fn the_chrome_is_solid_without_a_material_inactive_or_in_high_contrast() {
+    fn the_chrome_tints_vibrancy_clears_mica_and_is_solid_otherwise() {
+        // The material shows through a tint of the window's own colour.
         let vibrancy = Theme::new(Scheme::Dark, Platform::MacOs).with_material(Material::Vibrancy);
-        assert_eq!(vibrancy.chrome(), transparent());
+        let tint = vibrancy.chrome();
+        let window = vibrancy.colors.window;
+        assert_eq!((tint.h, tint.s, tint.l), (window.h, window.s, window.l));
+        assert!(tint.a > 0.5 && tint.a < 1.);
+        let mica = Theme::new(Scheme::Dark, Platform::Windows).with_material(Material::Mica);
+        assert_eq!(mica.chrome(), transparent());
         let plain = Theme::new(Scheme::Light, Platform::Linux);
         assert_eq!(plain.chrome(), plain.colors.window);
         let contrast =
