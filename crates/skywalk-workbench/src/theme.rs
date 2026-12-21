@@ -139,7 +139,9 @@ impl Colors {
         Self {
             window: rgb(0x0d0d0f).into(),
             panel: rgb(0x141416).into(),
-            overlay: rgb(0x18181b).into(),
+            // A step above the panel, so a menu or sheet stands off the page it opens over;
+            // a dark shadow is lost against a near-black page.
+            overlay: rgb(0x202024).into(),
             scrim: black(0.5),
             stage: rgb(0x1c1c1e).into(),
             text: rgb(0xe6e6e9).into(),
@@ -447,7 +449,11 @@ impl Theme {
     /// The shadow of something floating above the page: menus, popovers, sheets. High contrast
     /// keeps only the solid line.
     pub fn float(&self) -> Vec<BoxShadow> {
-        let mut shadows = vec![ring(self.colors.line, px(1.))];
+        let edge = match self.scheme {
+            Scheme::Dark => self.colors.line_strong,
+            Scheme::Light | Scheme::HighContrast => self.colors.line,
+        };
+        let mut shadows = vec![ring(edge, px(1.))];
         let depth = match self.scheme {
             Scheme::Dark => Some(0.5),
             Scheme::Light => Some(0.14),
