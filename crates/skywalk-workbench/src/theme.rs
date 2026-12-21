@@ -264,7 +264,9 @@ pub mod space {
 pub mod size {
     use gpui_kit::{Pixels, px};
 
-    pub const TITLEBAR: Pixels = px(48.);
+    /// Tall enough for a tab and the 8 px above it, which centres the tab's content 26 px
+    /// down, where macOS centres its traffic lights in a window with a toolbar.
+    pub const TITLEBAR: Pixels = px(44.);
     pub const SIDEBAR: Pixels = px(224.);
     pub const PANEL_HEADER: Pixels = px(52.);
     pub const SEARCH: Pixels = px(240.);

@@ -79,7 +79,8 @@ impl Platform {
     /// edge by [`crate::workbench::titlebar`].
     pub fn leading_inset(self) -> Pixels {
         match self {
-            Self::MacOs => px(88.),
+            // The lights end 79 px in; the first tab starts 12 px after them.
+            Self::MacOs => px(82.),
             Self::Windows | Self::Linux => px(8.),
         }
     }
@@ -136,9 +137,10 @@ impl Platform {
 }
 
 fn traffic_lights() -> Point<Pixels> {
-    // A tab runs from 12 px down to the titlebar's 48 px line, so its content is centred
-    // 30 px down; the lights are 14 px tall.
-    point(px(16.), px(23.))
+    // A tab runs from 8 px down to the titlebar's 44 px line, so its content is centred 26 px
+    // down; the lights are 14 px tall. They sit as far from the left edge as from the top, as
+    // in Finder and the system's other windows with a toolbar.
+    point(px(19.), px(19.))
 }
 
 /// Whether the desktop asks apps to increase contrast. GPUI's appearance only carries
