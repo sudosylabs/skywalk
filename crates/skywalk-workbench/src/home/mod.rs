@@ -210,8 +210,10 @@ impl Home {
                     .bg(background)
                     .text_color(foreground)
                     .text_size(text::BODY)
+                    // The ring tells the page that is open from the row under the pointer,
+                    // whose fill alone is nearly as strong; device cards mark selection alike.
                     .when(selected && !high_contrast, |row| {
-                        row.shadow(vec![inset_ring(colors.line, px(1.))])
+                        row.shadow(vec![inset_ring(colors.selected_ring, px(1.))])
                     })
                     .when(!selected, |row| {
                         row.hover(|style| style.bg(colors.hover).text_color(colors.text))
