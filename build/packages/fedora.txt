@@ -16,8 +16,8 @@ libva-devel
 libxkbcommon-devel
 libxkbcommon-x11-devel
 make
-nasm
 mesa-libgbm-devel
+nasm
 openbox
 perl
 pipewire-devel
@@ -25,6 +25,7 @@ pkgconf-pkg-config
 procps-ng
 vulkan-loader
 wayland-devel
+which
 xorg-x11-server-Xvfb
 xorg-x11-xauth
 xprop
