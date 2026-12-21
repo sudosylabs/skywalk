@@ -18,8 +18,8 @@ terminal-new-shell = Press Enter to start a new shell.
 terminal-input-refused = Some input was not sent. Check the command before pressing Enter.
 terminal-skipped = Some output was skipped because it came faster than it could be shown.
 terminal-size = { $columns } × { $rows }
-terminal-close-tab = Close Tab
-terminal-try-again = Try Again
+terminal-close-tab = Close tab
+terminal-try-again = Try again
 
 terminal-not-shared-title = { $name } doesn’t share its terminal.
 terminal-not-shared-help = Someone at { $name } can turn on Terminal in Skywalk › Access & Security.

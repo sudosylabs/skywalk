@@ -20,8 +20,8 @@ camera-recording-saved = Recording saved to the recordings folder.
 camera-recording-partial = Recording stopped early. Completed segments are in the recordings folder.
 camera-recording-not-saved = The recording couldn’t be saved. Check the folder in Settings › Recording.
 camera-show = Show
-camera-close-tab = Close Tab
-camera-try-again = Try Again
+camera-close-tab = Close tab
+camera-try-again = Try again
 
 camera-not-shared-title = { $name } doesn’t share its camera.
 camera-not-shared-help = Someone at { $name } can turn on Camera in Skywalk › Access & Security.

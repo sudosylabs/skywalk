@@ -275,7 +275,7 @@ fn more_entries(tab: &gpui_kit::WeakEntity<RemoteTab>, cx: &App) -> Vec<MenuEntr
         .disabled(!session.can_send_clipboard())
         .into_entry(),
         MenuItem::new(
-            messages(cx).clipboard_copy_from_host(),
+            messages(cx).clipboard_copy_from(session.device().name.as_ref()),
             on_tab(tab, |tab, _, cx| {
                 tab.session
                     .update(cx, |session, cx| session.copy_clipboard(cx));

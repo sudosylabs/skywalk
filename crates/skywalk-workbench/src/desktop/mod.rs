@@ -898,7 +898,8 @@ impl DesktopSession {
             if self.clipboard != ClipboardStatus::Received
                 && check.clipboard == ClipboardStatus::Received
             {
-                self.say(crate::language::messages(cx).clipboard_received(), cx);
+                let words = crate::language::messages(cx);
+                self.say(words.clipboard_received(self.device.name.as_ref()), cx);
             }
             self.phase = phase;
             self.controlling = check.controlling;
