@@ -633,6 +633,10 @@ impl TabItem for FilesTab {
         self.device.name.clone()
     }
 
+    fn detail(&self, cx: &App) -> Option<SharedString> {
+        Some(crate::language::messages(cx).tabs_files().into())
+    }
+
     fn icon(&self, _: &App) -> Icon {
         Icon::Files
     }

@@ -43,6 +43,11 @@ home-in-use = { $name } is using this computer
 tabs-close-title = Close { $title }
 tabs-open-views = Open views
 tabs-service = { $name }, { $service }
+# What a computer's tab shows, written after its name when two tabs share it.
+tabs-desktop = Desktop
+tabs-files = Files
+tabs-terminal = Terminal
+tabs-camera = Camera
 tabs-minimize = Minimize
 tabs-restore = Restore
 tabs-maximize = Maximize

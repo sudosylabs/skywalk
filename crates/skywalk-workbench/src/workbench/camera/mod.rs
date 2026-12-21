@@ -766,6 +766,10 @@ impl TabItem for CameraTab {
         self.device.name.clone()
     }
 
+    fn detail(&self, cx: &App) -> Option<SharedString> {
+        Some(crate::language::messages(cx).tabs_camera().into())
+    }
+
     fn icon(&self, _: &App) -> Icon {
         Icon::Camera
     }

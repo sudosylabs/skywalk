@@ -111,6 +111,7 @@ impl Titlebar {
         let high_contrast = theme.is_high_contrast();
         let service = self.tabs.read(cx);
         let count = service.tabs().len();
+        let labels: Vec<SharedString> = service.tabs().iter().map(|tab| tab.label(cx)).collect();
         let items: Vec<AnyElement> = service
             .tabs()
             .iter()
@@ -121,7 +122,15 @@ impl Titlebar {
                 let permanent = tab.permanent(cx);
                 let label = tab.label(cx);
                 let icon = tab.icon(cx);
-                let accessible = tab_name(&label, icon, cx);
+                let detail = tab.detail(cx);
+                let accessible = tab_name(&label, detail.as_ref(), cx);
+                // A computer's tabs share its name; the detail tells them apart.
+                let shared = labels.iter().filter(|other| **other == label).count() > 1;
+                let shown_detail = detail.filter(|_| shared);
+                let width = match shown_detail {
+                    Some(_) => size::TAB_WIDTH_WITH_DETAIL,
+                    None => size::TAB_WIDTH,
+                };
                 let presence = tab.presence(cx);
                 let surface = tab.surface(cx).color(&theme);
                 let foreground = match selected || high_contrast {
@@ -150,7 +159,17 @@ impl Titlebar {
                             .pl(space::S2H)
                             .pr(space::S1H)
                             .child(icon.render(size::ICON_TAB, foreground))
-                            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                            .child(div().min_w_0().truncate().child(label.clone()))
+                            .when_some(shown_detail, |row, detail| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(colors.text_muted)
+                                        .font_weight(FontWeight::NORMAL)
+                                        .child(detail),
+                                )
+                            })
+                            .child(div().flex_1())
                             .when_some(presence, |row, tone| row.child(presence_dot(tone, cx)))
                             .child(
                                 Button::new(("close", id.as_u64()))
@@ -206,13 +225,11 @@ impl Titlebar {
                         tab.hover(|style| style.bg(colors.hover).text_color(colors.text))
                     })
                     .when(!permanent, |tab| {
-                        tab.w(size::TAB_WIDTH).on_mouse_down(
-                            MouseButton::Middle,
-                            move |_, window, cx| {
+                        tab.w(width)
+                            .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                                 cx.stop_propagation();
                                 middle_tabs.update(cx, |tabs, cx| tabs.close(id, window, cx));
-                            },
-                        )
+                            })
                     })
                     .focus_visible(|style| style.shadow(focused))
                     .on_click(move |_, window, cx| {
@@ -401,16 +418,13 @@ impl Render for Titlebar {
 
 /// A computer can have several tabs with the same visible name. Name the service
 /// represented by its icon for assistive technology and the close button.
-fn tab_name(label: &SharedString, icon: Icon, cx: &App) -> SharedString {
-    let words = crate::language::messages(cx);
-    let service = match icon {
-        Icon::RemoteDesktop => words.settings_page_remote_desktop(),
-        Icon::Files => words.settings_files(),
-        Icon::Camera => words.settings_camera(),
-        Icon::Terminal => words.settings_terminal(),
-        _ => return label.clone(),
-    };
-    words.tabs_service(label.as_ref(), service.as_str()).into()
+fn tab_name(label: &SharedString, detail: Option<&SharedString>, cx: &App) -> SharedString {
+    match detail {
+        Some(detail) => crate::language::messages(cx)
+            .tabs_service(label.as_ref(), detail.as_ref())
+            .into(),
+        None => label.clone(),
+    }
 }
 
 /// How far the active tab's curves reach past its sides.

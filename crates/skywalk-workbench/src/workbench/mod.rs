@@ -411,15 +411,15 @@ mod tests {
                     && tab.bounds().right() <= window.viewport_size().width
             })
         };
-        assert!(visible(cx, "Studio Mac, Remote Desktop", false));
+        assert!(visible(cx, "Studio Mac, Desktop", false));
         cx.simulate_keystrokes("f6");
-        assert!(visible(cx, "Studio Mac, Remote Desktop", true));
+        assert!(visible(cx, "Studio Mac, Desktop", true));
         cx.simulate_keystrokes("home");
         assert!(visible(cx, "Home", true));
         cx.simulate_keystrokes("right");
         assert!(visible(cx, "Studio Mac, Terminal", true));
         cx.simulate_keystrokes("end");
-        assert!(visible(cx, "Studio Mac, Remote Desktop", true));
+        assert!(visible(cx, "Studio Mac, Desktop", true));
     }
 
     #[gpui::test]

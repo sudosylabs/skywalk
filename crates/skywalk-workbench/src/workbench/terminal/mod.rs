@@ -657,6 +657,10 @@ impl TabItem for TerminalTab {
         self.device.name.clone()
     }
 
+    fn detail(&self, cx: &App) -> Option<SharedString> {
+        Some(crate::language::messages(cx).tabs_terminal().into())
+    }
+
     fn icon(&self, _: &App) -> Icon {
         Icon::Terminal
     }

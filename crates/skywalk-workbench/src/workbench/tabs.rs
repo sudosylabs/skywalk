@@ -102,6 +102,13 @@ pub trait TabItem: Render + Focusable {
 
     fn icon(&self, cx: &App) -> Icon;
 
+    /// What the tab shows of its subject, such as Files for a computer's Files tab. The strip
+    /// writes it after the label when another tab has the same label, and the tab's spoken name
+    /// always includes it.
+    fn detail(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     /// Permanent tabs stay first and cannot be closed or moved.
     fn permanent(&self) -> bool {
         false
@@ -133,6 +140,7 @@ pub trait TabHandle: 'static {
     fn id(&self) -> EntityId;
     fn label(&self, cx: &App) -> SharedString;
     fn icon(&self, cx: &App) -> Icon;
+    fn detail(&self, cx: &App) -> Option<SharedString>;
     fn permanent(&self, cx: &App) -> bool;
     fn presence(&self, cx: &App) -> Option<Tone>;
     fn surface(&self, cx: &App) -> Surface;
@@ -155,6 +163,10 @@ impl<T: TabItem> TabHandle for Entity<T> {
 
     fn icon(&self, cx: &App) -> Icon {
         self.read(cx).icon(cx)
+    }
+
+    fn detail(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).detail(cx)
     }
 
     fn permanent(&self, cx: &App) -> bool {

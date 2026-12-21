@@ -784,6 +784,10 @@ impl TabItem for RemoteTab {
         self.device.name.clone()
     }
 
+    fn detail(&self, cx: &App) -> Option<SharedString> {
+        Some(crate::language::messages(cx).tabs_desktop().into())
+    }
+
     fn icon(&self, _: &App) -> Icon {
         Icon::RemoteDesktop
     }
