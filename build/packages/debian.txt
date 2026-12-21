@@ -25,6 +25,7 @@ libx11-xcb-dev
 libxcb1-dev
 libxkbcommon-dev
 libxkbcommon-x11-dev
+nasm
 openbox
 perl
 pkg-config

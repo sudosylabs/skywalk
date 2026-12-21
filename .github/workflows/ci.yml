@@ -33,9 +33,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: cargo fmt --all --check
 
+  # Xcode 26 or later: screencapturekit's Metal bridge and the layered app icon need
+  # its SDK, which macos-15 does not select.
   macos:
     name: macOS
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -50,7 +52,7 @@ jobs:
   # and put in a disk image, which the run keeps for a week.
   macos-bundle:
     name: macOS bundle (${{ matrix.channel }})
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 180
     strategy:
       fail-fast: false

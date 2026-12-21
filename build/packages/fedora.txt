@@ -16,6 +16,7 @@ libva-devel
 libxkbcommon-devel
 libxkbcommon-x11-devel
 make
+nasm
 mesa-libgbm-devel
 openbox
 perl
