@@ -555,7 +555,7 @@ impl SettingsPage {
             .or_else(|| {
                 engine_unread(section, cx)
                     .or_else(|| relays_wait(section, cx))
-                    .or_else(|| self.sign_in_note(section, cx))
+                    .or_else(|| hosting_note(section, cx))
                     .map(|status| (status.into(), colors.text_faint))
             });
         // Each row, and whether a hairline sets it apart from the one before: the relay list
@@ -666,7 +666,23 @@ impl SettingsPage {
                     .text_size(text::SMALL)
                     .text_color(colors.text_muted)
                     .child(line(messages(cx)))
-            }));
+            }))
+            // Why the sign-in switch can't do what it shows, beside the switch it is about.
+            .when_some(
+                matches!(definition.kind, RowKind::SignIn)
+                    .then(|| self.sign_in_note(cx))
+                    .flatten(),
+                |label, note| {
+                    label.child(
+                        div()
+                            .id("sign-in-note")
+                            .role(gpui_kit::Role::Status)
+                            .text_size(text::SMALL)
+                            .text_color(colors.text_muted)
+                            .child(note),
+                    )
+                },
+            );
         let id = format!("row-{section}-{row}");
         let control: Option<AnyElement> = match (&definition.kind, &self.controls[section][row]) {
             (RowKind::Switch { get, .. }, _) => {
@@ -926,29 +942,28 @@ fn engine_unread(section: &Section, cx: &App) -> Option<String> {
 }
 
 impl SettingsPage {
-    /// What keeps the sign-in switch from doing what it shows, under its section.
-    fn sign_in_note(&self, section: &Section, cx: &App) -> Option<String> {
-        if section
-            .rows
-            .iter()
-            .any(|row| matches!(row.kind, RowKind::Hosting))
-            && let Some(error) = Settings::global(cx).read(cx).hosting_error()
-        {
-            return Some(error.message(messages(cx)));
-        }
-        if !section
-            .rows
-            .iter()
-            .any(|row| matches!(row.kind, RowKind::SignIn))
-        {
-            return None;
-        }
+    /// What keeps the sign-in switch from doing what it shows, written under it.
+    fn sign_in_note(&self, cx: &App) -> Option<String> {
         match self.sign_in? {
             SignIn::AwaitingApproval => Some(messages(cx).settings_control_allow_login_item()),
             SignIn::Unsupported => Some(messages(cx).settings_control_install_to_start()),
             SignIn::On | SignIn::Off => None,
         }
     }
+}
+
+/// Why this computer could not start accepting connections, under the section that turns
+/// them on.
+fn hosting_note(section: &Section, cx: &App) -> Option<String> {
+    let hosts = section
+        .rows
+        .iter()
+        .any(|row| matches!(row.kind, RowKind::Hosting));
+    if !hosts {
+        return None;
+    }
+    let error = Settings::global(cx).read(cx).hosting_error()?;
+    Some(error.message(messages(cx)))
 }
 
 /// That changed relays are used once Skywalk restarts, under the section that lists them.
