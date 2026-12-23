@@ -44,6 +44,13 @@ impl Scheme {
         Self::resolve(theme, appearance, system_contrast)
     }
 
+    /// Whether the window's own parts must be held to this scheme. Under System they follow
+    /// the system by themselves, and holding them would stop the system's later changes from
+    /// reaching the window. High contrast is always held: it is dark whatever the system is.
+    pub fn pins_window(self, theme: settings::model::Theme) -> bool {
+        theme != settings::model::Theme::System || self == Self::HighContrast
+    }
+
     fn resolve(
         theme: settings::model::Theme,
         appearance: WindowAppearance,
@@ -517,6 +524,18 @@ fn transparent() -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_is_left_to_the_system_only_under_the_system_theme() {
+        use settings::model::Theme as Setting;
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            assert!(!scheme.pins_window(Setting::System));
+        }
+        assert!(Scheme::HighContrast.pins_window(Setting::System));
+        assert!(Scheme::Light.pins_window(Setting::Light));
+        assert!(Scheme::Dark.pins_window(Setting::Dark));
+        assert!(Scheme::HighContrast.pins_window(Setting::HighContrast));
+    }
 
     #[test]
     fn high_contrast_is_selectable_and_system_follows_the_desktop() -> Result<(), serde_json::Error>

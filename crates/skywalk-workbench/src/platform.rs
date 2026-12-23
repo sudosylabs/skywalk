@@ -252,9 +252,9 @@ pub fn show_material(window: &gpui_kit::Window) {
 
 /// Draws the window's own parts (the material, the traffic lights on macOS, Mica and the
 /// window's border on Windows) light or dark as `scheme` is, which the Theme setting may
-/// choose against the system's appearance.
+/// choose against the system's appearance. Unless `pinned`, macOS's parts follow the system.
 #[cfg(target_os = "macos")]
-pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme) {
+pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme, pinned: bool) {
     use objc2_app_kit::NSView;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -267,28 +267,29 @@ pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme) {
     // SAFETY: as in `show_material`.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     if let Some(ns_window) = view.window() {
-        set_appearance(&ns_window, scheme);
+        set_appearance(&ns_window, pinned.then_some(scheme));
     }
 }
 
 #[cfg(target_os = "macos")]
-fn set_appearance(ns_window: &objc2_app_kit::NSWindow, scheme: Scheme) {
+fn set_appearance(ns_window: &objc2_app_kit::NSWindow, scheme: Option<Scheme>) {
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     };
 
     // SAFETY: the appearance names are AppKit's constants.
-    let name = unsafe {
+    let name = scheme.map(|scheme| unsafe {
         match scheme {
             Scheme::Light => NSAppearanceNameAqua,
             Scheme::Dark | Scheme::HighContrast => NSAppearanceNameDarkAqua,
         }
-    };
-    ns_window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    });
+    // With no appearance of its own, the window takes the application's.
+    ns_window.setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
 }
 
 #[cfg(windows)]
-pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme) {
+pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme, _pinned: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[link(name = "dwmapi")]
@@ -326,7 +327,7 @@ pub fn follow_scheme(window: &gpui_kit::Window, scheme: Scheme) {
 pub fn show_material(_: &gpui_kit::Window) {}
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn follow_scheme(_: &gpui_kit::Window, _: Scheme) {}
+pub fn follow_scheme(_: &gpui_kit::Window, _: Scheme, _: bool) {}
 
 #[cfg(test)]
 mod tests {

@@ -246,7 +246,10 @@ pub fn open_window(
             if theme.available() == Material::Vibrancy {
                 crate::platform::show_material(window);
             }
-            crate::platform::follow_scheme(window, theme.scheme);
+            let scheme = theme.scheme;
+            let chosen = Settings::global(cx).read(cx).get().appearance.theme;
+            let pinned = !follows_theme || scheme.pins_window(chosen);
+            crate::platform::follow_scheme(window, scheme, pinned);
             if follows_theme {
                 window
                     .observe_window_appearance(follow_theme_setting)
@@ -361,15 +364,18 @@ fn percent_decoded(text: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-/// Draws with the scheme the Theme setting chooses for the window's appearance.
+/// Draws with the scheme the Theme setting chooses for the system's appearance.
 fn follow_theme_setting(window: &mut Window, cx: &mut App) {
     let theme = Settings::global(cx).read(cx).get().appearance.theme;
-    let scheme = Scheme::for_setting(theme, window.appearance());
+    // The app's appearance is the system's. The window's own may still be the scheme an
+    // earlier choice held it to.
+    let scheme = Scheme::for_setting(theme, cx.window_appearance());
+    // Also when the scheme stays: choosing System has to release the window.
+    crate::platform::follow_scheme(window, scheme, scheme.pins_window(theme));
     let current = Theme::get(cx);
     if current.scheme != scheme {
         let theme = Theme::new(scheme, Platform::CURRENT).with_material(current.available());
         window.set_background_appearance(theme.material().background());
-        crate::platform::follow_scheme(window, scheme);
         cx.set_global(theme);
         window.refresh();
     }
