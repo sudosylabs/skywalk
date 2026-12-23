@@ -75,7 +75,7 @@ pub const PAGES: &[Page] = &[
         id: PageId::Devices,
         group: Group::Main,
         title: Messages::settings_page_devices,
-        icon: Icon::Computers,
+        icon: Icon::Devices,
     },
     Page {
         id: PageId::General,
