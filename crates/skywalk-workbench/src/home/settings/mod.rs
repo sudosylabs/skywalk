@@ -506,17 +506,21 @@ pub fn page(id: PageId) -> Option<Page> {
 }
 
 fn general() -> Page {
-    let keep_running = match Platform::CURRENT {
-        Platform::MacOs => Row::switch(
+    let keep_running = if crate::tray::reachable() {
+        Row::switch(
             Messages::settings_keep_running_when_the_window_is_closed,
-            Some(Messages::settings_background_macos_help),
+            Some(match Platform::CURRENT {
+                Platform::MacOs => Messages::settings_background_macos_help,
+                Platform::Windows | Platform::Linux => Messages::settings_background_tray_help,
+            }),
             |settings| settings.general.run_in_background,
             |settings, on| settings.general.run_in_background = on,
-        ),
-        Platform::Windows | Platform::Linux => Row::unavailable(
+        )
+    } else {
+        Row::unavailable(
             Messages::settings_keep_running_when_the_window_is_closed,
             Some(Messages::settings_background_unavailable_help),
-        ),
+        )
     };
     Page {
         description: None,

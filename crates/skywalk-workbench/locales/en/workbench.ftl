@@ -84,3 +84,14 @@ host-microphone = Microphone
 host-system-audio = System audio
 host-system-actions = System actions
 host-screen-preview = Screen preview
+
+## The tray (menu bar) icon's menu
+
+tray-ready = Ready for paired computers
+tray-connected = { $count ->
+    [one] 1 computer connected
+   *[other] { $count } computers connected
+}
+tray-accept = Accept Connections
+tray-stop-accepting = Stop Accepting Connections
+tray-open = Open { $name }

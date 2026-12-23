@@ -166,6 +166,8 @@ impl Options {
                         other => return Err(words.startup_unknown_scheme(other)),
                     });
                 }
+                // Added to the sign-in entry on Windows and Linux; macOS marks the launch itself.
+                skywalk_workbench::sign_in::SIGNED_IN => {}
                 "--user-data" => options.user_data = Some(PathBuf::from(value()?)),
                 "--quit-after" => {
                     let seconds = value()?;
@@ -285,6 +287,17 @@ fn main() {
     // once the application is.
     let (send_invitations, opened_invitations) = mpsc::unbounded::<Vec<String>>();
     let mut opened_invitations = Some(opened_invitations);
+    // A sample or a redirected profile runs beside the person's own Skywalk.
+    #[cfg(not(target_os = "macos"))]
+    if options.sample.is_none()
+        && options.user_data.is_none()
+        && skywalk_workbench::instance::hand_over(
+            options.invitation.as_deref(),
+            send_invitations.clone(),
+        )
+    {
+        return;
+    }
     let application = gpui_kit::application().with_assets(Assets);
     application
         .on_open_urls(move |urls| {
@@ -319,6 +332,7 @@ fn main() {
             pairing.update(cx, |pairing, cx| pairing.show_sample(sample, cx));
         }
         Pairing::set_global(pairing, cx);
+        skywalk_workbench::tray::Tray::start(cx);
         let scheme = options.scheme.unwrap_or_else(|| {
             let theme = settings.read(cx).get().appearance.theme;
             Scheme::for_setting(theme, cx.window_appearance())
@@ -331,28 +345,34 @@ fn main() {
             options.terminal,
             options.camera,
         );
-        app::open_window(
-            options.page,
-            move |workbench, window, cx| {
-                if let Some((phase, part)) = remote {
-                    open_remote_sample(workbench, phase, part, window, cx);
-                }
-                if let Some(sample) = files_sample {
-                    open_files_sample(workbench, sample, window, cx);
-                }
-                if let Some(sample) = terminal_sample {
-                    open_tab_sample(workbench, window, cx, move |device, window, cx| {
-                        terminal::TerminalTab::sample(device, sample, window, cx)
-                    });
-                }
-                if let Some(sample) = camera_sample {
-                    open_tab_sample(workbench, window, cx, move |device, window, cx| {
-                        camera::CameraTab::sample(device, sample, window, cx)
-                    });
-                }
-            },
-            cx,
-        );
+        // A launch made by signing in stays quiet, without a window or the keyboard, until
+        // the person asks for Skywalk.
+        let quiet = skywalk_workbench::tray::reachable()
+            && skywalk_workbench::sign_in::launched_at_sign_in();
+        if !quiet {
+            app::open_window(
+                options.page,
+                move |workbench, window, cx| {
+                    if let Some((phase, part)) = remote {
+                        open_remote_sample(workbench, phase, part, window, cx);
+                    }
+                    if let Some(sample) = files_sample {
+                        open_files_sample(workbench, sample, window, cx);
+                    }
+                    if let Some(sample) = terminal_sample {
+                        open_tab_sample(workbench, window, cx, move |device, window, cx| {
+                            terminal::TerminalTab::sample(device, sample, window, cx)
+                        });
+                    }
+                    if let Some(sample) = camera_sample {
+                        open_tab_sample(workbench, window, cx, move |device, window, cx| {
+                            camera::CameraTab::sample(device, sample, window, cx)
+                        });
+                    }
+                },
+                cx,
+            );
+        }
         if let Some(invitation) = options.invitation.clone() {
             app::open_invitations(vec![invitation], cx);
         }
@@ -362,7 +382,14 @@ fn main() {
                 return;
             };
             while let Some(urls) = opened.next().await {
-                cx.update(|cx| app::open_invitations(urls, cx));
+                cx.update(|cx| {
+                    // A launch that names nothing only asks to see Skywalk.
+                    if urls.is_empty() {
+                        skywalk_workbench::tray::open(cx);
+                    } else {
+                        app::open_invitations(urls, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -375,6 +402,8 @@ fn main() {
             })
             .detach();
         }
-        cx.activate(true);
+        if !quiet {
+            cx.activate(true);
+        }
     });
 }

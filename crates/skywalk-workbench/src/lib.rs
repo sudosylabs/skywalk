@@ -26,6 +26,8 @@
 //!   keys into what the shell reads; [`camera`] opens a computer's camera, and saves its
 //!   pictures and recordings.
 //! - [`diagnostics`] exports what explains a session, and shows where the logs are.
+//! - [`tray`] keeps the tray (menu bar) icon: its state, its menu and the way back to a
+//!   closed window. On Windows and Linux, `instance` hands a second launch to the first.
 //! - [`workbench`] owns the window: its titlebar, the tab service and the open tabs; a
 //!   computer's tab ([`workbench::remote`]) draws its desktop, and its Files tab
 //!   ([`workbench::files`]) both computers' folders and the transfers between them; its
@@ -48,6 +50,8 @@ pub mod files;
 pub mod home;
 pub mod hosting;
 pub mod icons;
+#[cfg(not(target_os = "macos"))]
+pub mod instance;
 pub mod language;
 pub mod pairing;
 pub mod permissions;
@@ -58,5 +62,6 @@ pub mod sign_in;
 pub mod telemetry;
 pub mod terminal;
 pub mod theme;
+pub mod tray;
 pub mod ui;
 pub mod workbench;

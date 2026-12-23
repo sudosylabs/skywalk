@@ -12,6 +12,13 @@
 //! the current user's `Run` key, and Linux as an XDG autostart entry. Windows and Linux start
 //! this program where it is now; macOS starts the application bundle, so a program run from
 //! outside one cannot be started at sign-in there.
+//!
+//! A launch made by signing in opens no window where a tray icon can bring it back
+//! ([`launched_at_sign_in`]). macOS marks that launch itself; Windows and Linux know it by the
+//! [`SIGNED_IN`] option their entry passes.
+
+/// The option the Windows and Linux sign-in entries start Skywalk with.
+pub const SIGNED_IN: &str = "--signed-in";
 
 /// Whether Skywalk starts when the person signs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +53,15 @@ pub fn set(on: bool) -> Result<SignIn, Refused> {
     Ok(read())
 }
 
+/// Whether this program was launched because the person signed in. On macOS it is known only
+/// while the application is finishing launching; asked later it is false.
+pub fn launched_at_sign_in() -> bool {
+    system::launched_at_sign_in()
+}
+
 #[cfg(target_os = "macos")]
 mod system {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
     use super::{Refused, SignIn};
@@ -69,6 +83,31 @@ mod system {
             SMAppServiceStatus::Enabled => SignIn::On,
             SMAppServiceStatus::RequiresApproval => SignIn::AwaitingApproval,
             _ => SignIn::Off,
+        }
+    }
+
+    pub fn launched_at_sign_in() -> bool {
+        // The launch arrives as an "open application" Apple event, which carries this mark
+        // when the system opened the application as a login item.
+        const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp");
+        const PROPERTIES: u32 = u32::from_be_bytes(*b"prdt");
+        const AS_LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit");
+        // SAFETY: each message matches the signature Foundation declares for it, every object
+        // returned is retained while it is read, and a missing one is `None`.
+        unsafe {
+            let manager: Retained<AnyObject> =
+                msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+            let event: Option<Retained<AnyObject>> = msg_send![&*manager, currentAppleEvent];
+            event.is_some_and(|event| {
+                let id: u32 = msg_send![&*event, eventID];
+                let properties: Option<Retained<AnyObject>> =
+                    msg_send![&*event, paramDescriptorForKeyword: PROPERTIES];
+                id == OPEN_APPLICATION
+                    && properties.is_some_and(|properties| {
+                        let code: u32 = msg_send![&*properties, enumCodeValue];
+                        code == AS_LOGIN_ITEM
+                    })
+            })
         }
     }
 
@@ -103,7 +142,11 @@ mod system {
     /// The command Windows runs: this program, where it is now.
     fn command() -> Option<String> {
         let path = std::env::current_exe().ok()?;
-        Some(format!("\"{}\"", path.display()))
+        Some(format!("\"{}\" {}", path.display(), super::SIGNED_IN))
+    }
+
+    pub fn launched_at_sign_in() -> bool {
+        std::env::args().any(|argument| argument == super::SIGNED_IN)
     }
 
     pub fn read() -> SignIn {
@@ -141,6 +184,10 @@ mod system {
 #[cfg(not(any(target_os = "macos", windows)))]
 mod system {
     use super::{Refused, SignIn, autostart};
+
+    pub fn launched_at_sign_in() -> bool {
+        std::env::args().any(|argument| argument == super::SIGNED_IN)
+    }
 
     pub fn read() -> SignIn {
         match autostart::path() {
@@ -199,9 +246,10 @@ mod autostart {
     /// The entry that starts `program`.
     pub fn entry(program: &Path) -> String {
         format!(
-            "[Desktop Entry]\nType=Application\nName={}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName={}\nExec={} {}\nX-GNOME-Autostart-enabled=true\n",
             env!("SKYWALK_APP_NAME"),
-            exec_argument(&program.to_string_lossy())
+            exec_argument(&program.to_string_lossy()),
+            super::SIGNED_IN
         )
     }
 
@@ -246,7 +294,7 @@ mod autostart {
                     "Name=",
                     env!("SKYWALK_APP_NAME"),
                     "\n",
-                    "Exec=\"/opt/Skywalk Dev/100%% \\\\\"\\\\$HOME\\\\\"/skywalk\"\n",
+                    "Exec=\"/opt/Skywalk Dev/100%% \\\\\"\\\\$HOME\\\\\"/skywalk\" --signed-in\n",
                     "X-GNOME-Autostart-enabled=true\n",
                 )
             );

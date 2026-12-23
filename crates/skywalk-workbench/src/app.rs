@@ -14,10 +14,11 @@
 //! ([`Quit`], [`Hide`]) here. The menu bar names each command once and shows the shortcut
 //! bound to it.
 //!
-//! On macOS, closing the window leaves Skywalk running when the General setting says so, as a
-//! Mac app does: it stays in the Dock, paired computers can still connect, and clicking its
-//! icon opens the window again ([`reopen`]). Windows and Linux have no tray icon to come back
-//! from yet, so closing the window there quits.
+//! Closing the window leaves Skywalk running when the General setting says so and there is a
+//! way back to it: paired computers can still connect, and the tray icon ([`crate::tray`]),
+//! the Dock icon on macOS or opening Skywalk again shows the window ([`reopen`]). A launch made
+//! by signing in starts that way, with no window ([`crate::sign_in::launched_at_sign_in`]).
+//! A Linux desktop without tray icons has no such way, so closing the window there quits.
 //!
 //! An invitation file opened from the system (a `.skywalk` double-clicked in Finder, dropped on
 //! the Dock icon, or named on the command line) opens the window if it is closed and starts
@@ -27,7 +28,7 @@ use std::path::PathBuf;
 
 use gpui_kit::{
     App, AppContext as _, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, NoAction, OsAction,
-    SystemMenuType, Window, WindowBounds, WindowOptions, actions,
+    QuitMode, SystemMenuType, Window, WindowBounds, WindowOptions, actions,
     base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
     px, size,
 };
@@ -90,6 +91,14 @@ impl Global for WindowSetup {}
 /// `follows_theme` is kept for each window opened.
 pub fn init(follows_theme: bool, cx: &mut App) {
     cx.set_global(WindowSetup { follows_theme });
+    // Whether closing the last window quits is the setting's to say, not the platform's.
+    cx.set_quit_mode(QuitMode::Explicit);
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() && !keeps_running(cx) {
+            cx.quit();
+        }
+    })
+    .detach();
     cx.bind_keys(key_bindings(Platform::CURRENT));
     cx.set_menus(menus(crate::language::messages(cx)));
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -260,12 +269,6 @@ pub fn open_window(
                     })
                     .detach();
             }
-            window.on_window_should_close(cx, |_, cx| {
-                if !keeps_running(cx) {
-                    cx.quit();
-                }
-                true
-            });
             let workbench = cx.new(|cx| Workbench::new(page, window, cx));
             if follows_theme {
                 workbench.update(cx, |_, cx| {
@@ -292,7 +295,7 @@ pub fn open_window(
 
 /// Whether Skywalk keeps running once its window is closed.
 fn keeps_running(cx: &App) -> bool {
-    Platform::CURRENT == Platform::MacOs
+    crate::tray::reachable()
         && Settings::global(cx)
             .read(cx)
             .get()
