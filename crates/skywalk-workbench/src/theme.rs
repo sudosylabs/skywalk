@@ -153,7 +153,8 @@ impl Colors {
             stage: rgb(0x1c1c1e).into(),
             text: rgb(0xe6e6e9).into(),
             text_secondary: rgb(0xb4b4bb).into(),
-            text_muted: rgb(0x8a8a93).into(),
+            // Readable at 4.5:1 on the tinted material over bright wallpaper.
+            text_muted: rgb(0xa4a4ad).into(),
             text_faint: rgb(0x5b5b64).into(),
             disabled: white(0.4),
             line: white(0.07),
@@ -411,17 +412,17 @@ impl Theme {
     }
 
     /// The chrome's fill: the titlebar and Home's sidebar, painted once under the whole
-    /// window. Over macOS's material it is the window colour, mostly opaque: the material
-    /// alone is a mid grey in the dark scheme, lighter than the panel it should sit behind,
-    /// and too light for faint text. The tint keeps the chrome darker than the panel (lighter
-    /// in light) while the wallpaper's hue still shows. Mica is dark and quiet enough on its
-    /// own, so over it the chrome is clear and Windows tints it.
+    /// window. Over macOS's material it is a partial tint of the window colour, light enough
+    /// for the wallpaper to show: the material alone is too bright in the dark scheme for
+    /// muted text. Over a bright wallpaper the dark chrome can read lighter than the panel.
+    /// Mica is dark and quiet enough on its own, so over it the chrome is clear and Windows
+    /// tints it.
     pub fn chrome(&self) -> Hsla {
         match (self.material(), self.scheme) {
             (Material::None, _) => self.colors.window,
-            (Material::Vibrancy, Scheme::Dark) => self.colors.window.opacity(0.82),
+            (Material::Vibrancy, Scheme::Dark) => self.colors.window.opacity(0.55),
             (Material::Vibrancy, Scheme::Light | Scheme::HighContrast) => {
-                self.colors.window.opacity(0.55)
+                self.colors.window.opacity(0.3)
             }
             (Material::Mica, _) => transparent(),
         }
