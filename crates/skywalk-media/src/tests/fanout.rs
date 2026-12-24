@@ -1417,6 +1417,18 @@ fn a_changed_picture_says_where_the_screen_changed() {
 /// [`POINTER_STOPS`].
 struct MovingPointer {
     at: Instant,
+    /// When the host first asked for the pointer. It moves from then, so
+    /// that a slow start of the two computers cannot use up the movement.
+    moving_since: std::sync::OnceLock<Instant>,
+}
+
+impl MovingPointer {
+    fn new() -> Self {
+        Self {
+            at: Instant::now(),
+            moving_since: std::sync::OnceLock::new(),
+        }
+    }
 }
 
 const POINTER_STOPS: (i32, i32) = (60, 8);
@@ -1450,7 +1462,8 @@ impl FrameSource for MovingPointer {
     }
 
     fn cursor(&self) -> Option<skywalk::CursorState> {
-        let moved = (self.at.elapsed().as_millis() / 20) as i32;
+        let since = self.moving_since.get_or_init(Instant::now);
+        let moved = (since.elapsed().as_millis() / 20) as i32;
         Some(skywalk::CursorState {
             position: (moved.min(POINTER_STOPS.0), POINTER_STOPS.1),
             visible: true,
@@ -1469,7 +1482,7 @@ fn a_pointer_the_viewer_draws_moving_alone_sends_no_picture() {
     use skywalk::FrameRole::Changed;
     let watch = Duration::from_millis(1_800);
     let (frames, pointer) = watch_viewer(
-        MovingPointer { at: Instant::now() },
+        MovingPointer::new(),
         Box::new(PointerCapture { separate: true }),
         true,
         false,
@@ -1501,7 +1514,7 @@ fn a_pointer_the_viewer_draws_moving_alone_sends_no_picture() {
 fn a_pointer_drawn_into_the_picture_moving_alone_changes_it_where_it_moved() {
     use skywalk::FrameRole::Changed;
     let (frames, _) = watch_viewer(
-        MovingPointer { at: Instant::now() },
+        MovingPointer::new(),
         Box::new(PointerCapture { separate: false }),
         false,
         false,
