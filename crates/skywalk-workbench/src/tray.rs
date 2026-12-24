@@ -94,10 +94,16 @@ impl Status {
     }
 }
 
+/// `text` without the direction marks Fluent puts around each value it fills in. The text
+/// drawn in the window hides them, but a Windows menu shows each one as a box.
+fn plain(text: &str) -> String {
+    text.replace(['\u{2068}', '\u{2069}'], "")
+}
+
 /// The menu for `status`.
 fn menu(status: &Status, words: &Messages) -> Vec<Entry> {
     let row = |label: String, command| Entry::Row {
-        label: label.into(),
+        label: plain(&label).into(),
         command,
     };
     let mut entries = vec![row(status.line(words), None)];
@@ -240,7 +246,11 @@ impl Tray {
         let words = crate::language::messages(cx);
         let shown = (status.state(), menu(&status, words));
         if shown != self.shown {
-            let tip = format!("{} – {}", env!("SKYWALK_APP_NAME"), status.line(words));
+            let tip = plain(&format!(
+                "{} – {}",
+                env!("SKYWALK_APP_NAME"),
+                status.line(words)
+            ));
             self.icon.show(shown.0, &tip, &shown.1);
             self.shown = shown;
         }
@@ -295,6 +305,23 @@ mod tests {
             entry,
             Entry::Row { command: Some(Command::Disconnect(7)), label } if label.contains("Studio")
         )));
+    }
+
+    #[test]
+    fn no_label_carries_the_marks_a_native_menu_draws_as_boxes() {
+        let words = crate::language::system_language();
+        let status = Status {
+            users: vec![(7, "Studio".into())],
+            ..ready()
+        };
+        let entries = menu(&status, &words);
+        assert!(
+            labels(&entries)
+                .iter()
+                .all(|label| !label.contains(['\u{2068}', '\u{2069}'])),
+            "{:?}",
+            labels(&entries)
+        );
     }
 
     #[test]
