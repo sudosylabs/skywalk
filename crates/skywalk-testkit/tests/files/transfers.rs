@@ -1252,8 +1252,10 @@ fn a_restarted_sender_resumes_a_nested_source() -> TestResult {
     let job = Job::submit(&pair, &files, Way::Upload, "docs/pack", "got")?;
     // One file lands; then the sender quits, and the receiver keeps its job.
     pair.host.core.job_poll(job.host)?;
-    // The sender records each serve as it ends, after the receiver has it.
+    // A sender records a serve once it has handed over the last byte, which
+    // can be before the receiver has finished the file, so both are awaited.
     trace.wait_for_records("file served", 2);
+    trace.wait_for_records("file received", 2);
     pair.controller.restart();
     drop(files);
     // The new Files adopts the job before it resumes.
