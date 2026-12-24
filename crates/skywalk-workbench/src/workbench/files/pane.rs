@@ -616,7 +616,12 @@ impl FilesTab {
                             cx.listener(move |this, _, _, cx| this.go(side, at.clone(), true, cx)),
                         )
                     })
-                    .child(div().truncate().child(name))
+                    .child(
+                        div()
+                            .truncate()
+                            .line_height(gpui_kit::relative(text::TRUNCATED_LINE))
+                            .child(name),
+                    )
                     .into_any_element();
                 let separator = (index > 0).then(|| {
                     div()

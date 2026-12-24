@@ -340,6 +340,7 @@ impl DevicesPage {
                                     .text_size(text::BODY)
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
+                                    .line_height(gpui_kit::relative(text::TRUNCATED_LINE))
                                     .child(device.name.clone()),
                             )
                             .child(

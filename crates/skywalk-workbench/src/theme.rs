@@ -311,6 +311,9 @@ pub mod text {
     pub const CONTROL: Pixels = px(12.);
     pub const SMALL: Pixels = px(12.);
     pub const LABEL: Pixels = px(11.);
+    /// The line height, as a multiple of the type size, of truncated text inside a button. A
+    /// button's line is only as tall as its type, so truncating there cuts letters' tails.
+    pub const TRUNCATED_LINE: f32 = 1.3;
 }
 
 /// Motion, in milliseconds. Transitions ease out; every duration is zero, and every loop

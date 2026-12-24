@@ -267,6 +267,7 @@ pub(super) fn list(
                         .min_w_0()
                         .truncate()
                         .text_size(text::SMALL)
+                        .line_height(gpui_kit::relative(text::TRUNCATED_LINE))
                         .child(relay.url),
                 )
                 .when(relay.token != RelayToken::None, |row| {
