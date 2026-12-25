@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="website/images/screen.webp" alt="A Windows computer called Home PC, open in Skywalk on a Mac, with a small website being edited in a code editor" width="800">
+  <img src=".github/readme/home.webp" alt="Skywalk's Home tab on a Mac, showing a connected Windows laptop with a picture of its screen" width="800">
 </p>
 
 ## What it does
