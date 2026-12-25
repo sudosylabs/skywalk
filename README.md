@@ -16,10 +16,7 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/devices-dark.png">
-    <img src=".github/readme/devices-light.png" alt="Skywalk's Devices page on macOS, inviting another computer" width="800">
-  </picture>
+  <img src="website/images/screen.webp" alt="A Windows computer called Home PC, open in Skywalk on a Mac, with a small website being edited in a code editor" width="800">
 </p>
 
 ## What it does
