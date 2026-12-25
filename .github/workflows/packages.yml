@@ -1,0 +1,190 @@
+name: packages
+
+# What people download, for one channel: built, installed and removed again on each system.
+# ci.yml runs it unsigned for every channel and distribute.yml runs it for a release, so a
+# release is made the way each pull request already was.
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: stable, pre or dev
+        type: string
+        required: true
+      signed:
+        description: Sign and notarize the Mac application. Needs the caller's secrets.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CHANNEL: ${{ inputs.channel }}
+
+jobs:
+  # The application as a Mac installs it, in a disk image: signed for a release, ad hoc otherwise.
+  macos:
+    name: macOS package
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: brew install cmake nasm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos-bundle-${{ inputs.channel }}
+      - name: Prepare signing
+        if: inputs.signed
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_ASC_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          for name in CERTIFICATE CERTIFICATE_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::A signed build needs the secret behind $name."
+              exit 1
+            fi
+          done
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -s "$keychain"
+          # The certificate names its own identity: the one Developer ID Application in the keychain.
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          if [[ -z "$identity" ]]; then
+            echo "::error::The certificate holds no Developer ID Application identity."
+            exit 1
+          fi
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool store-credentials skywalk-release --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+          rm "$RUNNER_TEMP/notary.p8"
+          echo "SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "NOTARY_PROFILE=skywalk-release" >> "$GITHUB_ENV"
+      - name: Build, verify and relink from the bundled source
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/package-target
+        run: bash build/check-macos-bundle.sh "$CHANNEL"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: skywalk-${{ inputs.channel }}-macos
+          path: target/bundle/macos/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows package
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: gcc
+      CMAKE_GENERATOR: MinGW Makefiles
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup-msys2
+      - run: rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: desktop-windows-2025-${{ inputs.channel }}
+      - name: Build and verify the native application and its resources
+        shell: pwsh
+        run: |
+          $options = @("--installer")
+          $stem = "skywalk"
+          if ($env:CHANNEL -ne "stable") {
+              $options += "--$env:CHANNEL"
+              $stem += "-$env:CHANNEL"
+          }
+          cargo xtask bundle @options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = "target/bundle/windows/$stem"
+          $program = Get-Item "$dir/$stem.exe"
+          $name = @{stable="Skywalk"; pre="Skywalk Pre-release"; dev="Skywalk Dev"}[$env:CHANNEL]
+          if ($program.VersionInfo.ProductName -ne $name) { throw "Incorrect product name" }
+          if ($program.VersionInfo.OriginalFilename -ne "$stem.exe") { throw "Incorrect channel executable" }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($program.FullName)
+          if (!$icon) { throw "Missing application icon" }
+          $icon.Dispose()
+          Get-Item "$dir/Register-Invitation.ps1", "$dir/relink/source/assets/windows/$stem.ico"
+      - name: Install, upgrade and remove it
+        shell: pwsh
+        run: |
+          $setup = @(Get-Item target/bundle/windows/*-win-x64.exe)
+          if ($setup.Count -ne 1) { throw "Expected one setup program and found $($setup.Count)" }
+          ./build/check-windows-installer.ps1 $setup[0].FullName $env:CHANNEL
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: skywalk-${{ inputs.channel }}-windows
+          path: target/bundle/windows/*-win-x64.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # Ubuntu 24.04 has the oldest C library of the systems the packages are for. A program linked
+  # against a newer one does not start on it.
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install build and launcher tools
+        run: |
+          sudo apt-get update
+          grep -v '^#' build/packages/debian.txt | xargs sudo apt-get install -y --no-install-recommends desktop-file-utils dpkg-dev rpm shared-mime-info
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: desktop-ubuntu-24.04-${{ inputs.channel }}
+      - name: Build and verify the launcher and icon theme
+        run: |
+          stem=skywalk
+          id=fr.sudosy.skywalk
+          flags=()
+          if [[ "$CHANNEL" != stable ]]; then
+            stem="skywalk-$CHANNEL"
+            id="$id.$CHANNEL"
+            flags=("--$CHANNEL")
+          fi
+          cargo xtask bundle --installer "${flags[@]}"
+          cd "target/bundle/linux/$stem"
+          test -x "bin/$stem"
+          entry="share/applications/$id.desktop"
+          desktop-file-validate "$entry"
+          grep -Fx "Exec=$stem %f" "$entry"
+          grep -Fx "Icon=$stem" "$entry"
+          grep -Fx "StartupWMClass=$id" "$entry"
+          update-mime-database "$PWD/share/mime"
+          grep -F 'application/x-skywalk-invitation:*.skywalk' share/mime/globs
+          test -s "share/icons/hicolor/scalable/apps/$stem.svg"
+          for size in 16 24 32 48 64 96 128 256 512; do
+            test -s "share/icons/hicolor/${size}x$size/apps/$stem.png"
+          done
+      - name: Install, start and remove them on each system's oldest version
+        run: |
+          check() {
+            docker run --rm -v "$PWD/build:/build:ro" -v "$PWD/target/bundle/linux:/packages:ro" "$1" \
+              bash -c "$2 bash /build/check-linux-package.sh /packages/*-$3 $CHANNEL"
+          }
+          check ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 'apt-get update &&' linux-amd64.deb
+          check debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c 'apt-get update &&' linux-amd64.deb
+          check fedora:43@sha256:a651ddf48ea28a06ed4e1e6519f51c9f47e7a5a138722ade87369b8fbb7e5b42 '' linux-x86_64.rpm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: skywalk-${{ inputs.channel }}-linux
+          path: |
+            target/bundle/linux/*.deb
+            target/bundle/linux/*.rpm
+          if-no-files-found: error
+          retention-days: 7

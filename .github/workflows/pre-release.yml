@@ -1,0 +1,28 @@
+name: pre-release
+
+# Publishes Skywalk Pre-release, the application of its own for trying what comes next, at the
+# version in Cargo.toml. Started by hand on main. The steps are distribute.yml's.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time, of either channel.
+concurrency:
+  group: distribute
+  cancel-in-progress: false
+
+jobs:
+  pre:
+    name: Skywalk Pre-release
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      id-token: write
+      pages: write
+    uses: ./.github/workflows/distribute.yml
+    with:
+      channel: pre
+    secrets: inherit

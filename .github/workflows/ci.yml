@@ -48,32 +48,6 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude skywalk-linux --exclude skywalk-windows --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-linux --exclude skywalk-windows
 
-  # The application as a Mac installs it: built in release, bundled with an ad-hoc signature
-  # and put in a disk image, which the run keeps for a week.
-  macos-bundle:
-    name: macOS bundle (${{ matrix.channel }})
-    runs-on: macos-26
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        channel: [stable, pre, dev]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: brew install cmake nasm
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: macos-bundle-${{ matrix.channel }}
-      - name: Build, verify and relink from the bundled source
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/package-target
-        run: bash build/check-macos-bundle.sh "${{ matrix.channel }}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: skywalk-macos-${{ matrix.channel }}
-          path: target/bundle/macos/*.dmg
-          retention-days: 7
-
   ubuntu:
     name: Ubuntu
     runs-on: ubuntu-24.04
@@ -150,84 +124,26 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude skywalk-macos --exclude skywalk-linux --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-linux
 
-  desktop-bundle:
-    name: ${{ matrix.os }} bundle (${{ matrix.channel }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+  # What people download, as a release makes it but unsigned.
+  packages:
+    name: Packages (${{ matrix.channel }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
         channel: [stable, pre, dev]
-    env:
-      CHANNEL: ${{ matrix.channel }}
+    uses: ./.github/workflows/packages.yml
+    with:
+      channel: ${{ matrix.channel }}
+
+  website:
+    name: Release rules and website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - if: runner.os == 'Windows'
-        uses: ./.github/actions/setup-msys2
-      - name: Configure MinGW
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          rustup target add x86_64-pc-windows-gnu
-          "CARGO_BUILD_TARGET=x86_64-pc-windows-gnu" >> $env:GITHUB_ENV
-          "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc" >> $env:GITHUB_ENV
-          "CMAKE_GENERATOR=MinGW Makefiles" >> $env:GITHUB_ENV
-      - name: Install Linux build and launcher tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          grep -v '^#' build/packages/debian.txt | xargs sudo apt-get install -y --no-install-recommends desktop-file-utils shared-mime-info
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          key: desktop-${{ matrix.os }}-${{ matrix.channel }}
-      - name: Verify the native application and Windows resources
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $options = @()
-          $stem = "skywalk"
-          if ($env:CHANNEL -ne "stable") {
-              $options += "--$env:CHANNEL"
-              $stem += "-$env:CHANNEL"
-          }
-          cargo xtask bundle @options
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dir = "target/bundle/windows/$stem"
-          $program = Get-Item "$dir/$stem.exe"
-          $name = @{stable="Skywalk"; pre="Skywalk Pre-release"; dev="Skywalk Dev"}[$env:CHANNEL]
-          if ($program.VersionInfo.ProductName -ne $name) { throw "Incorrect product name" }
-          if ($program.VersionInfo.OriginalFilename -ne "$stem.exe") { throw "Incorrect channel executable" }
-          Add-Type -AssemblyName System.Drawing
-          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($program.FullName)
-          if (!$icon) { throw "Missing application icon" }
-          $icon.Dispose()
-          Get-Item "$dir/Register-Invitation.ps1", "$dir/relink/source/assets/windows/$stem.ico"
-      - name: Verify the Linux launcher and icon theme
-        if: runner.os == 'Linux'
-        run: |
-          stem=skywalk
-          id=fr.sudosy.skywalk
-          flags=()
-          if [[ "$CHANNEL" != stable ]]; then
-            stem="skywalk-$CHANNEL"
-            id="$id.$CHANNEL"
-            flags=("--$CHANNEL")
-          fi
-          cargo xtask bundle "${flags[@]}"
-          cd "target/bundle/linux/$stem"
-          test -x "bin/$stem"
-          entry="share/applications/$id.desktop"
-          desktop-file-validate "$entry"
-          grep -Fx "Exec=$stem %f" "$entry"
-          grep -Fx "Icon=$stem" "$entry"
-          grep -Fx "StartupWMClass=$id" "$entry"
-          update-mime-database "$PWD/share/mime"
-          grep -F 'application/x-skywalk-invitation:*.skywalk' share/mime/globs
-          test -s "share/icons/hicolor/scalable/apps/$stem.svg"
-          for size in 16 24 32 48 64 96 128 256 512; do
-            test -s "share/icons/hicolor/${size}x$size/apps/$stem.png"
-          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: python3 -m unittest discover -s build
+      - run: python3 -m unittest discover -s website
+      - run: python3 website/build.py --sample
 
   loom:
     name: Loom models

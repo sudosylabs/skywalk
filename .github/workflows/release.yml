@@ -1,0 +1,28 @@
+name: release
+
+# Publishes Skywalk, the stable application, at the version in Cargo.toml. Started by hand
+# on main. The steps are distribute.yml's.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time, of either channel.
+concurrency:
+  group: distribute
+  cancel-in-progress: false
+
+jobs:
+  stable:
+    name: Skywalk
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      id-token: write
+      pages: write
+    uses: ./.github/workflows/distribute.yml
+    with:
+      channel: stable
+    secrets: inherit

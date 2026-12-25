@@ -7,7 +7,8 @@
 # ---------------------------------------------------------------------------------------------
 
 # Build each channel in its own CI job. The relink build gets only the shipped
-# source and a fresh target directory, outside the enclosing checkout.
+# source and a fresh target directory, outside the enclosing checkout. A release sets
+# SIGNING_IDENTITY and NOTARY_PROFILE; without them the signature is ad hoc.
 set -euo pipefail
 : "${CARGO_TARGET_DIR:?Set an absolute build directory}"
 case "$1" in
@@ -20,11 +21,24 @@ case "$1" in
     *) exit 2 ;;
 esac
 target=aarch64-apple-darwin
-cargo xtask bundle --dmg ${flags[@]+"${flags[@]}"}
+signing=()
+if [[ -n "${SIGNING_IDENTITY:-}" ]]; then
+    signing=(--sign "$SIGNING_IDENTITY" --notarize "${NOTARY_PROFILE:?Set the notarytool profile}")
+fi
+cargo xtask bundle --dmg ${signing[@]+"${signing[@]}"} ${flags[@]+"${flags[@]}"}
 app="target/bundle/macos/$name.app"
 resources="$app/Contents/Resources"
 metadata="$resources/relink/build.json"
 codesign --verify --strict "$app"
+version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+image="target/bundle/macos/${name// /-}-$version-mac-arm64.dmg"
+test -s "$image"
+if [[ -n "${SIGNING_IDENTITY:-}" ]]; then
+    # What Gatekeeper asks of a download.
+    xcrun stapler validate "$image"
+    spctl --assess --type open --context context:primary-signature --verbose "$image"
+    spctl --assess --type execute --verbose "$app"
+fi
 test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$id"
 test "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = "$stem"
 test -x "$app/Contents/MacOS/$stem"

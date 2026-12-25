@@ -47,13 +47,13 @@ Skywalk is written in Rust. Pairing, permissions, connections, the desktop strea
 
 ## Status
 
-Skywalk is in development. There is no published release yet. The [product configuration](product.json) defines the targets below. A CI build exercises a particular environment. It cannot certify hardware, permissions or a desktop session.
+Skywalk is in development. What is published is on the [releases page](https://github.com/sudosylabs/skywalk/releases). The [product configuration](product.json) defines the targets below. A CI build exercises a particular environment. It cannot certify hardware, permissions or a desktop session.
 
 | Target | Automated coverage and limitations |
 | --- | --- |
 | macOS 14.0 or newer on Apple silicon | Native Rust and GPUI tests, ad hoc bundles and channel-specific relink jobs on macOS 15. Intel and universal builds are unsupported. |
-| Windows 10.0.19045 or newer on x64 | GNU target with MSYS2. Native tests run in Windows CI. No installer yet. |
-| Ubuntu 24.04 or newer and Debian 13 or newer on x64 | GNOME with an X11 session or a Wayland screen-sharing portal. Linux CI also exercises Fedora 43. No installer yet. |
+| Windows 10.0.19045 or newer on x64 | GNU target with MSYS2. Native tests run in Windows CI, which also installs, upgrades and removes the setup program. It is unsigned. |
+| Ubuntu 24.04 or newer and Debian 13 or newer on x64 | GNOME with an X11 session or a Wayland screen-sharing portal. Linux CI also exercises Fedora 43, and installs, starts and removes the DEB and RPM packages on the oldest version of each. They are unsigned. |
 | Linux arm64 and other desktop environments | Experimental. Test coverage on an individual machine does not establish release support. |
 
 An existing unreadable settings file keeps hosting, cameras and audio off. Home can reveal the file for repair. Correct it and restart the app. A failed save when stopping hosting leaves it off for the current run. Check the saved choice before restarting.
@@ -80,10 +80,10 @@ Run `cargo xtask bundle` on the target system. Each channel has its own identity
 | `cargo xtask bundle --dev` | Skywalk Dev | Blue DEV | `skywalk-dev` |
 
 - macOS builds a signed application in `target/bundle/macos/`. Add `--dmg` for a disk image. Local builds use an ad-hoc signature by default. See `cargo xtask help` for signing and notarization.
-- Windows stages an unpacked build in `target/bundle/windows/<executable>/`. The optional `Register-Invitation.ps1` there adds this copy to Open With for the current user. Run it with `-Unregister` before removing the copy.
-- Linux stages a prefix in `target/bundle/linux/<executable>/`. Install its `bin` and `share` together under a prefix on the desktop session's search paths. Refresh the MIME database and desktop and icon caches after installation.
+- Windows stages an unpacked build in `target/bundle/windows/<executable>/`. Add `--installer` for the setup program. The optional `Register-Invitation.ps1` there adds this copy to Open With for the current user. Run it with `-Unregister` before removing the copy.
+- Linux stages a prefix in `target/bundle/linux/<executable>/`. Add `--installer` for the DEB and RPM packages. A package made on one system needs that system's C library or a newer one. To use the prefix itself, install its `bin` and `share` together under a prefix on the desktop session's search paths. Refresh the MIME database and desktop and icon caches after installation.
 
-The unpacked distributions include notices and relink source. Keep these with the application when redistributing it.
+The unpacked distributions and the installers include notices and relink source. Keep these with the application when redistributing it.
 
 For a sample window without opening a real installation, pass `--devices list` and a temporary `--user-data` folder after Cargo's `--` separator. Using `--user-data` alone redirects only workbench settings. Identity, pairings and transfer storage still belong to the selected installation channel.
 
