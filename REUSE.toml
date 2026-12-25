@@ -20,6 +20,7 @@ path = [
     ".github/**",
     ".vscode/**",
     "build/**",
+    "website/**",
     "crates/**",
     "assets/*.png",
     "assets/*.svg",

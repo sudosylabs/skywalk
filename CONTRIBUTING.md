@@ -120,13 +120,14 @@ of dependencies between them. In short:
 | --- | --- |
 | `crates/skywalk/` | Identity, pairing, grants, networking, sessions, input, clipboard, transfer, and encoded-frame transport |
 | `crates/skywalk-product/` | Build channels and installation identities |
-| `crates/skywalk-xtask/` | Native distribution staging and source for relinking |
+| `crates/skywalk-xtask/` | Native distribution staging, installers and source for relinking |
 | `crates/skywalk-app/` | The facade the application calls, composing the core and the platform backends |
 | `crates/skywalk-workbench/` | The GPUI application: windows, tabs, Home, settings, controls and theme |
 | `crates/skywalk-media/`, `skywalk-audio/`, `skywalk-hevc/` | Frame formats, pacing, codecs and audio |
 | `crates/skywalk-macos/`, `skywalk-windows/`, `skywalk-linux/` | Native capture, input and codec adapters of each OS |
 | `crates/skywalk-testkit/` | Engines on one computer, service suites and benches |
-| `build/` | Package lists, the Linux test container and the Linux session-test script |
+| `build/` | Package lists, the Linux test container, session-test scripts and the release checks |
+| `website/` | The website and the script that builds it |
 | `assets/` | Branding and icons |
 
 Keep platform capture, rendering, and credential-store integration in their

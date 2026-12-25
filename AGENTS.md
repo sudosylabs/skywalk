@@ -17,8 +17,9 @@ Write idiomatic Rust: typed values (structs, enums, newtypes) over strings and m
 | Area | Placement rule |
 |---|---|
 | `crates/` | Every Rust crate; `crates/AGENTS.md` owns the crate map. |
-| `build/` | The Linux test container, package lists CI and the container install, and the Linux session-test script. |
+| `build/` | The Linux test container, package lists CI and the container install, session-test scripts, the checks of what people download, and `release.py`, which owns a release's tag and file names. |
 | `assets/` | Product artwork, icons and shipped notices/resources. |
+| `website/` | The website: its pages, pictures and the script that builds them with the published releases. |
 | `vendor/` | Intentional dependency sources/patches with provenance and license obligations. |
 | `.cargo/`, `rust-toolchain.toml`, `.github/workflows/` | Native toolchain and CI inputs shared with reproducible validation. |
 | `target/`, `.build/` | Generated artifacts; never a substitute for editing the owning source. |
