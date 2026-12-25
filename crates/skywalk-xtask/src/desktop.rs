@@ -5,25 +5,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ---------------------------------------------------------------------------------------------
 
-//! Unpacked desktop builds. Staging never installs or registers a file handler.
+//! Unpacked desktop builds, and the installers made from them on request. Neither installs
+//! anything here or registers a file handler.
 
 use crate::{
     Error,
     distribution::{self, copy, create, remove, write},
+    packages,
     product::Product,
 };
 use skywalk_product::Channel;
 use std::path::{Path, PathBuf};
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Channel, Error> {
-    match (args.next().as_deref(), args.next()) {
-        (None, None) => Ok(Channel::Stable),
-        (Some("--pre"), None) => Ok(Channel::PreRelease),
-        (Some("--dev"), None) => Ok(Channel::Dev),
-        _ => Err(Error::Usage(
-            "choose either --pre or --dev, or omit both for release".into(),
-        )),
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    channel: Channel,
+    installer: bool,
+}
+
+fn parse(args: impl Iterator<Item = String>) -> Result<Options, Error> {
+    let mut options = Options::default();
+    for argument in args {
+        match argument.as_str() {
+            "--installer" => options.installer = true,
+            "--pre" if options.channel == Channel::Stable => options.channel = Channel::PreRelease,
+            "--dev" if options.channel == Channel::Stable => options.channel = Channel::Dev,
+            "--pre" | "--dev" => {
+                return Err(Error::Usage(
+                    "choose either --pre or --dev, or omit both for release".into(),
+                ));
+            }
+            other => return Err(Error::Usage(format!("{other} is not an option here."))),
+        }
     }
+    Ok(options)
 }
 
 pub(super) fn bundle(
@@ -31,7 +46,7 @@ pub(super) fn bundle(
     product: &Product,
     args: impl Iterator<Item = String>,
 ) -> Result<Vec<PathBuf>, Error> {
-    let channel = parse(args)?;
+    let Options { channel, installer } = parse(args)?;
     let (platform, dir) = if cfg!(target_os = "linux") {
         (&product.platforms.linux, "linux")
     } else {
@@ -52,7 +67,13 @@ pub(super) fn bundle(
     }
     distribution::copy_notices(root, &folder.join("licenses"), channel, target)?;
     crate::relink::copy_sources(root, &folder.join("relink/source"))?;
-    Ok(vec![folder])
+    let mut made = vec![folder.clone()];
+    if installer && cfg!(target_os = "linux") {
+        made.extend(packages::linux(&folder, channel, product)?);
+    } else if installer {
+        made.push(packages::windows(root, &folder, channel, product)?);
+    }
+    Ok(made)
 }
 
 fn windows(folder: &Path, program: &Path, channel: Channel) -> Result<(), Error> {
@@ -138,6 +159,23 @@ mod tests {
         for args in [["--dev", "--pre"], ["--pre", "--dev"], ["--dev", "--dev"]] {
             assert!(parse(args.into_iter().map(str::to_owned)).is_err());
         }
+    }
+
+    #[test]
+    fn an_installer_is_made_only_when_asked() -> Result<(), Error> {
+        let options = |args: &[&str]| parse(args.iter().map(|arg| (*arg).to_owned()));
+        assert_eq!(options(&[])?, Options::default());
+        for args in [["--pre", "--installer"], ["--installer", "--pre"]] {
+            assert_eq!(
+                options(&args)?,
+                Options {
+                    channel: Channel::PreRelease,
+                    installer: true
+                }
+            );
+        }
+        assert!(options(&["--dmg"]).is_err());
+        Ok(())
     }
 
     #[test]

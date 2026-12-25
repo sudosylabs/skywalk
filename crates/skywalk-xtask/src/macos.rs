@@ -21,7 +21,7 @@ use std::process::Command;
 use crate::distribution::{self, copy, create, remove, write};
 use crate::plist::{self, Value, dictionary};
 use crate::product::Product;
-use crate::{Error, relink, run};
+use crate::{Error, packages, relink, run};
 use skywalk_product::Channel;
 
 type UsageDescriptions = std::collections::BTreeMap<String, String>;
@@ -426,12 +426,7 @@ fn disk_image(
     run(Command::new("ditto").arg(app).arg(staging.join(name)))?;
     link_applications(&staging)?;
 
-    let architecture = "arm64";
-    let image = output.join(format!(
-        "{}-{}-{architecture}.dmg",
-        identity.name().replace(' ', "-"),
-        env!("CARGO_PKG_VERSION")
-    ));
+    let image = output.join(packages::file_name(identity, "mac-arm64.dmg"));
     run(Command::new("hdiutil")
         .args(["create", "-quiet", "-ov", "-format", "UDZO", "-volname"])
         .arg(identity.name())

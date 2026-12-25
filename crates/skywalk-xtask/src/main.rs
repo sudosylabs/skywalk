@@ -8,13 +8,15 @@
 //! The project's build tasks, run as `cargo xtask <task>` (an alias in `.cargo/config.toml`).
 //!
 //! `bundle` builds the workbench in release and makes the application this computer's system
-//! installs: on macOS, `target/bundle/macos/Skywalk.app`, signed, and optionally a disk image.
+//! installs: on macOS, `target/bundle/macos/Skywalk.app`, signed, and optionally a disk image;
+//! on Windows and Linux, an unpacked build, and optionally its installer or packages.
 //! Every input comes from `product.json` and the workspace; the output is generated and lives
 //! under `target/`.
 
 mod desktop;
 mod distribution;
 mod macos;
+mod packages;
 mod plist;
 mod product;
 mod relink;
@@ -26,13 +28,17 @@ use std::process::{Command, ExitCode, ExitStatus};
 const USAGE: &str = "\
 Usage: cargo xtask bundle [options]
 
-Builds the native Skywalk distribution under target/bundle. Signing and DMG options are macOS-only.
+Builds the native Skywalk distribution under target/bundle.
 
 Options:
   --sign <identity>      Sign with this codesign identity, such as \"Developer ID Application: …\".
                          Without it the application has an ad-hoc signature, which runs on
                          this computer only.
-  --dmg                  Also make a disk image beside the application.
+  --dmg                  Also make a disk image beside the application. macOS only, as are
+                         --sign and --notarize.
+  --installer            Also make what people download: a setup program on Windows (needs
+                         makensis), or DEB and RPM packages on Linux (needs dpkg-dev and
+                         rpmbuild).
   --notarize <profile>   Send the disk image to Apple's notary service with this notarytool
                          keychain profile and staple the ticket. Needs --sign and --dmg.
   --pre                  Make Skywalk Pre-release with a separate installation.

@@ -20,7 +20,11 @@ use crate::Error;
 #[serde(rename_all = "camelCase")]
 pub struct Product {
     pub app_id: String,
+    pub name_long: String,
+    pub description: String,
     pub publisher_name: String,
+    pub repository_url: String,
+    pub support_email: String,
     pub invitation: Invitation,
     pub platforms: Platforms,
 }
@@ -43,6 +47,7 @@ pub struct Platforms {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Desktop {
+    pub minimum_system_version: Option<String>,
     pub targets: Vec<Target>,
 }
 
