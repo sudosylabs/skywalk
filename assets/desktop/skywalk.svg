@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 1024 1024"><g transform="translate(-98 -124) scale(1.2)"><defs><linearGradient id="head" x2="1" y2="1"><stop stop-color="#b25bfc"/><stop offset="1" stop-color="#7625ed"/></linearGradient><linearGradient id="trail" x2="1" y2="1"><stop stop-color="#a452fc"/><stop offset="1" stop-color="#641ad6"/></linearGradient></defs>
+  <path fill="url(#head)" fill-rule="evenodd" transform="translate(134 146) scale(7.56)" d="M6 33L90 5Q97 3 95 10L67 94Q65 99 63 94L52 67Q46 54 33 48L6 37Q1 35 6 33Z"/>
+
+  <path fill="url(#trail)" fill-rule="evenodd" transform="translate(134 146) scale(7.56)" d="M7 54C31 58 42 69 46 93Q47 98 42 94Q27 73 6 58Q2 54 7 54Z"/>
+</g></svg>

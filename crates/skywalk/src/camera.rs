@@ -1,0 +1,305 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! Host-approved encoded camera sources. Platform capture remains outside Core.
+#[cfg(feature = "test-probes")]
+mod probe;
+#[cfg(feature = "test-probes")]
+use probe::CameraTrace;
+#[cfg(feature = "test-probes")]
+pub(crate) use probe::FeedbackTrace;
+#[cfg(feature = "test-probes")]
+pub use probe::{CameraCounts, CameraEvent, CameraFeedback};
+
+use crate::{
+    video::{EncodedFrame, VideoOutbox, VideoPush},
+    Error,
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CameraDevice {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CameraConfig {
+    pub device_id: String,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u16,
+}
+impl CameraConfig {
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.device_id.is_empty()
+            || self.device_id.len() > 256
+            || self.width == 0
+            || self.height == 0
+            || self.width > 4096
+            || self.height > 4096
+            || !self.width.is_multiple_of(2)
+            || !self.height.is_multiple_of(2)
+            || self.fps == 0
+            || self.fps > 60
+        {
+            return Err(Error::InvalidSetting(
+                "camera configuration is out of range",
+            ));
+        }
+        Ok(())
+    }
+}
+/// Which cameras the host's own user offers to paired computers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CameraApproval {
+    /// Every camera, including one connected later.
+    All,
+    /// Only these camera ids.
+    Only(Vec<String>),
+}
+impl CameraApproval {
+    pub fn validate(&self) -> Result<(), Error> {
+        match self {
+            Self::All => Ok(()),
+            Self::Only(ids)
+                if ids.len() <= 32 && ids.iter().all(|id| !id.is_empty() && id.len() <= 256) =>
+            {
+                Ok(())
+            }
+            Self::Only(_) => Err(Error::InvalidSetting("invalid approved camera IDs")),
+        }
+    }
+    pub fn allows(&self, id: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(ids) => ids.iter().any(|approved| approved == id),
+        }
+    }
+    /// Whether `id` was chosen by name, as opposed to allowed by All.
+    pub fn names(&self, id: &str) -> bool {
+        matches!(self, Self::Only(ids) if ids.iter().any(|approved| approved == id))
+    }
+}
+/// Why a camera stream ended, as its viewer learns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraEnd {
+    /// The host's camera stopped delivering pictures.
+    Stopped,
+    /// The host reported that capture failed.
+    Unavailable,
+    /// The host stopped sharing the camera: its access or its camera setting changed.
+    Withdrawn,
+    /// The connection to the host ended.
+    Lost,
+}
+/// Local conditions when the host opens the device. This is not a
+/// viewer-supplied setting or a permanent limit on the stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraStart {
+    #[default]
+    Standard,
+    SharedRelay,
+}
+
+/// One unpaced opening picture sent alone, through its acknowledgement.
+#[derive(Clone, Copy, Debug)]
+pub struct OpeningDelivery {
+    pub bytes: usize,
+    pub elapsed: std::time::Duration,
+}
+
+/// Host opt-in is separate from each peer's Camera grant. Return only devices
+/// approved locally. Open must honour OS consent and return the actual format.
+/// Encode Annex-B H.264 Constrained Baseline, with SPS/PPS on every keyframe,
+/// without B-frames. The producer must serialize publication and stop promptly
+/// when its source is cancelled, including when the device stops delivering.
+/// During Open, check BackendStartup between resource acquisitions and while
+/// waiting for the first encoded frame; cancellation/deadline must close partial
+/// capture. After Open succeeds, use CameraSource cancellation instead.
+pub trait HostCameraFactory: Send + Sync {
+    fn devices(&self) -> Result<Vec<CameraDevice>, Error>;
+    fn open(
+        &self,
+        requested: CameraConfig,
+        startup: crate::BackendStartup,
+    ) -> Result<CameraBackend, Error>;
+    /// Encoders that can choose an opening rate receive the host's route
+    /// here. Existing providers keep their normal startup and consent checks.
+    fn open_for_stream(
+        &self,
+        requested: CameraConfig,
+        startup: crate::BackendStartup,
+        _start: CameraStart,
+    ) -> Result<CameraBackend, Error> {
+        self.open(requested, startup)
+    }
+    /// During host shutdown, allow cancelled producers to finish restoring
+    /// device state. Implementations must respect the shared time limit.
+    fn wait_for_idle(&self, _limit: std::time::Duration) -> Result<(), Error> {
+        Ok(())
+    }
+}
+/// One snapshot of the host queue before a camera picture is encoded.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CameraBacklog {
+    /// Pictures still waiting to be written.
+    pub queued: u16,
+    /// Pictures discarded by this queue over the capture's lifetime.
+    pub dropped: u64,
+}
+
+/// Native producer polls cancellation and keyframe requests. One source per
+/// capture; do not reuse a source across Opens or publish Desktop frames here.
+pub struct CameraSource {
+    start: CameraStart,
+    opening: std::sync::OnceLock<OpeningDelivery>,
+    #[cfg(feature = "test-probes")]
+    trace: std::sync::OnceLock<CameraTrace>,
+    claimed: AtomicBool,
+    pub(crate) frames: VideoOutbox,
+    stopped: AtomicBool,
+    failed: AtomicBool,
+    keyframe: AtomicBool,
+    needs_keyframe: AtomicBool,
+}
+impl CameraSource {
+    pub fn new() -> Arc<Self> {
+        Self::with_start(CameraStart::Standard)
+    }
+    pub fn with_start(start: CameraStart) -> Arc<Self> {
+        Arc::new(Self {
+            start,
+            opening: std::sync::OnceLock::new(),
+            #[cfg(feature = "test-probes")]
+            trace: Default::default(),
+            claimed: AtomicBool::new(false),
+            frames: VideoOutbox::camera(),
+            stopped: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            keyframe: AtomicBool::new(true),
+            needs_keyframe: AtomicBool::new(true),
+        })
+    }
+    pub fn start(&self) -> CameraStart {
+        self.start
+    }
+    pub fn opening_delivery(&self) -> Option<OpeningDelivery> {
+        self.opening.get().copied()
+    }
+    pub(crate) fn delivered_opening(&self, delivery: OpeningDelivery) {
+        self.opening.get_or_init(|| delivery);
+    }
+    pub fn publish(&self, frame: EncodedFrame) -> Result<(), Error> {
+        if self.is_cancelled() {
+            return Err(Error::NoSession);
+        }
+        frame.check()?;
+        if frame.role == crate::FrameRole::Still {
+            return Err(Error::Unsupported("still pictures from a camera"));
+        }
+        let waiting = !frame.keyframe && self.needs_keyframe.load(Ordering::Acquire);
+        #[cfg(feature = "test-probes")]
+        self.observe(|| CameraEvent::Published {
+            stamp: frame.timestamp_us,
+            keyframe: frame.keyframe,
+            bytes: frame.payload.len(),
+            captured: frame.timing.captured_at,
+            waiting,
+        });
+        if waiting {
+            return Ok(());
+        }
+        if frame.keyframe {
+            self.needs_keyframe.store(false, Ordering::Release);
+        }
+        if matches!(self.frames.push(frame), VideoPush::KeyframeNeeded) {
+            self.needs_keyframe.store(true, Ordering::Release);
+            self.request_keyframe();
+        }
+        Ok(())
+    }
+    pub fn backlog(&self) -> CameraBacklog {
+        let queue = self.frames.telemetry();
+        CameraBacklog {
+            queued: queue.queued,
+            dropped: queue.dropped,
+        }
+    }
+
+    pub fn take_keyframe_request(&self) -> bool {
+        self.keyframe.swap(false, Ordering::AcqRel)
+    }
+    pub(crate) fn request_keyframe(&self) {
+        // A recorder changing segments still has a viewer with an intact
+        // prediction chain. Only local queue loss blocks that viewer's deltas.
+        #[cfg(feature = "test-probes")]
+        self.observe(|| CameraEvent::Refresh);
+        self.keyframe.store(true, Ordering::Release);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    pub fn fail(&self) {
+        self.failed.store(true, Ordering::Release);
+        self.close();
+    }
+    pub(crate) fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+    pub fn close(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+#[non_exhaustive]
+pub struct CameraBackend {
+    pub config: CameraConfig,
+    pub source: Arc<CameraSource>,
+}
+impl CameraBackend {
+    pub fn new(config: CameraConfig, source: Arc<CameraSource>) -> Result<Self, Error> {
+        config.validate()?;
+        if source.is_cancelled() {
+            return Err(Error::NoSession);
+        }
+        if source
+            .claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(Error::Busy);
+        }
+        Ok(Self { config, source })
+    }
+}
+impl Drop for CameraBackend {
+    fn drop(&mut self) {
+        self.source.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_approval_names_or_allows_every_camera() {
+        let only = CameraApproval::Only(vec!["a".into()]);
+        assert!(only.allows("a") && only.names("a"));
+        assert!(!only.allows("b") && !only.names("b"));
+        assert!(CameraApproval::All.allows("later") && !CameraApproval::All.names("later"));
+        assert!(CameraApproval::All.validate().is_ok());
+        assert!(CameraApproval::Only(vec![String::new()])
+            .validate()
+            .is_err());
+        assert!(CameraApproval::Only(vec!["x".into(); 33])
+            .validate()
+            .is_err());
+    }
+}

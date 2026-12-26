@@ -36,7 +36,7 @@ repository = "https://github.com/shiguredo/aom-rs"
 [package.metadata.external-dependencies.aom]
 url = "https://aomedia.googlesource.com/aom"
 version = "v3.13.2"
-# VniLink: the commit the tag must name, and each prebuilt archive's SHA-256 (VNILINK.md).
+# Skywalk: the commit the tag must name, and each prebuilt archive's SHA-256 (SKYWALK.md).
 commit = "ad44980d7f3c7a2605c25d51ea96946949000841"
 
 [package.metadata.external-dependencies.aom.prebuilt-sha256]

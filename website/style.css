@@ -1,0 +1,36 @@
+html { background: #111; color-scheme: dark; }
+body { margin: 0; padding: 40px 40px 96px; color: #e6e6e6; font: 13px/22px ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+h1, h2, p, ul { margin: 0 0 22px; font-size: inherit; line-height: inherit; }
+ul { padding: 0; list-style: none; }
+header { display: flex; justify-content: space-between; margin-bottom: 88px; }
+header h1, header ul { margin: 0; }
+header ul { text-align: right; }
+section { max-width: 976px; margin-bottom: 88px; }
+footer p, footer ul { margin: 0; }
+.text { max-width: 500px; }
+h2 { margin: 0; }
+a { color: inherit; text-underline-offset: 3px; }
+a:hover { text-decoration: none; }
+section ul { padding-left: 2ch; list-style: '- '; }
+ol { margin: 0 0 22px; padding: 0 0 0 3ch; }
+pre { margin: 0 0 22px; color: #9d9d9d; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.command { display: flex; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
+.command pre { margin: 0; }
+button { flex: none; align-self: start; width: 8ch; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: right; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+button:hover { text-decoration: none; }
+#said { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+[aria-current] { text-decoration: none; }
+img { display: block; width: 100%; height: auto; }
+@media (min-width: 1100px) {
+  .pictured { display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 976px); column-gap: 48px; max-width: none; }
+}
+@media (max-width: 700px) {
+  body { padding: 24px 20px 64px; }
+  header, section { margin-bottom: 64px; }
+  .shot { margin-right: -20px; overflow-x: auto; }
+  .shot img { width: 680px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  img { animation: appear .5s; }
+  @keyframes appear { from { opacity: 0; } }
+}

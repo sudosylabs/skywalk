@@ -481,6 +481,12 @@ impl<'conn> Path<'conn> {
         self.data.remote_addr.is_relay()
     }
 
+    /// Request a QUIC PING on this path. A path closed since the snapshot
+    /// was taken cannot accept the request.
+    pub fn ping(&self) -> bool {
+        self.data.upgrade(self.conn).ping().is_ok()
+    }
+
     /// Returns the path's statistics.
     ///
     /// Returns live statistics from the QUIC state for an open path, or

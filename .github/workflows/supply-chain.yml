@@ -1,15 +1,14 @@
 name: supply-chain
 
-# Known vulnerabilities and unwanted sources in what Cargo.lock and
-# package-lock.json pin. Advisories appear without a commit, so it also runs
+# Check both dependency graphs. Advisories can appear between commits, so this also runs
 # weekly; it runs apart from ci.yml, so a new advisory does not hide whether
 # the code builds.
 on:
   push:
     branches: [main]
-    paths: [Cargo.lock, package-lock.json, deny.toml, .github/workflows/supply-chain.yml]
+    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
   pull_request:
-    paths: [Cargo.lock, package-lock.json, deny.toml, .github/workflows/supply-chain.yml]
+    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
   workflow_dispatch:
   schedule:
     - cron: '17 4 * * 1'
@@ -28,10 +27,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/setup-node
       - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
         with:
-          tool: cargo-audit,cargo-deny
-      - run: npm audit --audit-level=high
-      - run: cargo audit
+          tool: cargo-audit@0.22.2,cargo-deny@0.20.2
+      - run: cargo audit --version && cargo deny --version
+      - name: Audit the workspace and fuzz targets against one advisory snapshot
+        run: |
+          set -euo pipefail
+          # Only the fetching invocation records the Git revision.
+          cargo audit --json |
+            jq -e '{database, vulnerabilities: .vulnerabilities.list, warnings: [.warnings[][] | .advisory.id]} |
+              select(.database."last-commit" != null)'
+          cargo audit --no-fetch --file crates/skywalk/fuzz/Cargo.lock
+      - name: Record license declarations for review
+        run: |
+          set -euo pipefail
+          for manifest in Cargo.toml crates/skywalk/fuzz/Cargo.toml; do
+            cargo metadata --format-version 1 --manifest-path "$manifest" --locked |
+              jq -er '.packages[] | [.name, .version, (.license // .license_file // "REVIEW")] | @tsv' |
+              sort -u
+          done
       - run: cargo deny --locked check advisories bans sources

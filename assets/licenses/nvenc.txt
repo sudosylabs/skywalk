@@ -1,5 +1,5 @@
 NVIDIA Video Codec SDK encode API header (nvEncodeAPI.h 12.1), as distributed in
-FFmpeg's nv-codec-headers n12.1.14.0. VniLink's NVENC bindings are generated from it;
+FFmpeg's nv-codec-headers n12.1.14.0. Skywalk's NVENC bindings are generated from it;
 the NVIDIA encoder library itself is part of the user's driver and is not shipped.
 
 This copyright notice applies to this header file only:

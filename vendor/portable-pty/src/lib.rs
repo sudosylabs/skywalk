@@ -115,7 +115,7 @@ pub trait MasterPty: Downcast + Send {
 
     /// The same descriptor as `as_raw_fd`, borrowed for as long as the
     /// master lives, so a caller can wait on it with `poll(2)` without
-    /// `unsafe`. VniLink patch; see VNILINK.md.
+    /// `unsafe`. Skywalk patch; see SKYWALK.md.
     #[cfg(unix)]
     fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         None

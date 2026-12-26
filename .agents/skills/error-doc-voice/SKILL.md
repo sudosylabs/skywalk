@@ -1,13 +1,13 @@
 ---
 name: error-doc-voice
-description: "Errors, messages, comments and docs: Rust error categories kept through the bridge, plain localized messages, code documented in its module, and text that reads true in any contributor's checkout. Use when adding or changing an error, a message people read, a comment, a doc or a fixture."
+description: "Errors, messages, comments and docs: Rust error categories kept from the core to the window, plain localized messages, code documented in its module, and text that reads true in any contributor's checkout. Use when adding or changing an error, a message people read, a comment, a doc or a fixture."
 ---
 
 # Errors and Documentation
 
 ## Error ownership
 
-Domain failures live in the owning shared Rust taxonomy and map through facade/bridge without losing distinguishable categories. Extend that taxonomy for new domain states rather than inventing formatted errors in callers. Boundary parse errors, Electron transport failures and local persistence failures also exist; they must not be mislabeled as core domain failures.
+Domain failures live in the owning shared Rust taxonomy and map through the facade to the workbench without losing distinguishable categories. Extend that taxonomy for new domain states rather than inventing formatted errors in callers. Boundary parse errors and local persistence failures (the workbench's `SaveError`) also exist; they must not be mislabeled as core domain failures.
 
 Messages name the actual state in plain language. Rust diagnostic reasons use the existing lowercase style; bound dynamic detail at its constructor/owner. Preserve native/transport diagnostic context for logs without exposing secrets, unrestricted paths or large payloads in user-facing messages. Verify actual source bounds instead of caching numeric limits in this skill.
 
@@ -15,7 +15,7 @@ Match error categories, not mutable message text. Keep stale and absent, denied 
 
 ## User presentation
 
-The bridge preserves core semantics; the UI may provide localized, contextual explanations and actionable recovery without inventing success or a new domain meaning. Raw technical exception strings are diagnostic evidence, not automatically good interface copy. Say what failed and what the user can do about it; suggest restarting only when a restart is what fixes it, and mention an implementation detail only when it changes the user's decision.
+The facade preserves core semantics; the workbench may provide localized, contextual explanations and actionable recovery without inventing success or a new domain meaning. Raw technical exception strings are diagnostic evidence, not automatically good interface copy. Say what failed and what the user can do about it; suggest restarting only when a restart is what fixes it, and mention an implementation detail only when it changes the user's decision.
 
 Separate configuration validation, save failure and runtime reconciliation. Permission/capability explanations come from actual OS/backend state. Say only what helps a decision; `design-philosophy` owns the product's tone.
 
@@ -31,6 +31,4 @@ Comments explain reasons, invariants and traps rather than narrating obvious cod
 
 Comments, docs, skills and fixtures describe the project, so they read true in any contributor's checkout. State behaviour and constraints by platform or hardware class: "on a hybrid Intel+NVIDIA laptop", "on Apple silicon". A measured number keeps its hardware class, the date it was measured and where the evidence lives (a test, the module doc of the measuring task, or the commit that measured it).
 
-Name what a contributor supplies by its role: "a VS Code checkout at the ref in `build/vscode-source.json`", "the remote computer's SSH destination". Fixtures use neutral placeholders: `/Users/someone`, `C:\Users\someone`, `/home/someone`, and a device such as `Studio PC`. Product identity (app id, publisher, repository, support address) is read from `product.json`; only the contact documents (`identityFiles` in `build/lib/hygiene.ts`) spell it out.
-
-`npm run check:hygiene` rejects home directories other than the placeholders, git authors' handles and product identity outside those files, and comments in the project's own Rust and TypeScript that cite a markdown document, the README, a skill or `docs/`, or a step or phase.
+Name what a contributor supplies by its role: "the remote computer's SSH destination", "a Windows computer with MSYS2". Fixtures use neutral placeholders: `/Users/someone`, `C:\Users\someone`, `/home/someone`, and a device such as `Studio PC`. Product identity (app id, publisher, repository, support address) is read from `product.json` (the workbench's `build.rs` passes it to the code); only the contact documents (README, SECURITY, CONTRIBUTING, CODE_OF_CONDUCT) spell it out. No check enforces these rules mechanically any more; a review does.

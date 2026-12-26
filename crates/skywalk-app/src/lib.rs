@@ -1,0 +1,784 @@
+// ---------------------------------------------------------------------------------------------
+// Copyright (c) 2026 Sudosy Labs. All rights reserved.
+// Licensed under the GNU Affero General Public License, version 3 only.
+// See LICENSE in the project root for license information.
+// SPDX-License-Identifier: AGPL-3.0-only
+// ---------------------------------------------------------------------------------------------
+
+//! Application adapters for the Skywalk shared Rust core.
+//!
+//! This crate preserves the platform coordination, control API and regression
+//! coverage formerly hosted by the native-app binding layer. It is ordinary Rust;
+//! language bindings belong in a separate adapter crate.
+//!
+//! # Threading
+//!
+//! Call blocking methods from background threads. The core owns a Tokio runtime;
+//! calling its blocking control methods from an async executor is unsupported.
+//! [`SkywalkCore::open_installation`] opens this computer's encrypted
+//! installation ([`installation`]) for a [`Channel`]; a persistent installation
+//! otherwise requires a [`CredentialStore`] before opening the core. That adapter supplies the installation record; it is not itself the
+//! platform credential store. Store records contain secrets and must never be
+//! logged or exposed to the UI.
+//!
+//! Media adapters remain available to Rust callers. The workbench shows another
+//! computer's desktop and camera through [`DesktopViewer`] and [`CameraViewer`],
+//! and reads the key and hides the pointer through [`pressed_key_usage`] and
+//! [`hide_pointer`].
+
+mod audio;
+mod audio_native;
+mod audio_output;
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+mod backoff;
+mod desktop_audio;
+pub use desktop_audio::{DesktopAudio, DesktopAudioPhase, DesktopAudioStatus};
+mod desktop_system;
+pub use desktop_system::{DesktopSystem, SystemAnswer, SystemRequest};
+#[cfg(test)]
+mod audio_tests;
+mod native;
+mod native_clipboard;
+pub use native::FfiNativeBackend;
+mod availability;
+pub use audio_native::{NativeAudioPlayback, DEFAULT_MICROPHONE, DEFAULT_SYSTEM};
+mod camera;
+pub use audio::{
+    AudioProvider, AudioService, AudioSource, FfiAudioBlock, FfiAudioConfig, FfiAudioDevice,
+    FfiAudioKind, FfiAudioPacket, FfiAudioPlaybackStats,
+};
+pub use availability::{
+    FfiAvailability, FfiAvailabilityReason, FfiBackendState, FfiCapability, FfiPolicyChangeScope,
+    FfiPolicyDescriptor,
+};
+pub use camera::{
+    BackendStartup, CameraProvider, CameraService, CameraSource, FfiCameraConfig, FfiCameraDevice,
+    FfiCameraEnd, ALL_CAMERAS,
+};
+mod clipboard;
+mod composition;
+pub use clipboard::{ClipboardStatus, ClipboardTarget, ClipboardWriter};
+mod error;
+mod events;
+mod files;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+mod permissions;
+pub use permissions::{
+    os_permission_status, request_os_permission, OsPermission, OsPermissionStatus,
+};
+mod power;
+mod viewer;
+mod viewer_input;
+#[cfg(feature = "test-probes")]
+pub use skywalk_media::measure::timecode::cells as timecode_cells;
+#[cfg(windows)]
+pub use viewer::set_renderer_device;
+#[cfg(any(windows, target_os = "macos"))]
+pub use viewer::VideoSurface;
+pub use viewer::{CameraViewer, CursorImage, CursorUpdate, DesktopViewer, Picture};
+pub use viewer_input::{hide_pointer, pressed_key_usage};
+mod recording;
+#[cfg(windows)]
+mod windows;
+pub use power::{FfiPowerKind, FfiPowerPhase, FfiPowerPolicy, FfiPowerStatus};
+pub use recording::{
+    recover_desktop_recording, FfiRecordingFailure, FfiRecordingLimits, FfiRecordingPhase,
+    FfiRecordingRecovery, FfiRecordingRetention, FfiRecordingStatus, RecordingHandle,
+};
+mod services;
+mod snapshot;
+pub use snapshot::{snapshot_error_outcome, FfiScreenAccess, FfiScreenSnapshot};
+mod system;
+mod system_keys;
+mod terminal;
+pub use services::{
+    DesktopService, FfiAdaptationReason, FfiCloseCause, FfiCondition, FfiDesktopControlState,
+    FfiDesktopCursor, FfiDesktopCursorImage, FfiDesktopEnd, FfiDesktopInfo, FfiDesktopMediaStatus,
+    FfiRateLimit, FfiServiceInfo, FfiServiceKind, FfiServicePermissions, FfiServicePhase,
+    FfiServiceSupport, FfiSharingPolicy, FfiSharingPolicyUpdate, FfiStreamFailure, FilesService,
+    ServiceLeasePoller,
+};
+pub use system::{
+    FfiHostSystemReport, FfiOperationState, FfiPrivacyState, FfiScheduledSystemAction,
+    FfiSessionState, FfiSystemAction, FfiSystemOperation, FfiSystemPolicy, FfiSystemSupport,
+    SystemServiceHandle,
+};
+pub use terminal::{
+    FfiShell, FfiTerminalEvent, FfiTerminalPolicy, FfiTerminalSessionInfo, FfiTerminalShells,
+    FfiTerminalSize, TerminalService,
+};
+pub mod installation;
+mod storage;
+pub mod workbench;
+
+/// Value types used across the native application boundary.
+pub mod domain {
+    pub use skywalk::{
+        usage, AdmissionRequest, CoreEvent, CustomRelay, DeviceInfo, DevicePresence, Error,
+        EventSubscription, Grants, OperatingSystem, PairingPreview, Quality, Route,
+        ScheduledSystemAction, SessionPhase, SessionRole, SharingPolicy, SharingPolicyUpdate,
+        SystemAction, SystemPolicy, SystemSupport, VideoCodec, MAX_CLIPBOARD_TEXT,
+        MAX_PRECISE_WHEEL, PAIRING_FILE_EXTENSION, WHEEL_DETENT,
+    };
+    pub mod power {
+        pub use skywalk::power::PowerPolicy;
+    }
+    pub mod terminal {
+        pub use skywalk::terminal::{TerminalPolicy, MAX_TERMINAL_SESSIONS};
+    }
+}
+mod types;
+pub use installation::Channel;
+#[cfg(target_os = "linux")]
+pub use linux::LinuxHost;
+#[cfg(target_os = "macos")]
+pub use macos::{main_display, MacHost, MainDisplay};
+pub use storage::{CredentialStore, FfiRelay, FfiRelayInput};
+#[cfg(windows)]
+pub use windows::WindowsHost;
+
+pub use skywalk::{
+    ConflictId as FfiConflictId, JobAccounting as FfiJobAccounting, JobAmount as FfiJobAmount,
+    PendingAdmission,
+};
+
+pub use error::FfiError;
+pub use events::{EventPoller, VideoPoller};
+pub use files::{
+    FfiConflictChoice, FfiDirPage, FfiEntryKind, FfiEntryToken, FfiFileResourcePolicy,
+    FfiFileRetentionPolicy, FfiFileRoot, FfiFolderKind, FfiFsEntry, FfiJobDirection,
+    FfiJobSnapshot, FfiJobState, FfiPlace, FfiPlaceRoot, FfiPlaces, FfiTokenKind,
+};
+pub use types::{
+    new_quality, FfiCapabilities, FfiCapabilityStatus, FfiCodecPreference, FfiCodecSupport,
+    FfiControlRequest, FfiDeviceInfo, FfiDisplay, FfiEncodedFrame, FfiEvent, FfiFrameRole,
+    FfiFrameTiming, FfiGrants, FfiKeyboardMode, FfiPairingFile, FfiPairingPreview,
+    FfiPointerButton, FfiPointerSettings, FfiQuality, FfiSessionInfo, FfiSessionPath,
+    FfiSessionPhase, FfiSessionRole, FfiSnapshot, FfiVideoCodec, FfiVideoCodecCaps,
+    FfiWindowDecoder,
+};
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use skywalk::{Core, CoreConfig, CustomRelay, Listen, RelaySettings};
+use std::sync::Arc;
+
+use error::map_error;
+
+/// An opened installation: its core, and how each native backend started.
+pub struct Opened {
+    pub core: SkywalkCore,
+    pub backends: Vec<FfiNativeBackend>,
+    /// Where a Linux screen host keeps the desktop portal's consent between hosts.
+    pub screen_grant: std::path::PathBuf,
+}
+
+/// Owned core for one installation. See the module docs for threading.
+pub struct SkywalkCore {
+    inner: std::sync::Arc<Core>,
+    previews: Mutex<HashMap<u64, skywalk::PairingPreview>>,
+    next_preview: AtomicU64,
+    audio_coordinator: Arc<audio_native::AudioCoordinator>,
+}
+
+impl SkywalkCore {
+    /// Opens a process-local core. `custom_relays` replaces the public
+    /// default; an empty list with `public_relay` false is rejected.
+    pub fn create(public_relay: bool, custom_relays: Vec<String>) -> Result<Self, FfiError> {
+        let relay = if public_relay {
+            RelaySettings::public_n0()
+        } else {
+            let relays = custom_relays
+                .into_iter()
+                .map(CustomRelay::new)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_error)?;
+            RelaySettings::custom(relays).map_err(map_error)?
+        };
+        let core = Core::start(CoreConfig {
+            relay,
+            listen: Listen::Default,
+            ..CoreConfig::default()
+        })
+        .map_err(map_error)?;
+        Ok(Self {
+            inner: std::sync::Arc::new(core),
+            previews: Mutex::new(HashMap::new()),
+            next_preview: AtomicU64::new(1),
+            audio_coordinator: Arc::new(audio_native::AudioCoordinator::default()),
+        })
+    }
+
+    /// Temporary loopback-only fixture; never exposed through the desktop
+    /// bridge. Paired computers use what it shares without anyone accepting
+    /// them, as a test of services needs.
+    #[cfg(any(test, feature = "test-probes"))]
+    pub fn create_loopback_for_test() -> Result<Self, FfiError> {
+        let local = CustomRelay::new("http://127.0.0.1:9").map_err(map_error)?;
+        let core = Core::start(CoreConfig {
+            listen: Listen::Loopback,
+            relay: RelaySettings::custom(vec![local]).map_err(map_error)?,
+            ..CoreConfig::default()
+        })
+        .map_err(map_error)?;
+        core.change_sharing_policy(skywalk::SharingPolicyUpdate {
+            unattended: Some(true),
+            ..Default::default()
+        })
+        .map_err(map_error)?;
+        Ok(Self {
+            inner: Arc::new(core),
+            previews: Mutex::new(HashMap::new()),
+            next_preview: AtomicU64::new(1),
+            audio_coordinator: Arc::new(audio_native::AudioCoordinator::default()),
+        })
+    }
+
+    /// Synthetic desktop for transport tests; never installs native input/capture hooks.
+    #[cfg(test)]
+    pub fn install_test_desktop(&self) -> Result<Arc<std::sync::atomic::AtomicUsize>, FfiError> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Desktop(Arc<AtomicUsize>);
+        impl skywalk::HostDesktop for Desktop {
+            fn apply(&mut self, _: skywalk::InputEvent) -> Result<(), skywalk::Error> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            fn type_text(&mut self, _: &str) -> Result<(), skywalk::Error> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            fn monitor(&self) -> (u16, u16) {
+                (1920, 1080)
+            }
+        }
+        let applied = Arc::new(AtomicUsize::new(0));
+        self.inner
+            .set_desktop(Box::new(Desktop(applied.clone())))
+            .map_err(map_error)?;
+        Ok(applied)
+    }
+
+    /// Opens the persistent installation through a [`CredentialStore`].
+    pub fn open_persistent(store: Box<dyn CredentialStore>) -> Result<Self, FfiError> {
+        let core = Core::open(
+            std::sync::Arc::new(storage::NativeStore(store.into())),
+            skywalk::OpenConfig::default(),
+        )
+        .map_err(map_error)?;
+        Ok(Self {
+            inner: std::sync::Arc::new(core),
+            previews: Mutex::new(HashMap::new()),
+            next_preview: AtomicU64::new(1),
+            audio_coordinator: Arc::new(audio_native::AudioCoordinator::default()),
+        })
+    }
+
+    /// Opens this computer's installation in `channel`, with the native
+    /// backends registered, file jobs driven and presence links kept, as the
+    /// application runs it. With `start_fresh`, an installation the store
+    /// refuses as unreadable is set aside and a new one opened, as its person
+    /// chose; any other failure leaves the installation as it is. Blocks: call
+    /// it from a background thread.
+    pub fn open_installation(channel: Channel, start_fresh: bool) -> Result<Opened, FfiError> {
+        composition::open(channel, start_fresh)
+    }
+
+    /// Production and loopback installations use the same journal and driver startup.
+    fn prepare_file_jobs(&self, transfers: &std::path::Path) -> Result<(), FfiError> {
+        installation::prepare_transfers(transfers)?;
+        self.inner
+            .set_transfer_directory(transfers)
+            .map_err(map_error)?;
+        self.start_file_job_driver();
+        Ok(())
+    }
+
+    /// Loopback core on an injected store. Relays stay disabled. Tests use this
+    /// so a real adapter can be armed without binding a public endpoint.
+    #[cfg(test)]
+    pub fn open_persistent_direct(store: Box<dyn CredentialStore>) -> Result<Self, FfiError> {
+        let core = Core::open_direct(
+            Arc::new(storage::NativeStore(store.into())),
+            RelaySettings::public_n0(),
+        )
+        .map_err(map_error)?;
+        Ok(Self {
+            inner: Arc::new(core),
+            previews: Mutex::new(HashMap::new()),
+            next_preview: AtomicU64::new(1),
+            audio_coordinator: Arc::new(audio_native::AudioCoordinator::default()),
+        })
+    }
+
+    /// How many times this core claimed endpoint close.
+    #[cfg(test)]
+    pub fn endpoint_close_count(&self) -> usize {
+        self.inner.endpoint_close_count()
+    }
+
+    /// Saved relays for the next launch. An empty list means public relays.
+    pub fn relay_restart_required(&self) -> Result<bool, FfiError> {
+        self.inner.relay_restart_required().map_err(map_error)
+    }
+
+    pub fn saved_relays(&self) -> Result<Vec<FfiRelay>, FfiError> {
+        Ok(match self.inner.relay_configuration().map_err(map_error)? {
+            RelaySettings::Public => Vec::new(),
+            RelaySettings::Custom(relays) => relays
+                .into_iter()
+                .map(|r| FfiRelay {
+                    url: r.url().to_string(),
+                    authenticated: r.has_auth_token(),
+                })
+                .collect(),
+        })
+    }
+
+    pub fn save_custom_relays(&self, inputs: Vec<FfiRelayInput>) -> Result<(), FfiError> {
+        let saved = self.inner.relay_configuration().map_err(map_error)?;
+        let old = match saved {
+            RelaySettings::Custom(relays) => relays,
+            _ => Vec::new(),
+        };
+        let mut relays = Vec::new();
+        for input in inputs {
+            let mut relay = CustomRelay::new(&input.url).map_err(map_error)?;
+            if input.authenticated {
+                if input.replacement_token.is_empty() {
+                    relay = old
+                        .iter()
+                        .find(|r| r.url() == relay.url() && r.has_auth_token())
+                        .cloned()
+                        .ok_or(FfiError::InvalidSetting {
+                            message: "Enter a token for this relay".into(),
+                        })?;
+                } else {
+                    relay = relay
+                        .with_auth_token(&input.replacement_token)
+                        .map_err(map_error)?;
+                }
+            }
+            relays.push(relay);
+        }
+        self.inner
+            .set_relay(RelaySettings::custom(relays).map_err(map_error)?)
+            .map_err(map_error)
+    }
+
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+
+    pub fn endpoint_id(&self) -> String {
+        self.inner.endpoint_id()
+    }
+
+    pub fn snapshot(&self) -> Result<FfiSnapshot, FfiError> {
+        self.inner
+            .snapshot()
+            .map(types::snapshot)
+            .map_err(map_error)
+    }
+
+    pub fn capabilities(&self) -> FfiCapabilities {
+        types::capabilities(&self.inner.capabilities())
+    }
+
+    /// Registers the platform's probe-validated H.264 abilities after its
+    /// VA-API / VideoToolbox / Media Foundation probe. Every set bit must
+    /// mean a backend processed a sample.
+    pub fn set_video_codecs(&self, caps: FfiVideoCodecCaps) -> Result<(), FfiError> {
+        self.inner.set_video_codecs(caps.into()).map_err(map_error)
+    }
+
+    pub fn video_codecs(&self) -> Result<FfiVideoCodecCaps, FfiError> {
+        self.inner.video_codecs().map(Into::into).map_err(map_error)
+    }
+
+    pub fn start_hosting(&self) -> Result<(), FfiError> {
+        self.inner.start_hosting().map_err(map_error)
+    }
+
+    pub fn stop_hosting(&self) -> Result<(), FfiError> {
+        self.inner.stop_hosting().map_err(map_error)
+    }
+
+    pub fn stop_hosted_session(&self) -> Result<(), FfiError> {
+        self.inner.stop_hosted_session().map_err(map_error)
+    }
+
+    /// Keeps a link to every paired computer so presence means reachability.
+    pub fn set_presence_links(&self, enabled: bool) -> Result<(), FfiError> {
+        self.inner.set_presence_links(enabled).map_err(map_error)
+    }
+
+    /// What a paired computer last reported it allows; `None` before its
+    /// link has delivered a report.
+    pub fn peer_availability(
+        &self,
+        endpoint_id: String,
+    ) -> Result<Option<Vec<FfiCapabilityStatus>>, FfiError> {
+        Ok(self
+            .inner
+            .peer_availability(&endpoint_id)
+            .map_err(map_error)?
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|(capability, status)| FfiCapabilityStatus {
+                        capability: types::capability_name(capability).to_string(),
+                        status: status.label().to_string(),
+                    })
+                    .collect()
+            }))
+    }
+
+    /// Ends one hosted peer; other peers and hosting itself stay up.
+    pub fn stop_hosted_peer(&self, session_id: u64) -> Result<(), FfiError> {
+        self.inner.stop_hosted_peer(session_id).map_err(map_error)
+    }
+
+    pub fn reset_identity(&self) -> Result<(), FfiError> {
+        self.inner.reset_identity().map_err(map_error)
+    }
+
+    pub fn set_relay_public(&self) -> Result<(), FfiError> {
+        self.inner
+            .set_relay(RelaySettings::public_n0())
+            .map_err(map_error)
+    }
+
+    /// Replaces the relay set with unauthenticated URLs. Use
+    /// `save_custom_relays` to configure or preserve credentials.
+    pub fn set_relay_custom(&self, urls: Vec<String>) -> Result<(), FfiError> {
+        let relays = urls
+            .into_iter()
+            .map(CustomRelay::new)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_error)?;
+        self.inner
+            .set_relay(RelaySettings::custom(relays).map_err(map_error)?)
+            .map_err(map_error)
+    }
+
+    pub fn create_invitation(&self, ttl_secs: u64) -> Result<String, FfiError> {
+        self.inner
+            .create_invitation(Duration::from_secs(ttl_secs))
+            .map_err(map_error)
+    }
+
+    pub fn accept_invitation(&self, token: String) -> Result<FfiDeviceInfo, FfiError> {
+        self.inner
+            .accept_invitation(&token)
+            .map(types::device_info)
+            .map_err(map_error)
+    }
+
+    pub fn export_pairing_file(
+        &self,
+        ttl_secs: u64,
+        allow_control: bool,
+    ) -> Result<FfiPairingFile, FfiError> {
+        self.inner
+            .export_pairing_file(Duration::from_secs(ttl_secs), allow_control)
+            .map(types::pairing_file)
+            .map_err(map_error)
+    }
+
+    /// Opens a `.skywalk` file and keeps the preview server-side under a handle.
+    /// The handle, not the token, crosses the FFI.
+    pub fn open_pairing_file(&self, bytes: Vec<u8>) -> Result<FfiPairingPreview, FfiError> {
+        let preview = self.inner.open_pairing_file(&bytes).map_err(map_error)?;
+        let id = self
+            .next_preview
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| FfiError::Busy)?;
+        let record = types::pairing_preview(id, &preview);
+        let mut previews = self
+            .previews
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if previews.len() >= 32 {
+            if let Some(oldest) = previews.keys().copied().min() {
+                previews.remove(&oldest);
+            }
+        }
+        previews.insert(id, preview);
+        Ok(record)
+    }
+
+    pub fn confirm_pairing(
+        &self,
+        preview_id: u64,
+        digits: String,
+    ) -> Result<FfiDeviceInfo, FfiError> {
+        let mut previews = self
+            .previews
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let preview = previews
+            .get(&preview_id)
+            .ok_or(FfiError::InvalidPairingFile)?;
+        let result = self
+            .inner
+            .confirm_pairing(preview, &digits)
+            .map(types::device_info)
+            .map_err(map_error);
+        if !matches!(result, Err(FfiError::PairingCheckMismatch)) {
+            previews.remove(&preview_id);
+        }
+        result
+    }
+
+    pub fn set_desktop_sharing(
+        &self,
+        view: bool,
+        control: bool,
+        clipboard: bool,
+        transfer: bool,
+    ) -> Result<(), FfiError> {
+        self.inner
+            .set_desktop_sharing(skywalk::Grants {
+                view,
+
+                control,
+                clipboard,
+                transfer,
+            })
+            .map_err(map_error)
+    }
+
+    pub fn revoke(&self, endpoint_id: String) -> Result<(), FfiError> {
+        self.inner.revoke(&endpoint_id).map_err(map_error)
+    }
+
+    pub fn unpair(&self, endpoint_id: String) -> Result<(), FfiError> {
+        self.inner.unpair(&endpoint_id).map_err(map_error)
+    }
+
+    pub fn control_request(&self) -> Result<Option<FfiControlRequest>, FfiError> {
+        self.inner
+            .control_request()
+            .map(|request| request.map(types::control_request))
+            .map_err(map_error)
+    }
+
+    /// Display name a paired peer reported on connect, if any.
+    /// Set a local name, or clear it to show the peer's hostname again.
+    pub fn set_peer_pet_name(
+        &self,
+        endpoint_id: String,
+        name: Option<String>,
+    ) -> Result<(), FfiError> {
+        self.inner
+            .set_peer_pet_name(&endpoint_id, name.as_deref())
+            .map_err(map_error)
+    }
+
+    pub fn peer_hostname(&self, endpoint_id: String) -> Result<Option<String>, FfiError> {
+        self.inner.peer_hostname(&endpoint_id).map_err(map_error)
+    }
+
+    /// The name this computer chose, if any, and the operating system's.
+    pub fn computer_name(&self) -> Result<(Option<String>, Option<String>), FfiError> {
+        let name = self.inner.computer_name().map_err(map_error)?;
+        Ok((name.chosen, name.system))
+    }
+
+    /// Saves the name other computers are told, or with `None` goes back to the operating system's.
+    pub fn set_computer_name(&self, name: Option<String>) -> Result<(), FfiError> {
+        self.inner
+            .set_computer_name(name.as_deref())
+            .map_err(map_error)
+    }
+
+    pub fn confirm_control_request(&self, digits: String) -> Result<FfiDeviceInfo, FfiError> {
+        self.inner
+            .confirm_control_request(&digits)
+            .map(types::device_info)
+            .map_err(map_error)
+    }
+
+    pub fn reject_control_request(&self) -> Result<(), FfiError> {
+        self.inner.reject_control_request().map_err(map_error)
+    }
+
+    pub fn controller_sessions(&self) -> Result<Vec<FfiSessionInfo>, FfiError> {
+        self.inner
+            .controller_sessions()
+            .map(|sessions| sessions.into_iter().map(types::session_info).collect())
+            .map_err(map_error)
+    }
+
+    pub fn hosted_sessions(&self) -> Result<Vec<FfiSessionInfo>, FfiError> {
+        self.inner
+            .hosted_sessions()
+            .map(|sessions| sessions.into_iter().map(types::session_info).collect())
+            .map_err(map_error)
+    }
+
+    pub fn controller_session(&self, session_id: u64) -> Result<FfiSessionInfo, FfiError> {
+        self.inner
+            .controller_session(session_id)
+            .map(types::session_info)
+            .map_err(map_error)
+    }
+
+    pub fn disconnect_session(&self, session_id: u64) -> Result<(), FfiError> {
+        self.inner.disconnect_session(session_id).map_err(map_error)
+    }
+
+    pub fn forget_controller_session(&self, session_id: u64) -> Result<(), FfiError> {
+        self.inner
+            .forget_controller_session(session_id)
+            .map_err(map_error)
+    }
+
+    pub fn controller_session_paths(
+        &self,
+        session_id: u64,
+    ) -> Result<Vec<FfiSessionPath>, FfiError> {
+        self.inner
+            .controller_session_paths(session_id)
+            .map(|paths| paths.iter().map(types::session_path).collect())
+            .map_err(map_error)
+    }
+
+    pub fn disconnect(&self) -> Result<(), FfiError> {
+        self.inner.disconnect().map_err(map_error)
+    }
+
+    pub fn session_paths(&self, session_id: u64) -> Result<Vec<FfiSessionPath>, FfiError> {
+        self.inner
+            .session_paths(session_id)
+            .map(|paths| paths.iter().map(types::session_path).collect())
+            .map_err(map_error)
+    }
+
+    pub fn set_topology(
+        &self,
+        revision: u64,
+        displays: Vec<types::FfiDisplay>,
+    ) -> Result<(), FfiError> {
+        let displays = displays.iter().map(types::display_info).collect::<Vec<_>>();
+        self.inner
+            .set_topology(revision, &displays)
+            .map_err(map_error)
+    }
+
+    pub fn topology(&self) -> Result<Vec<types::FfiDisplay>, FfiError> {
+        self.inner
+            .topology()
+            .map(|snapshot| {
+                snapshot
+                    .displays
+                    .iter()
+                    .map(types::display_record)
+                    .collect()
+            })
+            .map_err(map_error)
+    }
+
+    pub fn session_topology(
+        &self,
+        session_id: u64,
+        generation: u64,
+    ) -> Result<Vec<types::FfiDisplay>, FfiError> {
+        self.inner
+            .session_topology(session_id, generation)
+            .map(|displays| displays.iter().map(types::display_record).collect())
+            .map_err(map_error)
+    }
+
+    pub fn capture_displays(&self) -> Result<Vec<u64>, FfiError> {
+        self.inner.capture_displays().map_err(map_error)
+    }
+
+    pub fn keyboard_mode(&self) -> Result<FfiKeyboardMode, FfiError> {
+        self.inner
+            .keyboard_mode()
+            .map(types::keyboard_mode)
+            .map_err(map_error)
+    }
+
+    pub fn set_keyboard_mode(&self, mode: FfiKeyboardMode) -> Result<(), FfiError> {
+        self.inner
+            .set_keyboard_mode(types::to_keyboard_mode(mode))
+            .map_err(map_error)
+    }
+
+    pub fn swap_control_and_command(&self) -> Result<bool, FfiError> {
+        self.inner.swap_control_and_command().map_err(map_error)
+    }
+
+    pub fn set_swap_control_and_command(&self, enabled: bool) -> Result<(), FfiError> {
+        self.inner
+            .set_swap_control_and_command(enabled)
+            .map_err(map_error)
+    }
+
+    pub fn set_input_defaults(
+        &self,
+        mode: FfiKeyboardMode,
+        swap: bool,
+        pointer: FfiPointerSettings,
+    ) -> Result<(), FfiError> {
+        self.inner
+            .set_input_defaults(types::to_keyboard_mode(mode), swap, pointer.into())
+            .map_err(map_error)
+    }
+
+    /// The codecs the window decodes; future Desktop owners offer only these.
+    pub fn set_window_decoders(&self, decoders: Vec<FfiWindowDecoder>) -> Result<(), FfiError> {
+        self.inner
+            .set_window_decoders(decoders.into_iter().map(Into::into).collect())
+            .map_err(map_error)
+    }
+
+    /// Selects the codec for future outgoing Desktop owners.
+    pub fn set_desktop_codec_default(&self, codec: FfiCodecPreference) -> Result<(), FfiError> {
+        self.inner
+            .set_desktop_codec_default(codec.into())
+            .map_err(map_error)
+    }
+
+    pub fn set_desktop_quality_defaults(&self, quality: FfiQuality) -> Result<(), FfiError> {
+        self.inner
+            .set_desktop_quality_defaults(types::to_quality(quality)?)
+            .map_err(map_error)
+    }
+
+    pub fn subscribe_events(&self) -> Result<EventPoller, FfiError> {
+        self.inner
+            .subscribe()
+            .map(EventPoller::new)
+            .map_err(map_error)
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Lets paired computers use what `core` shares without anyone accepting
+/// them, as a test of services needs; admission has its own tests.
+#[cfg(test)]
+pub(crate) fn unattended(core: &SkywalkCore) {
+    core.set_sharing_policy(FfiSharingPolicyUpdate {
+        unattended: Some(true),
+        ..Default::default()
+    })
+    .expect("unattended sharing");
+}
+
+#[cfg(test)]
+mod desktop_tests;
+
+#[cfg(test)]
+mod wait;
