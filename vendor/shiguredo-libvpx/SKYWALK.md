@@ -18,3 +18,6 @@ a prebuilt archive is checked against the SHA-256 recorded for its target in
 `prebuilt-sha256`, where upstream downloaded the expected hash from the same
 release as the archive. A target with no recorded hash is refused. Updating
 the crate means recording the new tag's commit and each archive's hash.
+
+A third patch runs the Unix source build's `make` with Cargo's job count
+(`NUM_JOBS`); upstream compiles libvpx one file at a time.

@@ -273,7 +273,10 @@ fn build_from_source_unix(src_dir: &Path) {
         panic!("[configure] failed to build {LIB_NAME}");
     }
 
+    // Cargo tells a build script its job count; make alone compiles one file at a time.
+    let jobs = env::var("NUM_JOBS").expect("NUM_JOBS is not set");
     let success = Command::new("make")
+        .arg(format!("-j{jobs}"))
         .current_dir(src_dir)
         .status()
         .is_ok_and(|status| status.success());
