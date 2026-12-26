@@ -22,8 +22,8 @@ env:
   CARGO_TERM_COLOR: always
 
 # Each operating system builds and tests the workspace without the other two
-# systems' backends. Intel macOS and Windows on Arm are unsupported; Linux
-# arm64 is unverified.
+# systems' backends, linting beside the tests rather than before them. Intel macOS
+# and Windows on Arm are unsupported; Linux arm64 is unverified.
 jobs:
   format:
     name: Format
@@ -36,7 +36,11 @@ jobs:
   # Xcode 26 or later: screencapturekit's Metal bridge and the layered app icon need
   # its SDK, which macos-15 does not select.
   macos:
-    name: macOS
+    name: ${{ matrix.task == 'test' && 'macOS' || 'macOS lint' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [lint, test]
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -44,12 +48,18 @@ jobs:
       - run: brew install cmake nasm ffmpeg
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: macos
-      - run: cargo clippy --locked --workspace --exclude skywalk-linux --exclude skywalk-windows --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-linux --exclude skywalk-windows
+          key: macos-${{ matrix.task }}
+      - if: matrix.task == 'lint'
+        run: cargo clippy --locked --workspace --exclude skywalk-linux --exclude skywalk-windows --all-targets -- -D warnings
+      - if: matrix.task == 'test'
+        run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-linux --exclude skywalk-windows
 
   ubuntu:
-    name: Ubuntu
+    name: ${{ matrix.task == 'test' && 'Ubuntu' || 'Ubuntu lint' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [lint, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -60,10 +70,13 @@ jobs:
           grep -v '^#' build/packages/debian.txt | xargs sudo apt-get install -y --no-install-recommends
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ubuntu
-      - run: cargo clippy --locked --workspace --exclude skywalk-macos --exclude skywalk-windows --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-windows
-      - run: ./build/linux-session-tests.sh
+          key: ubuntu-${{ matrix.task }}
+      - if: matrix.task == 'lint'
+        run: cargo clippy --locked --workspace --exclude skywalk-macos --exclude skywalk-windows --all-targets -- -D warnings
+      - if: matrix.task == 'test'
+        run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-windows
+      - if: matrix.task == 'test'
+        run: ./build/linux-session-tests.sh
 
   fedora:
     name: Fedora
@@ -97,7 +110,11 @@ jobs:
       - run: ./build/linux-session-tests.sh
 
   windows:
-    name: Windows
+    name: ${{ matrix.task == 'test' && 'Windows' || 'Windows lint' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [lint, test]
     runs-on: windows-2025
     timeout-minutes: 150
     env:
@@ -120,20 +137,25 @@ jobs:
           throw 'The Rust toolchain could not be installed.'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: windows
-      - run: cargo clippy --locked --workspace --exclude skywalk-macos --exclude skywalk-linux --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-linux
+          key: windows-${{ matrix.task }}
+      - if: matrix.task == 'lint'
+        run: cargo clippy --locked --workspace --exclude skywalk-macos --exclude skywalk-linux --all-targets -- -D warnings
+      - if: matrix.task == 'test'
+        run: cargo test --locked --no-fail-fast --workspace --exclude skywalk-macos --exclude skywalk-linux
 
-  # What people download, as a release makes it but unsigned.
+  # What people download, as a release makes it but unsigned. The channels differ in
+  # identity and artwork, so a pull request builds one and leaves the Mac's relink
+  # check, a second whole build, to main and releases.
   packages:
     name: Packages (${{ matrix.channel }})
     strategy:
       fail-fast: false
       matrix:
-        channel: [stable, pre, dev]
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["dev"]' || '["stable","pre","dev"]') }}
     uses: ./.github/workflows/packages.yml
     with:
       channel: ${{ matrix.channel }}
+      relink: ${{ github.event_name != 'pull_request' }}
 
   website:
     name: Release rules and website
@@ -160,5 +182,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: loom
+          # A short job: its cache would crowd out the long ones.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Optimised: loom runs each model once per interleaving.
       - run: cargo test --locked --release -p skywalk loom_
+
+  # One result for the whole run, so a required check need not name the jobs above.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [format, macos, ubuntu, fedora, windows, packages, website, loom]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

@@ -7,7 +7,7 @@ description: "Diagnose and fix a failing GitHub Actions run: read the failing jo
 
 ## Read the failure
 
-`.github/workflows/ci.yml` has a job per platform (macOS, Ubuntu, Fedora, Windows) besides Format and Loom models. `supply-chain.yml` audits dependencies and `fuzz.yml` runs the fuzz targets nightly; each fails for its own reasons.
+`.github/workflows/ci.yml` has a test job per platform (macOS, Ubuntu, Fedora, Windows), a lint job beside all but Fedora's, the packages, and Format, Loom models and the release rules; `CI passed` fails when any of them does. A pull request packages the dev channel only and skips the Mac's relink check. `supply-chain.yml` audits dependencies and `fuzz.yml` runs the fuzz targets nightly; each fails for its own reasons.
 
 ```sh
 gh run list --workflow ci.yml --branch <branch> --limit 5

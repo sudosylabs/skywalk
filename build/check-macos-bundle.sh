@@ -7,8 +7,9 @@
 # ---------------------------------------------------------------------------------------------
 
 # Build each channel in its own CI job. The relink build gets only the shipped
-# source and a fresh target directory, outside the enclosing checkout. A release sets
-# SIGNING_IDENTITY and NOTARY_PROFILE; without them the signature is ad hoc.
+# source and a fresh target directory, outside the enclosing checkout; RELINK=false
+# leaves it out. A release sets SIGNING_IDENTITY and NOTARY_PROFILE; without them
+# the signature is ad hoc.
 set -euo pipefail
 : "${CARGO_TARGET_DIR:?Set an absolute build directory}"
 case "$1" in
@@ -55,6 +56,7 @@ test -s "$resources/licenses/phosphor-icons.txt"
 args=(--locked --profile "$profile" --target "$target" ${features[@]+"${features[@]}"}
     --target-dir target/relink -p skywalk-workbench --bin skywalk-workbench)
 grep -Fx "   cargo build ${args[*]}" "$resources/licenses/native-codecs/native-codecs.txt"
+[[ "${RELINK:-true}" == true ]] || exit 0
 scratch=$(mktemp -d)
 echo "Rebuilding in $scratch"
 cp -R "$resources/relink/source" "$scratch/source"

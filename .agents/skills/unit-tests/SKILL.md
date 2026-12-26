@@ -5,7 +5,7 @@ description: "Choose the tests and checks that prove a change, and write tests i
 
 # Validation Selection and Completion
 
-This skill owns check selection for the repository. Read the Cargo manifests and `.github/workflows/ci.yml` (one job per OS, plus format and loom) to confirm what runs; a documented command is not evidence that it ran.
+This skill owns check selection for the repository. Read the Cargo manifests and `.github/workflows/ci.yml` (test and lint jobs per OS, packages, format and loom) to confirm what runs; a documented command is not evidence that it ran.
 
 ## Select by impact
 

@@ -1,8 +1,8 @@
 name: packages
 
 # What people download, for one channel: built, installed and removed again on each system.
-# ci.yml runs it unsigned for every channel and distribute.yml runs it for a release, so a
-# release is made the way each pull request already was.
+# ci.yml runs it unsigned (dev on a pull request, every channel otherwise) and distribute.yml
+# runs it for a release, so a release is made the way each pull request already was.
 on:
   workflow_call:
     inputs:
@@ -14,6 +14,10 @@ on:
         description: Sign and notarize the Mac application. Needs the caller's secrets.
         type: boolean
         default: false
+      relink:
+        description: Rebuild the Mac application from the source it ships.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -34,6 +38,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: macos-bundle-${{ inputs.channel }}
+          save-if: ${{ inputs.channel == 'dev' }}
       - name: Prepare signing
         if: inputs.signed
         env:
@@ -75,6 +80,7 @@ jobs:
       - name: Build, verify and relink from the bundled source
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/package-target
+          RELINK: ${{ inputs.relink }}
         run: bash build/check-macos-bundle.sh "$CHANNEL"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -98,6 +104,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop-windows-2025-${{ inputs.channel }}
+          save-if: ${{ inputs.channel == 'dev' }}
       - name: Build and verify the native application and its resources
         shell: pwsh
         run: |
@@ -147,6 +154,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop-ubuntu-24.04-${{ inputs.channel }}
+          save-if: ${{ inputs.channel == 'dev' }}
       - name: Build and verify the launcher and icon theme
         run: |
           stem=skywalk
