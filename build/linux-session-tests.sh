@@ -11,11 +11,14 @@
 # services on the bus, and the XFixes cursor on Xvfb. A desktop's own session
 # would answer them, so the plain test run leaves them out. One at a time: two
 # own the same bus name, and one expects no GNOME service where another serves it.
+# The packages are those of the plain test run: naming skywalk-linux alone would
+# resolve other features and build the dependencies and native codecs again.
 
 set -euo pipefail
 export SKYWALK_TEST_X11=private SKYWALK_TEST_PORTAL_BUS=private
 exec dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' \
-    cargo test --locked -p skywalk-linux --lib -- --ignored --exact --test-threads=1 \
+    cargo test --locked --workspace --exclude skywalk-macos --exclude skywalk-windows --lib \
+    -- --ignored --exact --test-threads=1 \
     power::bus_tests::private_bus_missing_gnome_uses_standard_screensaver_path \
     power::bus_tests::a_display_inhibition_is_released_from_the_runtime_itself \
     power::bus_tests::private_bus_cookie_and_fd_are_released_independently \
