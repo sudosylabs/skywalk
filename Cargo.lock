@@ -420,11 +420,11 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apple-cf"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acc8e8f378f5bbd99f5850a95e55cbfd20e14db63d1eee16a060528cf960876e"
+checksum = "799ab3415228df60c174342065a1c8270ddeaaa35770b2e4ec7a3f63def6199c"
 dependencies = [
- "doom-fish-utils",
+ "doom-fish-utils 0.5.0",
 ]
 
 [[package]]
@@ -433,7 +433,7 @@ version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00a23f6df783ca6a2def6201afc6bd54c1d41454e35552309166432155b544fc"
 dependencies = [
- "doom-fish-utils",
+ "doom-fish-utils 0.4.1",
  "libc",
 ]
 
@@ -2268,6 +2268,12 @@ dependencies = [
  "crossbeam-queue",
  "futures-util",
 ]
+
+[[package]]
+name = "doom-fish-utils"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ae0c359a5058039843557499a8a8704d8fd8c71f9d02c49aec64a3cf06a4baf"
 
 [[package]]
 name = "downcast-rs"
@@ -8984,9 +8990,9 @@ dependencies = [
 
 [[package]]
 name = "screencapturekit"
-version = "11.0.0"
+version = "12.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe1b2061926d42d24cf1736407c9d7bc3e7d45dbba841e5ac8807c662998967e"
+checksum = "b2b212a51922b756cb842c02351ed7b0dab4db932b0a712be702be8264022dd4"
 dependencies = [
  "apple-cf",
  "apple-metal",
@@ -9610,7 +9616,7 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "opus",
- "screencapturekit 11.0.0",
+ "screencapturekit 12.0.2",
  "skywalk",
  "skywalk-audio",
  "skywalk-media",
@@ -11006,12 +11012,12 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "videotoolbox"
-version = "0.21.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9e3873dc5eb56496b2dc65af88d46bc09ceabdb14d71d17128afe1181f1b0b8"
+checksum = "b91947495e906882cfafb427b451122335b1dac5e24fd12f2279569b6e599716"
 dependencies = [
  "apple-cf",
- "doom-fish-utils",
+ "doom-fish-utils 0.5.0",
 ]
 
 [[package]]
