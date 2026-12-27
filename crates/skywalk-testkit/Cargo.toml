@@ -45,7 +45,7 @@ syn = { version = "=2.0.119", features = ["full", "visit"] }
 # The agent opens a scenario's files without following links and ends a
 # launched side's process group (`peer::folders`, `peer::scenarios::launch`).
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.189"
+libc = "=0.2.192"
 
 # Each platform's own backends, where a suite runs the real one. The agent
 # counts a file's names, keeps a launched side in a job object and hears

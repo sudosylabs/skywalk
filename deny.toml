@@ -12,6 +12,8 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant 4.2 comes from secret-service 4.0 (keyring's Linux Secret Service backend) and 5.x from zbus 5.19, which ashpd 0.13 pins; both stay until those crates move to a maintained successor" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in with zbus, pinned by ashpd and secret-service as for RUSTSEC-2026-0370" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes in with zvariant, pinned as for RUSTSEC-2026-0370" },
+    # An accepted risk in what ships on Linux, also listed in .cargo/audit.toml.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no patched release and accesskit_unix and atspi still require it, so a local program that can message Skywalk over D-Bus can cut its connection. secret-service's zbus 4 is locked but not built. Remove once every built zbus is 6.9 or newer, or zbus 5 has a fix" },
 ]
 
 [bans]

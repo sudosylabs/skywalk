@@ -280,14 +280,11 @@ impl Core {
                 .await;
             let mut phase = ServicePhase::Closed(CloseCause::PeerClose);
             let mut end_reason = None;
+            let mut refused = None;
             match opened {
                 Err(error) => {
                     phase = ServicePhase::Failed(error.to_string());
-                    crate::ignored!(
-                        crate::trace::CAMERA,
-                        "the caller stopped waiting for its answer",
-                        ready.send(Err(error))
-                    );
+                    refused = Some(error);
                 }
                 Ok((mut send, mut recv, actual)) => {
                     crate::ignored!(
@@ -440,6 +437,15 @@ impl Core {
                 }
             }
             drop(state);
+            // A refusal is answered only now that the owner record has
+            // finished, so the caller can attach a new owner at once.
+            if let Some(error) = refused {
+                crate::ignored!(
+                    crate::trace::CAMERA,
+                    "the caller stopped waiting for its answer",
+                    ready.send(Err(error))
+                );
+            }
             // Reported only once the owner record has finished, so a viewer
             // that reacts to the end can attach a new owner at once. A viewer
             // that closed the stream itself no longer reads this.

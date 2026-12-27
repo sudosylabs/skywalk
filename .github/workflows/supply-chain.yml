@@ -6,9 +6,9 @@ name: supply-chain
 on:
   push:
     branches: [main]
-    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
+    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .cargo/audit.toml, .github/workflows/supply-chain.yml]
   pull_request:
-    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .github/workflows/supply-chain.yml]
+    paths: [Cargo.lock, Cargo.toml, "crates/**/Cargo.toml", crates/skywalk/fuzz/Cargo.lock, "vendor/**", "assets/licenses/**", REUSE.toml, deny.toml, .cargo/audit.toml, .github/workflows/supply-chain.yml]
   workflow_dispatch:
   schedule:
     - cron: '17 4 * * 1'

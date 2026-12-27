@@ -40,7 +40,7 @@ sha2 = "=0.11.0"
 zeroize = "=1.9.0"
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.189"
+libc = "=0.2.192"
 
 # Where the installation store lives off Linux (`installation::paths`).
 [target.'cfg(not(target_os = "linux"))'.dependencies]
