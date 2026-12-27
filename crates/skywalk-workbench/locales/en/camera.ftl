@@ -1,0 +1,42 @@
+## A camera tab: another computer's camera.
+
+camera-open = Open Camera
+camera-region = Camera on { $name }
+camera-picture = Picture from { $camera }
+camera-controls = Camera controls
+camera-choose = Camera
+camera-connecting = Opening the camera on { $name }…
+camera-reconnecting = Reconnecting to { $name }…
+camera-take-picture = Take Picture
+camera-record = Record
+camera-stop-recording = Stop Recording
+camera-recording-not-allowed = { $name } doesn’t allow recording its camera
+camera-recorded = { $time }
+camera-whole-picture = Show the Whole Picture
+camera-fill = Fill the Tab
+camera-picture-saved = Picture saved to the recordings folder.
+camera-picture-not-saved = The picture couldn’t be saved. Check the folder in Settings › Recording.
+camera-recording-saved = Recording saved to the recordings folder.
+camera-recording-partial = Recording stopped early. Completed segments are in the recordings folder.
+camera-recording-not-saved = The recording couldn’t be saved. Check the folder in Settings › Recording.
+camera-show = Show
+camera-close-tab = Close tab
+camera-try-again = Try again
+
+camera-not-shared-title = { $name } doesn’t share its camera.
+camera-not-shared-help = Someone at { $name } can turn on Camera in Skywalk › Access & Security.
+camera-revoked-title = { $name } stopped sharing its camera.
+camera-revoked-help = Ask someone at { $name } to check the camera connection and turn on Camera in Skywalk › Access & Security.
+camera-unavailable-title = The camera on { $name } is unavailable.
+camera-unavailable-help = Check that a camera is connected and available on { $name }, then try again.
+camera-declined-title = { $name } declined the Camera request.
+camera-lost-help = Try again once it’s back.
+camera-system-refused-title = { $name } doesn’t let Skywalk use its camera.
+camera-system-refused-help = Someone at { $name } can allow Skywalk to use the camera in its privacy settings, then try again.
+camera-unsupported-title = { $name } can’t share a camera.
+camera-unsupported-help = Update Skywalk on both computers before trying again.
+camera-failed-title = The camera on { $name } couldn’t be opened.
+camera-no-camera-title = { $name } shares no camera.
+camera-no-camera-help = Someone at { $name } can choose the cameras it shares in Skywalk › Audio & Camera.
+camera-stopped-title = The camera on { $name } stopped.
+camera-stopped-help = It may have been unplugged, or another app may be using it.

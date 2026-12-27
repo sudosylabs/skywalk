@@ -1,0 +1,6 @@
+{
+  "NSCameraUsageDescription": "Share your camera with computers you have paired and allowed.",
+  "NSMicrophoneUsageDescription": "Share your microphone with computers you have paired and allowed.",
+  "NSAudioCaptureUsageDescription": "Share this computer’s sound with computers you have paired and allowed.",
+  "NSLocalNetworkUsageDescription": "Connect directly to computers you have paired on this network."
+}

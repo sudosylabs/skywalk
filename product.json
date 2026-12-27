@@ -1,46 +1,63 @@
 {
-  "nameShort": "VniLink",
+  "productMetrics": "disabled",
+  "nameShort": "Skywalk",
   "description": "Cross-platform remote access through paired computers.",
-  "nameLong": "VniLink",
-  "applicationName": "vnilink",
-  "appId": "fr.sudosy.vnilink",
+  "nameLong": "Skywalk",
+  "applicationName": "skywalk",
+  "appId": "fr.sudosy.skywalk",
   "publisherName": "Sudosy Labs",
-  "repositoryUrl": "https://github.com/sudosylabs/VniLink",
+  "repositoryUrl": "https://github.com/sudosylabs/skywalk",
   "supportEmail": "support@sudosy.fr",
   "invitation": {
-    "extension": "vnl",
-    "name": "VniLink invitation",
-    "mimeType": "application/x-vnilink-invitation"
+    "extension": "skywalk",
+    "name": "Skywalk invitation",
+    "mimeType": "application/x-skywalk-invitation"
   },
   "platforms": {
     "darwin": {
-      "executableName": "VniLink",
       "minimumSystemVersion": "14.0",
-      "icon": "assets/apple/VniLink/Resources/AppIcon.icon",
-      "fallbackIconSource": "assets/desktop/app-icon.png",
       "signing": "developer-id-and-notarization",
       "targets": [
-        { "architecture": "arm64", "rustTarget": "aarch64-apple-darwin" },
-        { "architecture": "x64", "rustTarget": "x86_64-apple-darwin" }
-      ]
+        {
+          "architecture": "arm64",
+          "rustTarget": "aarch64-apple-darwin"
+        }
+      ],
+      "iconDirectory": "assets/apple/Skywalk/Resources"
     },
     "win32": {
-      "executableName": "vnilink",
+      "executableName": "skywalk",
       "minimumSystemVersion": "10.0.19045",
-      "icon": "assets/windows/app-icon.ico",
+      "icon": "assets/windows/skywalk.ico",
       "signing": "authenticode",
-      "targets": [{ "architecture": "x64", "rustTarget": "x86_64-pc-windows-gnu" }]
+      "targets": [
+        {
+          "architecture": "x64",
+          "rustTarget": "x86_64-pc-windows-gnu"
+        }
+      ]
     },
     "linux": {
-      "executableName": "vnilink",
-      "desktopFileName": "fr.sudosy.vnilink.desktop",
-      "icon": "assets/linux/app-icon.png",
+      "executableName": "skywalk",
+      "desktopFileName": "fr.sudosy.skywalk.desktop",
+      "icon": "assets/desktop/skywalk.svg",
       "signing": "unsigned",
       "intendedDistributions": [
-        { "id": "ubuntu", "minimumVersion": "24.04" },
-        { "id": "debian", "minimumVersion": "13" }
+        {
+          "id": "ubuntu",
+          "minimumVersion": "24.04"
+        },
+        {
+          "id": "debian",
+          "minimumVersion": "13"
+        }
       ],
-      "targets": [{ "architecture": "x64", "rustTarget": "x86_64-unknown-linux-gnu" }]
+      "targets": [
+        {
+          "architecture": "x64",
+          "rustTarget": "x86_64-unknown-linux-gnu"
+        }
+      ]
     }
   }
 }

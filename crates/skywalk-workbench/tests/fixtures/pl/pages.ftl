@@ -1,0 +1,9 @@
+settings-page-devices = Komputery
+settings-page-general = Ogólne
+settings-page-connection = Połączenie
+settings-page-access-security = Dostęp i bezpieczeństwo
+settings-page-remote-desktop = Pulpit zdalny
+settings-page-keyboard-mouse = Klawiatura i mysz
+settings-page-audio-camera = Dźwięk i kamera
+settings-page-recording = Nagrywanie
+settings-page-power = Zasilanie

@@ -1,0 +1,113 @@
+name: distribute
+
+# One release of one channel: check that it may be made, build and test its files, publish them
+# on GitHub, then put the website online with them. release.yml and pre-release.yml start it.
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: stable or pre
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CHANNEL: ${{ inputs.channel }}
+
+jobs:
+  plan:
+    name: Check the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pages: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      title: ${{ steps.plan.outputs.title }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check the branch, its tests and the website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Releases are made from main."
+            exit 1
+          fi
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [[ "$passed" == 0 ]]; then
+            echo "::error::ci has not passed on $GITHUB_SHA. Wait for it, or run its failed jobs again."
+            exit 1
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/pages" --silent; then
+            echo "::error::The website has nowhere to go. In the repository's settings, under Pages, choose GitHub Actions as the source."
+            exit 1
+          fi
+      - name: Choose the tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 build/release.py plan "$CHANNEL" "$RUNNER_TEMP/releases.json" | tee -a "$GITHUB_OUTPUT"
+
+  packages:
+    name: Packages
+    needs: plan
+    uses: ./.github/workflows/packages.yml
+    with:
+      channel: ${{ inputs.channel }}
+      signed: true
+    secrets: inherit
+
+  publish:
+    name: Publish on GitHub
+    needs: [plan, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: skywalk-${{ inputs.channel }}-*
+          path: files
+          merge-multiple: true
+      - run: python3 build/release.py collect "$CHANNEL" files
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: files/*
+      # The files go up to a draft, so a failed upload never leaves a public release without
+      # one of them. Publishing the draft creates the tag.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          TITLE: ${{ needs.plan.outputs.title }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANNEL" == pre ]]; then
+            kind=(--prerelease --latest=false)
+          else
+            kind=(--latest)
+          fi
+          gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --generate-notes --draft "${kind[@]}"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${kind[@]}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+
+  website:
+    name: Website
+    needs: publish
+    permissions:
+      contents: read
+      id-token: write
+      pages: write
+    uses: ./.github/workflows/website.yml

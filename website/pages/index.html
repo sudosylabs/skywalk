@@ -1,0 +1,42 @@
+<section class="text">
+<p>Use your other computer from this one. See its screen, copy its files or open a terminal on it.</p>
+<p>It works between Mac, Windows and Linux. There is no account, and everything sent between the two computers is end-to-end encrypted.</p>
+<p>{{early}}<a href="download.html">Download Skywalk</a>.</p>
+</section>
+
+<section class="pictured">
+<div class="text">
+<h2>Screen</h2>
+<p>Use the other computer’s pointer and keyboard, or only watch.</p>
+</div>
+<div class="shot"><img src="screen.webp" width="1952" height="1184" alt="A Windows computer called Home PC, open in Skywalk on a Mac, with a small website being edited in a code editor"></div>
+</section>
+
+<section class="pictured">
+<div class="text">
+<h2>Files</h2>
+<p>Copy files and folders either way. If a copy is interrupted, it picks up where it stopped.</p>
+</div>
+<div class="shot"><img src="mac-files.webp" width="1952" height="1184" alt="This computer’s files on the left and Home Mac’s on the right, with two selected to copy"></div>
+</section>
+
+<section class="pictured">
+<div class="text">
+<h2>Terminal</h2>
+<p>Type here, and it runs there.</p>
+</div>
+<div class="shot"><img src="mac-terminal.webp" width="1952" height="1184" alt="A terminal running commands on Home Mac"></div>
+</section>
+
+<section class="text">
+<h2>Connecting</h2>
+<p>Save an invitation on one computer and open it on the other. Each shows six digits to type into the other. They stay paired after that.</p>
+<p>Sharing starts off. You turn on what a paired computer can use, and someone at your computer allows each visit unless you turn on “Allow access without asking”. Sharing files opens the whole disk, so pair only with computers you trust.</p>
+<p>Both computers have to be on. Skywalk can’t wake one that is asleep.</p>
+</section>
+
+<script>
+// Windows and Linux visitors see the app as it looks on their own system.
+const system = /Win/.test(navigator.platform) ? 'windows' : /Linux/.test(navigator.platform) && !/Android/.test(navigator.userAgent) ? 'linux' : 'mac';
+if (system !== 'mac') for (const img of document.querySelectorAll('img[src^=mac]')) img.src = img.getAttribute('src').replace('mac', system);
+</script>

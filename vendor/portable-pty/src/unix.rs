@@ -150,7 +150,7 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
 /// to provide the list of open fds.  Any errors in enumerating or closing
 /// the fds are silently ignored.
 ///
-/// VniLink: the descriptors are marked close-on-exec rather than closed, so
+/// Skywalk: the descriptors are marked close-on-exec rather than closed, so
 /// `exec` closes them. Chromium replaces `close(2)` in its processes with one
 /// that aborts when a descriptor it owns is closed ("Crashing due to FD
 /// ownership violation"), and a terminal spawned from Electron's utility

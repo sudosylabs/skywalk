@@ -9,7 +9,7 @@ Default to several coherent commits when the work contains distinct changes. Eac
 
 ## Establish scope
 
-Inspect the branch, staged and unstaged diffs, untracked files, renames, ignored-file policy and any user-selected scope. Account for existing staged changes before staging anything. A request to commit all changes includes eligible new files, while repository exclusions still apply; VniLink's ignored `docs/` stays untracked unless the user explicitly changes that policy.
+Inspect the branch, staged and unstaged diffs, untracked files, renames, ignored-file policy and any user-selected scope. Account for existing staged changes before staging anything. A request to commit all changes includes eligible new files, while repository exclusions still apply; Skywalk's ignored `docs/` stays untracked unless the user explicitly changes that policy.
 
 Use the session's existing authorization and comparison point. Committing the current working tree does not require choosing an upstream base. When the user requests an authorship audit, or ownership affects the authorized scope, read [authorship.md](references/authorship.md). Working-tree changes have no reliable author attribution from Git alone.
 
@@ -19,7 +19,7 @@ Map every in-scope change or hunk to a commit with a concrete purpose and a shor
 
 - Separate independently useful features, fixes, infrastructure changes and instruction changes.
 - Keep a behavior change with its regressions. Keep generated contracts, lockfile changes, vendor provenance and required notices with the change that produces or requires them.
-- Split independent changes within a shared file by hunks. Crossing Rust and TypeScript layers can belong in one commit when they implement one usable bridge capability.
+- Split independent changes within a shared file by hunks. Crossing the engine and the workbench can belong in one commit when they implement one usable capability.
 - Put prerequisites before their consumers. Keep a refactor separate when it preserves behavior and leaves a valid intermediate tree; otherwise keep the inseparable parts together.
 - Give every commit a reviewer-facing explanation of what changed and why. Follow repository message conventions; avoid vague messages such as “all changes.”
 

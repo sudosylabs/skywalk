@@ -1,15 +1,13 @@
 ---
 name: memory-leak-audit
-description: "Find and prove leaks: listeners, disposables, timers, subscriptions, native channels, workers or queues that outlive their owner, and JavaScript memory that grows with repeated work. Use when memory or handle counts grow, when something keeps running after its view, session or service closed, or when reviewing teardown."
+description: "Find and prove leaks: subscriptions, tasks, timers, entities, native channels, workers or queues that outlive their owner, and memory that grows with repeated work. Use when memory or handle counts grow, when something keeps running after its view, session or service closed, or when reviewing teardown."
 ---
 
 # Resource and Leak Audit
 
-## TypeScript owners
+## Workbench owners
 
-Register owned stores/listeners/subscriptions immediately and make teardown visible through the class lifecycle (`workbench-architecture`). DOM listeners use disposable helpers; intentional lifetime-long listeners require a documented reason. Objects created repeatedly must have a replacement/release policy, not accumulate until process exit.
-
-Use appropriate DisposableStore/MutableDisposable/DisposableMap ownership. One-time events still need cleanup when their expected event never occurs. Handle rejected startup and disposal during awaits; timers, ports, watchers and child processes count as resources, not only DOM nodes.
+A view keeps the `Subscription`s and `Task`s it starts in its own fields, so they end with it; a `.detach()` is deliberate and the detached work goes back to the view only through a `WeakEntity`. A closure a control keeps captures a weak handle, never a strong `Entity` of the view that renders it, or the view keeps itself alive. Views created repeatedly (pages, tabs) have a replacement or release policy (`Home::view` caches one per page; closing a tab drops its view), not an accumulation until exit. Timers, file watchers and child processes count as resources too.
 
 ## Rust/native owners
 
@@ -23,6 +21,6 @@ Identify the retaining/owning path and reproduce growth or non-retirement. Use r
 
 Fix the owner rather than clearing symptoms on timers. Re-run the same scenario after the fix plus covering behavior checks (`unit-tests`). Report unmeasured suspicions separately from demonstrated leaks.
 
-## Heap snapshots
+## Measuring growth
 
-For JavaScript objects that survive teardown, or memory that grows with repeated work: keep the application state, garbage-collection procedure, cycle count and environment the same, and take a snapshot before and after the scenario. A fix compares the same sequence before and after the change. Compare retained size and its growth over repeated cycles, then follow the retaining path to its root (a store, a listener, a map, a closure, a service): that owner is what should release it. A count alone, or one reachable object, is not a leak; account for caches bounded on purpose. Narrow large captures rather than exhausting the computer. V8 snapshots do not see native buffers, Rust allocations, codecs or child processes; measure those at their owner.
+For memory that grows with repeated work, keep the state, cycle count and environment the same and measure before and after the scenario: process resident memory over many cycles, an allocation profiler (Instruments on macOS, heaptrack on Linux), or a count of the owner's entries. A fix compares the same sequence before and after the change. Follow the retaining path to its root (a map, a subscription, a closure, a cycle of `Rc`/`Arc`): that owner is what should release it. A count alone, or one live object, is not a leak; account for caches bounded on purpose.

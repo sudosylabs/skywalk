@@ -1,0 +1,76 @@
+<section class="text">
+<h1>Download</h1>
+{{intro}}
+</section>
+
+<section class="text" id="mac">
+<h2>Mac</h2>
+<p>macOS 14 or later, with Apple silicon.</p>
+<p><a href="{{mac_link}}">Download for Mac</a> (.dmg)</p>
+<p>Open the file and drag {{app}} into Applications. It is signed and notarized by Apple.</p>
+</section>
+
+<section class="text" id="windows">
+<h2>Windows</h2>
+<p>Windows 10 22H2 or later, 64-bit Intel or AMD.</p>
+<p><a href="{{windows_link}}">Download for Windows</a> (.exe)</p>
+<p>The installer isn’t signed, so Windows may show a warning about an unknown publisher. <a href="#checksums">Check the file</a> first. Then choose More info and Run anyway.</p>
+</section>
+
+<section class="text" id="linux">
+<h2>Linux</h2>
+<p>Ubuntu 24.04, Debian 13 or Fedora 43, or later, 64-bit Intel or AMD. It is tested with GNOME. Other desktops may not work.</p>
+<p><a href="{{deb_link}}">Download for Ubuntu and Debian</a> (.deb)<br>
+<a href="{{rpm_link}}">Download for Fedora</a> (.rpm)</p>
+<p>The packages aren’t signed. Install yours from the folder it is in, which also installs what Skywalk needs.</p>
+<p>Ubuntu and Debian:</p>
+<pre>sudo apt install ./{{deb_file}}</pre>
+<p>Fedora:</p>
+<pre>sudo dnf install ./{{rpm_file}}</pre>
+</section>
+
+<section class="text" id="checksums">
+<h2>Check the file</h2>
+<p>The checksum of your file has to match its line in <a href="{{checksums_link}}">SHA256SUMS</a>. Capital or small letters don’t matter. If it doesn’t match, don’t open the file.</p>
+<p>On Windows, in PowerShell:</p>
+<pre>Get-FileHash ~\Downloads\{{windows_file}}</pre>
+<p>On Linux, with SHA256SUMS in the same folder:</p>
+<pre>sha256sum --check --ignore-missing SHA256SUMS</pre>
+</section>
+{{pre_release}}
+<section class="text">
+<h2>After that</h2>
+<p><a href="guide.html">Pair your two computers</a>.</p>
+<p>Skywalk doesn’t update itself. New versions appear here, and <a href="{{releases}}">older ones and release notes</a> are on GitHub.</p>
+</section>
+
+<p id="said" role="status"></p>
+<script>
+const said = document.getElementById('said');
+for (const command of document.querySelectorAll('pre')) {
+  const row = document.createElement('div');
+  const button = document.createElement('button');
+  let timer;
+  row.className = 'command';
+  button.type = 'button';
+  button.textContent = 'Copy';
+  button.setAttribute('aria-label', 'Copy ' + command.textContent);
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      button.textContent = said.textContent = 'Copied';
+    } catch {
+      getSelection().selectAllChildren(command);
+      button.textContent = said.textContent = 'Selected';
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => { button.textContent = 'Copy'; said.textContent = ''; }, 2000);
+  };
+  command.replaceWith(row);
+  row.append(command, button);
+}
+// The visitor's own system comes first.
+const own = /Win/.test(navigator.platform) ? 'windows' : /Linux/.test(navigator.platform) && !/Android/.test(navigator.userAgent) ? 'linux' : 'mac';
+const first = document.getElementById('mac');
+if (own !== 'mac') first.before(document.getElementById(own));
+</script>

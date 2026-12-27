@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
 
-# VniLink code of conduct
+# Skywalk code of conduct
 
 ## Our commitment
 
-VniLink welcomes participants of every background and level of experience.
+Skywalk welcomes participants of every background and level of experience.
 Everyone acting in good faith should be able to contribute without harassment
 or discrimination based on race, ethnicity, caste, age, disability, gender,
 gender identity or expression, sexual orientation, religion, nationality,
@@ -27,14 +27,14 @@ the purpose of project spaces and avoid unrelated promotional material.
 
 ## Scope
 
-This policy applies to VniLink repositories, issues, pull requests, reviews,
+This policy applies to Skywalk repositories, issues, pull requests, reviews,
 project communications, and official community events. It also applies when
-someone represents VniLink through an official account or appointed role.
+someone represents Skywalk through an official account or appointed role.
 
 ## Report an incident
 
-Email [support@sudosy.fr](mailto:support@sudosy.fr?subject=%5BVniLink%20Code%20of%20Conduct%5D)
-with the subject prefix `[VniLink Code of Conduct]`. Include relevant links,
+Email [support@sudosy.fr](mailto:support@sudosy.fr?subject=%5BSkywalk%20Code%20of%20Conduct%5D)
+with the subject prefix `[Skywalk Code of Conduct]`. Include relevant links,
 dates, context, and any immediate safety concern, sharing only evidence you
 are comfortable providing. Do not post private incident details publicly.
 
@@ -63,7 +63,7 @@ safety. Retaliation or continued harassment may lead to further restrictions.
 
 Adapted from [Contributor Covenant, version 3.0](https://www.contributor-covenant.org/version/3/0/),
 stewarded by the Organization for Ethical Source, and the sibling Proctor
-project's adaptation. This version names VniLink's scope and reporting channel
+project's adaptation. This version names Skywalk's scope and reporting channel
 and condenses the behavior and moderation guidance.
 
 This document is licensed under

@@ -5,5 +5,3 @@
 
 # Third-party sources and notices stay byte-identical to their upstream copies.
 vendor/** -text
-LICENSE.vscode.txt -text
-ThirdPartyNotices.vscode.txt -text

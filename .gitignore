@@ -1,11 +1,7 @@
 /target
 docs/**
-/node_modules/
-/out/
-/out.next/
-/out.lock/
-/dist/
 /.build/
+__pycache__/
 
 # macOS Finder metadata
 .DS_Store

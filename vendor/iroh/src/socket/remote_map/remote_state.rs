@@ -144,6 +144,8 @@ struct State {
     /// These paths might be entirely impossible to use, since they are added by Address Lookup
     /// mechanisms.  The are only potentially usable.
     paths: RemotePathState,
+    /// LAN addresses from the latest application dial for this peer.
+    dial_lan: SmallVec<[SocketAddr; 8]>,
     /// Information about the last holepunching attempt.
     last_holepunch: Option<HolepunchAttempt>,
 
@@ -196,6 +198,7 @@ impl RemoteStateActor {
                 path_events: Default::default(),
                 addr_events: Default::default(),
                 paths: RemotePathState::new(metrics),
+                dial_lan: SmallVec::new(),
                 last_holepunch: None,
                 selected_path: Default::default(),
                 scheduled_holepunch: None,
@@ -789,6 +792,45 @@ impl RemoteStateActor {
 }
 
 impl State {
+    // A previous connection can still be using a relay when a new one
+    // starts. Race its Initial on the LAN without changing that connection.
+    fn initial_targets(
+        selected: &transports::FourTuple,
+        lan: &[SocketAddr],
+        is_local: impl Fn(&SocketAddr) -> bool,
+    ) -> SmallVec<[transports::FourTuple; 8]> {
+        let mut targets: SmallVec<[_; 8]> =
+            smallvec![transports::FourTuple::from_remote(selected.remote())];
+        if selected.is_relay() {
+            for addr in lan {
+                if !is_local(addr) {
+                    targets.push(transports::FourTuple::from_remote(transports::Addr::Ip(
+                        *addr,
+                    )));
+                }
+            }
+        }
+        targets
+    }
+
+    fn lan_candidates(addrs: &BTreeSet<TransportAddr>) -> SmallVec<[SocketAddr; 8]> {
+        addrs
+            .iter()
+            .filter_map(|addr| {
+                let TransportAddr::Ip(addr) = addr else {
+                    return None;
+                };
+                let ip = addr.ip().to_canonical();
+                let lan = match ip {
+                    std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+                    std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+                };
+                (lan && addr.port() != 0).then(|| SocketAddr::new(ip, addr.port()))
+            })
+            .take(8)
+            .collect()
+    }
+
     /// Handles [`RemoteStateMessage::SendDatagram`].
     fn handle_msg_send_datagram(
         &mut self,
@@ -803,12 +845,9 @@ impl State {
         // So these errors must not be fatal for this actor (or even this operation).
 
         let targets = if let Some(addr) = self.selected_path.as_ref() {
-            trace!(?addr, "sending datagram to selected path");
-
-            // TODO(Frando): We might want to include a local IP here in the future, if we confidently
-            // know that it is the correct one.
-            // See https://github.com/n0-computer/iroh/issues/4280.
-            smallvec![transports::FourTuple::from_remote(addr.remote())]
+            Self::initial_targets(addr, &self.dial_lan, |ip| {
+                self.local_direct_addrs.peek().iter().any(|a| a.addr == *ip)
+            })
         } else {
             trace!(
                 paths = ?self.paths.addrs().collect::<Vec<_>>(),
@@ -872,6 +911,7 @@ impl State {
         addrs: BTreeSet<TransportAddr>,
         tx: oneshot::Sender<Result<(), AddressLookupFailed>>,
     ) {
+        self.dial_lan = Self::lan_candidates(&addrs);
         let addrs = to_transports_addr(self.endpoint_id, addrs);
         self.paths.insert_multiple(addrs, Source::App);
         self.paths.resolve_remote(tx);
@@ -1566,6 +1606,29 @@ async fn maybe_next<S: Stream + Unpin>(maybe_stream: Option<&mut S>) -> Option<O
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_selected_relay_races_the_supplied_lan_candidates() {
+        let relay = transports::FourTuple::Relay {
+            url: "https://relay.example.invalid".parse().unwrap(),
+            endpoint_id: iroh_base::SecretKey::from_bytes(&[1; 32]).public(),
+        };
+        let local: SocketAddr = "10.1.1.2:5000".parse().unwrap();
+        let other: SocketAddr = "10.1.1.3:5000".parse().unwrap();
+        let addrs = BTreeSet::from([
+            TransportAddr::Ip(local),
+            TransportAddr::Ip(other),
+            TransportAddr::Ip("203.0.113.1:5000".parse().unwrap()),
+            TransportAddr::Ip("127.0.0.1:5000".parse().unwrap()),
+            TransportAddr::Ip("[fd00::1]:0".parse().unwrap()),
+        ]);
+        let lan = State::lan_candidates(&addrs);
+        let direct = transports::FourTuple::from_remote(transports::Addr::Ip(other));
+        let targets = State::initial_targets(&relay, &lan, |addr| *addr == local);
+        assert_eq!(&targets[..], &[relay.clone(), direct.clone()]);
+        assert_eq!(State::initial_targets(&direct, &lan, |_| false).len(), 1);
+        assert_eq!(State::initial_targets(&relay, &[], |_| false).len(), 1);
+    }
+
     #[tokio::test]
     async fn blocked_relay_does_not_delay_direct_initial() {
         let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -1594,12 +1657,7 @@ mod tests {
         let sends = send_datagram_to_targets(
             Box::new(sender),
             transmit,
-            smallvec![
-                relay,
-                transports::FourTuple::from_remote(transports::Addr::Ip(
-                    receiver.local_addr().unwrap(),
-                )),
-            ],
+            State::initial_targets(&relay, &[receiver.local_addr().unwrap()], |_| false),
         );
         let mut buf = [0; 64];
         // The Relay queue stays full while the later Direct target receives its Initial.

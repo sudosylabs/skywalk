@@ -2,13 +2,11 @@ version = 1
 
 # Files that cannot carry a license comment, and the project's own files that
 # would only be noise with one. Source files carry their notice themselves
-# (`npm run check:license`); a notice a file already carries wins over these.
+# (checked by crates/skywalk-testkit/tests/tidy.rs); a notice a file already
+# carries wins over these.
 #
 # Not covered here, because each keeps its own license: everything in vendor/,
-# assets/licenses/, the VS Code notices (LICENSE.vscode.txt,
-# ThirdPartyNotices.vscode.txt), the vendored JavaScript and its sidecar files
-# in src/base/browser/dompurify and src/base/common/marked, and the Code of
-# Conduct, which states its own license.
+# assets/licenses/, and the Code of Conduct, which states its own license.
 
 [[annotations]]
 path = [
@@ -20,24 +18,32 @@ path = [
     ".agents/**",
     ".cargo/**",
     ".github/**",
-    ".husky/**",
     ".vscode/**",
     "build/**",
+    "website/**",
     "crates/**",
-    "scripts/**",
-    "test/**",
-    "src/tsconfig.json",
-    "src/AGENTS.md",
-    "src/workbench/*.html",
     "assets/*.png",
     "assets/*.svg",
-    "assets/android/**",
     "assets/apple/**",
     "assets/desktop/**",
     "assets/linux/**",
-    "assets/tray/**",
     "assets/windows/**",
 ]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Sudosy Labs"
 SPDX-License-Identifier = "AGPL-3.0-only"
+
+# Phosphor's regular icons (2.1.1, MIT), drawn by the GPUI workbench; the
+# license file beside them is Phosphor's.
+[[annotations]]
+path = ["assets/icons/phosphor/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2023 Phosphor Icons"
+SPDX-License-Identifier = "MIT"
+
+# gpui-fast's Windows application manifest, copied unchanged (Apache-2.0).
+[[annotations]]
+path = ["crates/skywalk-workbench/windows/app.manifest.xml"]
+precedence = "override"
+SPDX-FileCopyrightText = "Longbridge and the gpui-fast contributors"
+SPDX-License-Identifier = "Apache-2.0"

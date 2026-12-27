@@ -1,22 +1,17 @@
-FROM node:22.19.0-trixie@sha256:fc5e389d729715b222aa179c29c054d9fe497966cb1478397df378d28986ef5e AS node
-FROM rust:1.91.0-trixie@sha256:a0dba1c1b2c90585fc44421b55ddf8063323760dc644ba1d35f5b389ad3e8e14
-ENV DEBIAN_FRONTEND=noninteractive HUSKY=0 VNILINK_TEST_CONTAINER=1
-COPY --from=node /usr/local/bin/node /usr/local/bin/node
-COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
-# The Debian packages of every task the container runs, from the prerequisites manifest.
-COPY build/prerequisites.json /tmp/prerequisites/build/prerequisites.json
-COPY build/lib/prerequisites.ts /tmp/prerequisites/build/lib/prerequisites.ts
+# The Linux container: builds and tests the workspace on Debian, apart from the
+# checkout it is given. Build and run it from the checkout:
+#   docker build -f build/containers/Dockerfile.linux -t skywalk-linux .
+#   docker run --rm -v "$PWD:/source:ro" skywalk-linux
+FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254
+ENV DEBIAN_FRONTEND=noninteractive SKYWALK_TEST_CONTAINER=1
+COPY build/packages/debian.txt /tmp/debian.txt
 RUN apt-get update \
-    && node /tmp/prerequisites/build/lib/prerequisites.ts packages debian build test:ui test:rust measure:impaired:linux > /tmp/linux-packages.txt \
-    && xargs -a /tmp/linux-packages.txt apt-get install -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/* /tmp/prerequisites \
-    && rustup component add rustfmt clippy rust-analyzer llvm-tools-preview
-COPY build/containers/linux-entrypoint.sh /usr/local/bin/vnilink-tests
-RUN chmod +x /usr/local/bin/vnilink-tests
-COPY build/containers/impaired-entrypoint.sh /usr/local/bin/vnilink-impaired
-RUN chmod +x /usr/local/bin/vnilink-impaired
-RUN useradd --create-home --uid 1000 vnilink && mkdir -p /usr/local/cargo/git
+    && grep -v '^#' /tmp/debian.txt | xargs apt-get install -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* /tmp/debian.txt \
+    && rustup component add rustfmt clippy
+COPY build/containers/linux-entrypoint.sh /usr/local/bin/skywalk-tests
+RUN chmod +x /usr/local/bin/skywalk-tests
+RUN useradd --create-home --uid 1000 skywalk && mkdir -p /usr/local/cargo/git /usr/local/cargo/registry
 # Large native test executables must not link concurrently in Docker Desktop.
 ENV CARGO_BUILD_JOBS=1
-ENTRYPOINT ["/usr/local/bin/vnilink-tests"]
+ENTRYPOINT ["/usr/local/bin/skywalk-tests"]
