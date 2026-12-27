@@ -1,0 +1,4 @@
+# Read by `cargo audit` in CI. Each ignore is an accepted vulnerability; its
+# reason is beside the same ID in deny.toml. Remove both together.
+[advisories]
+ignore = ["RUSTSEC-2026-0724"]
