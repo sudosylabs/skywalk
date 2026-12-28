@@ -33,7 +33,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: brew install cmake nasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -82,7 +82,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/package-target
           RELINK: ${{ inputs.relink }}
         run: bash build/check-macos-bundle.sh "$CHANNEL"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skywalk-${{ inputs.channel }}-macos
           path: target/bundle/macos/*.dmg
@@ -98,7 +98,7 @@ jobs:
       CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: gcc
       CMAKE_GENERATOR: MinGW Makefiles
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-msys2
       - run: rustup target add x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -132,7 +132,7 @@ jobs:
           $setup = @(Get-Item target/bundle/windows/*-win-x64.exe)
           if ($setup.Count -ne 1) { throw "Expected one setup program and found $($setup.Count)" }
           ./build/check-windows-installer.ps1 $setup[0].FullName $env:CHANNEL
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skywalk-${{ inputs.channel }}-windows
           path: target/bundle/windows/*-win-x64.exe
@@ -146,7 +146,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build and launcher tools
         run: |
           sudo apt-get update
@@ -188,7 +188,7 @@ jobs:
           check ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 'apt-get update &&' linux-amd64.deb
           check debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c 'apt-get update &&' linux-amd64.deb
           check fedora:43@sha256:a651ddf48ea28a06ed4e1e6519f51c9f47e7a5a138722ade87369b8fbb7e5b42 '' linux-x86_64.rpm
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skywalk-${{ inputs.channel }}-linux
           path: |

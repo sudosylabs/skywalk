@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # The capture and codec bindings share their framework types, so one
+    # cannot move without the others.
+    groups:
+      apple-bindings:
+        patterns: [apple-cf, screencapturekit, videotoolbox]
   # The workflows, and the composite actions they share.
   - package-ecosystem: github-actions
     directories: [/, /.github/actions/*]
