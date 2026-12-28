@@ -221,6 +221,9 @@ impl MacEncoder {
                 })
                 .map_err(|_| Error::Unsupported("VideoToolbox session"))?;
             low_latency(&session, matrix);
+            if codec == skywalk::VideoCodec::H264 {
+                one_reference(&session);
+            }
             set_rate(&session, bitrate, frame_rate);
             let surface = IOSurface::create(usize::from(width), usize::from(height), BGRA, 4)
                 .ok_or(Error::Unsupported("VideoToolbox session"))?;
@@ -340,6 +343,17 @@ fn low_latency(session: &CompressionSession, matrix: YuvMatrix) {
             YuvMatrix::Bt601 => "ITU_R_601_4",
         }),
     );
+}
+
+/// Holds H.264 to one reference picture. Without the limit, low-latency
+/// rate control can mark pictures as long-term references, which the Linux
+/// VA-API decoder refuses, from the first keyframe on.
+#[cfg(target_os = "macos")]
+fn one_reference(session: &CompressionSession) {
+    use apple_cf::cf::CFNumber;
+    // SAFETY: VideoToolbox's exported constant key, as in `set_rate`.
+    let key = unsafe { videotoolbox::ffi::kVTCompressionPropertyKey_ReferenceBufferCount };
+    set(session, key, &CFNumber::from_i64(1));
 }
 
 impl MacEncoder {
