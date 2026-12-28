@@ -56,7 +56,7 @@ fn mac_encoder_output_is_accepted_by_linux_syntax() {
         let mut sps = None;
         let mut pps = None;
         let mut predictive_slices = 0;
-        for index in 0..3 {
+        for index in 0..6 {
             let frame = RawFrame::bgra(
                 width,
                 height,
@@ -64,17 +64,20 @@ fn mac_encoder_output_is_accepted_by_linux_syntax() {
                 [index as u8 * 30, 60, 180, 255].repeat(usize::from(width) * usize::from(height)),
             )
             .unwrap();
-            let sample = encoder
-                .encode(
-                    &frame,
-                    &EncodeParams {
-                        force_keyframe: index == 0,
-                        recovery: false,
-                        bitrate_bps: 2_000_000,
-                        frame_rate: 30,
-                    },
-                )
-                .unwrap();
+            let sample = match encoder.encode(
+                &frame,
+                &EncodeParams {
+                    force_keyframe: index == 0,
+                    recovery: false,
+                    bitrate_bps: 2_000_000,
+                    frame_rate: 30,
+                },
+            ) {
+                Ok(sample) => sample,
+                // Low-latency rate control may drop a picture; none is sent.
+                Err(error) if index > 0 && error.is_dropped() => continue,
+                Err(error) => panic!("{error}"),
+            };
             let parsed = parse_annex_b(sample.bytes()).unwrap();
             if index == 0 {
                 assert!(parsed.has_sps() && parsed.has_pps() && parsed.has_idr());

@@ -221,6 +221,9 @@ impl MacEncoder {
                 })
                 .map_err(|_| Error::Unsupported("VideoToolbox session"))?;
             low_latency(&session, matrix);
+            if codec == skywalk::VideoCodec::H264 {
+                one_reference(&session);
+            }
             set_rate(&session, bitrate, frame_rate);
             let surface = IOSurface::create(usize::from(width), usize::from(height), BGRA, 4)
                 .ok_or(Error::Unsupported("VideoToolbox session"))?;
@@ -340,6 +343,28 @@ fn low_latency(session: &CompressionSession, matrix: YuvMatrix) {
             YuvMatrix::Bt601 => "ITU_R_601_4",
         }),
     );
+}
+
+/// Holds H.264 to one reference picture, from macOS 27. There, low-latency
+/// rate control can mark pictures as long-term references, which the Linux
+/// VA-API decoder refuses, from the first keyframe on. On macOS 26 the same
+/// limit makes rate control drop pictures, so earlier systems keep their
+/// defaults.
+#[cfg(target_os = "macos")]
+fn one_reference(session: &CompressionSession) {
+    use apple_cf::cf::CFNumber;
+    use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+    let macos_27 = NSOperatingSystemVersion {
+        majorVersion: 27,
+        minorVersion: 0,
+        patchVersion: 0,
+    };
+    if !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(macos_27) {
+        return;
+    }
+    // SAFETY: VideoToolbox's exported constant key, as in `set_rate`.
+    let key = unsafe { videotoolbox::ffi::kVTCompressionPropertyKey_ReferenceBufferCount };
+    set(session, key, &CFNumber::from_i64(1));
 }
 
 impl MacEncoder {
