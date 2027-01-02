@@ -11,7 +11,7 @@ publish = false
 workspace = true
 
 [dependencies]
-tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 thiserror = "2"
 skywalk = { path = "../skywalk" }
 
@@ -29,7 +29,7 @@ skywalk = { path = "../skywalk", features = ["test-probes"] }
 
 # The impaired-network harness boots each test core inside its own network namespace.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "=0.28.0", features = ["sched"] }
+nix = { version = "=0.29.0", features = ["sched"] }
 
 # Build against the local Linux libc instead of assuming an Ubuntu prebuilt ABI.
 [target.'cfg(target_os = "linux")'.dependencies]
