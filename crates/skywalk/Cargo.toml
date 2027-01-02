@@ -19,8 +19,8 @@ test-probes = []
 fuzzing = []
 
 [dependencies]
-tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
-bytes = "=1.12.1"
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
+bytes = "=1.12.2"
 enigo = "=0.6.1"
 iroh = "=1.3.0"
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -28,14 +28,14 @@ serde_json = "=1.0.157"
 skywalk-rename = { version = "=0.0.1", path = "../skywalk-rename" }
 skywalk-audio = { path = "../skywalk-audio" }
 rand = "0.10"
-sha2 = "=0.11.0"
+sha2 = "=0.11.3"
 subtle = "=2.6.1"
-blake3 = "=1.8.7"
+blake3 = "=1.8.9"
 jpeg-encoder = "=0.7.1"
 thiserror = "2"
 # The system Trash on each OS. Default features would initialize COM
 # apartment-threaded and pull chrono; trash calls run on their own thread.
-trash = { version = "=5.2.9", default-features = false, features = ["coinit_multithreaded"] }
+trash = { version = "=5.4.2", default-features = false, features = ["coinit_multithreaded"] }
 # Folder changes on each OS: kqueue on macOS, ReadDirectoryChangesW,
 # inotify. kqueue rather than FSEvents: a pane watches one folder at a
 # time, which kqueue holds with one descriptor, while starting an FSEvents
@@ -47,7 +47,7 @@ futures-core = "=0.3.34"
 reed-solomon-simd = "=3.1.0"
 # File segments compress in transit; see `transfer/codec.rs`. The C library is
 # vendored in `vendor/zstd-sys`.
-zstd = { version = "=0.14.3", default-features = false }
+zstd = { version = "=0.14.6", default-features = false }
 
 [dev-dependencies]
 jpeg-decoder = "=0.3.2"
@@ -67,7 +67,7 @@ x11rb = "=0.14.0"
 # counters (`RUSTFLAGS="--cfg skywalk_loom" cargo test --release -p skywalk loom_`), which build with
 # `--cfg skywalk_loom`; see `src/sync.rs`. Other builds leave this out.
 [target.'cfg(skywalk_loom)'.dependencies]
-loom = "=0.7.2"
+loom = "=0.7.3"
 
 [target.'cfg(unix)'.dependencies]
 portable-pty = "=0.9.0"
