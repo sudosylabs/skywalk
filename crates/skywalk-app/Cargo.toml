@@ -32,7 +32,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 skywalk-log = { path = "../skywalk-log" }
 # The encrypted installation store (`installation`).
 chacha20poly1305 = "=0.11.0"
-getrandom = "=0.2.17"
+getrandom = "=0.4.3"
 # `hooks` is compiled so tests can turn COMMIT into a rollback. Production
 # never registers a hook.
 rusqlite = { version = "=0.44.0", features = ["bundled", "limits", "hooks"] }
