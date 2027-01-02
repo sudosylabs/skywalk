@@ -55,7 +55,7 @@ interprocess = "=2.4.11"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 tray-icon = { version = "=0.29.0", default-features = false, features = ["ksni"] }
 interprocess = "=2.4.11"
-zbus = "=5.19.0"
+zbus = "=5.19.3"
 
 [build-dependencies]
 skywalk-product = { path = "../skywalk-product" }

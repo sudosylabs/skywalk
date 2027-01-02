@@ -9,11 +9,9 @@ ignore = [
     { id = "RUSTSEC-2024-0384", reason = "instant has no patched version. Remove when gpui-base replaces its time source" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser has no patched version. Remove once the GPUI fontdb and text-rendering chains migrate" },
     { id = "RUSTSEC-2024-0436", reason = "paste is a proc-macro of netlink-packet-core, reached through iroh's netwatch and netdev; it only expands macros at build time and has no maintained successor in that tree" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant 4.2 comes from secret-service 4.0 (keyring's Linux Secret Service backend) and 5.x from zbus 5.19, which ashpd 0.13 pins; both stay until those crates move to a maintained successor" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in with zbus, pinned by ashpd and secret-service as for RUSTSEC-2026-0370" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes in with zvariant, pinned as for RUSTSEC-2026-0370" },
-    # An accepted risk in what ships on Linux, also listed in .cargo/audit.toml.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no patched release and accesskit_unix and atspi still require it, so a local program that can message Skywalk over D-Bus can cut its connection. secret-service's zbus 4 is locked but not built. Remove once every built zbus is 6.9 or newer, or zbus 5 has a fix" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5.x comes from zbus 5, which ashpd 0.13 requires; it stays until that moves to a maintained successor" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in with zbus, as for RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes in with zvariant, as for RUSTSEC-2026-0370" },
 ]
 
 [bans]
