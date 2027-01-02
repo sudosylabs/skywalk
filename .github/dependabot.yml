@@ -3,15 +3,25 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
-    # The capture and codec bindings share their framework types, so one
-    # cannot move without the others.
     groups:
+      # The capture and codec bindings share their framework types, so one
+      # cannot move without the others.
       apple-bindings:
         patterns: [apple-cf, screencapturekit, videotoolbox]
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Only the test kit's source checks use syn directly, and they are
+      # written against syn 2, which other dependencies still build.
+      - dependency-name: syn
+        update-types: ["version-update:semver-major"]
   # The workflows, and the composite actions they share.
   - package-ecosystem: github-actions
     directories: [/, /.github/actions/*]
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
