@@ -57,7 +57,7 @@ iroh-relay = { version = "=1.3.0", features = ["server"] }
 # The impaired-network harness boots each test core inside its own network namespace.
 # `tests/terminal_owned_descriptors.rs` replaces `close` as Chromium does.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "=0.28.0", features = ["sched"] }
+nix = { version = "=0.29.0", features = ["sched"] }
 libc = "=0.2.192"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
@@ -71,7 +71,7 @@ loom = "=0.7.2"
 
 [target.'cfg(unix)'.dependencies]
 portable-pty = "=0.9.0"
-nix = { version = "=0.28.0", features = ["fs", "poll", "signal", "process", "user"] }
+nix = { version = "=0.29.0", features = ["fs", "poll", "signal", "process", "user"] }
 
 [[example]]
 name = "impaired_relay"
