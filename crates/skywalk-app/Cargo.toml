@@ -22,11 +22,11 @@ test-probes = []
 
 [dependencies]
 skywalk-product = { path = "../skywalk-product" }
-tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 skywalk = { path = "../skywalk" }
 skywalk-audio = { path = "../skywalk-audio", features = ["native"] }
 skywalk-media = { path = "../skywalk-media" }
-arboard = { version = "=3.6.1", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
 thiserror = "2"
 serde = { version = "=1.0.230", features = ["derive"] }
 skywalk-log = { path = "../skywalk-log" }
@@ -36,7 +36,7 @@ getrandom = "=0.2.17"
 # `hooks` is compiled so tests can turn COMMIT into a rollback. Production
 # never registers a hook.
 rusqlite = { version = "=0.44.0", features = ["bundled", "limits", "hooks"] }
-sha2 = "=0.11.0"
+sha2 = "=0.11.3"
 zeroize = "=1.9.2"
 
 [target.'cfg(unix)'.dependencies]
