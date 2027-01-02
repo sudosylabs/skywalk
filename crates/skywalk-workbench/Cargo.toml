@@ -32,7 +32,7 @@ png = "=0.18.1"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sys-locale = "=0.3.2"
-tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 skywalk-app = { path = "../skywalk-app" }
 skywalk-log = { path = "../skywalk-log" }
 raw-window-handle = "=0.6.2"
