@@ -1,4 +1,12 @@
-# Read by `cargo audit` in CI. Each ignore is an accepted vulnerability; its
-# reason is beside the same ID in deny.toml. Remove both together.
+# Read by `cargo audit` in CI, which checks everything Cargo.lock lists.
+# These IDs are for zbus 4 and zvariant 4, which keyring's unused
+# secret-service backend keeps in the lockfile and no build compiles. An ID
+# here covers every version, so deny.toml does not ignore them: `cargo deny`
+# checks what is built and fails if a built crate is affected.
 [advisories]
-ignore = ["RUSTSEC-2026-0724"]
+ignore = [
+    "RUSTSEC-2026-0724",
+    "RUSTSEC-2026-0740",
+    "RUSTSEC-2026-0741",
+    "RUSTSEC-2026-0752",
+]
