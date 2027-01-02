@@ -195,6 +195,14 @@ fn validate_url(value: &str, index: usize) -> Result<(), Error> {
 }
 
 fn validate_parsed(url: &RelayUrl, index: usize) -> Result<(), Error> {
+    // Punycode and percent-encoding can lengthen what was typed, and the
+    // canonical text is what gets stored, announced and parsed again.
+    if url.as_str().len() > MAX_RELAY_URL_BYTES {
+        return Err(Error::InvalidRelayUrl {
+            index,
+            reason: "URL is too long".to_owned(),
+        });
+    }
     let secure = url.scheme() == "https";
     let loopback_http = url.scheme() == "http" && host_is_loopback(url);
     if !secure && !loopback_http {
@@ -353,6 +361,17 @@ mod tests {
         assert!(too_long.len() > 512);
         assert!(matches!(
             CustomRelay::new(too_long),
+            Err(Error::InvalidRelayUrl { index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn a_url_too_long_once_canonical_is_rejected() {
+        // Each "é" is two bytes as typed and six once percent-encoded.
+        let typed = format!("https://relay.example.com/{}", "é".repeat(100));
+        assert!(typed.len() <= MAX_RELAY_URL_BYTES);
+        assert!(matches!(
+            CustomRelay::new(typed),
             Err(Error::InvalidRelayUrl { index: 0, .. })
         ));
     }
